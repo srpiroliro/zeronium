@@ -333,7 +333,7 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
             tf.autocapitalizationType = .none
             tf.autocorrectionType = .no
             if let clip = UIPasteboard.general.string,
-               clip.hasPrefix("zeronium://pair") || clip.hasPrefix("zeron://pair") {
+               clip.hasPrefix("zeronium://pair") {
                 tf.text = clip
             }
         }

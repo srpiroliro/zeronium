@@ -66,9 +66,9 @@ Choose the integration strategy in Phase 1 based on the ratio of wanted vs. skip
 ## Repository-Specific Gotchas
 
 ### 1. Two Independent Cargo Workspaces
-Zeron maintains **two separate Cargo workspaces**:
+Zeronium maintains **two separate Cargo workspaces**:
 - Root workspace: `Cargo.toml` + `Cargo.lock` (engine, CLI, harnesses, shared crates, mobile core)
-- Desktop UI workspace: `apps/zgx/Cargo.toml` + `apps/zgx/Cargo.lock` (`zeron-zgx` binary)
+- Desktop UI workspace: `apps/zgx/Cargo.toml` + `apps/zgx/Cargo.lock` (`zeronium-zgx` binary)
 
 Never assume a single `cargo check` covers both. After resolving `Cargo.toml` changes, regenerate lockfiles cleanly (`cargo update --workspace` or `cargo check` in each workspace) rather than hand-merging `Cargo.lock` conflict markers.
 
@@ -78,7 +78,7 @@ Upstream frequently updates `zgx`, `zgx-desktop`, `zgx-script`, `zgx-gpu`, and `
 - Test both Rust compilation (`cargo check --manifest-path apps/zgx/Cargo.toml`) and Luau UI compatibility when our custom UI elements (`DIV-004`) exist.
 
 ### 3. Additive Wire & Loro Schema Evolution (`crates/proto`, `crates/doc`)
-Upstream relies on `#[serde(default)]` and `zeron_proto::capabilities` for cross-version compatibility. When adapting or skipping upstream `proto`/`doc` changes, verify that skipped fields do not break compilation in `crates/engine`, `crates/rpc`, `crates/client`, or `apps/zgx`.
+Upstream relies on `#[serde(default)]` and `zeronium_proto::capabilities` for cross-version compatibility. When adapting or skipping upstream `proto`/`doc` changes, verify that skipped fields do not break compilation in `crates/engine`, `crates/rpc`, `crates/client`, or `apps/zgx`.
 
 ### 4. Upstream `.gitignore`, Context & Agent Files
 Upstream ignores `.agents`, `.claude`, and `CLAUDE.md`. `zeronium` tracks those alongside `AGENTS.md` and `docs/zeronium/` (`DIV-001` in `docs/zeronium/differences.md`); never let an upstream merge or cherry-pick re-add those ignores or overwrite fork-owned docs.

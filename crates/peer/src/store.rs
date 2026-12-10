@@ -118,7 +118,6 @@ impl PairingBundle {
         let trimmed = raw.trim();
         let query = trimmed
             .strip_prefix("zeronium://pair?")
-            .or_else(|| trimmed.strip_prefix("zeron://pair?"))
             .ok_or_else(|| anyhow::anyhow!("pairing URI must start with `zeronium://pair?`"))?;
 
         let mut device_id = None;

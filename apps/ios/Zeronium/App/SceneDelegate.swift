@@ -163,7 +163,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
         if handleIncomingPairURLs(URLContexts) { return }
-        guard URLContexts.contains(where: { ($0.url.scheme == "zeronium" || $0.url.scheme == "zeron") && $0.url.host == "voice" }),
+        guard URLContexts.contains(where: { $0.url.scheme == "zeronium" && $0.url.host == "voice" }),
               app.voice.live, let root = window?.rootViewController
         else { return }
         root.presentVoiceStage(app: app, source: nil)
@@ -171,7 +171,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     @discardableResult
     private func handleIncomingPairURLs(_ contexts: Set<UIOpenURLContext>) -> Bool {
-        guard let pairURL = contexts.first(where: { ($0.url.scheme == "zeronium" || $0.url.scheme == "zeron") && $0.url.host == "pair" })?.url else {
+        guard let pairURL = contexts.first(where: { $0.url.scheme == "zeronium" && $0.url.host == "pair" })?.url else {
             return false
         }
         let uri = pairURL.absoluteString

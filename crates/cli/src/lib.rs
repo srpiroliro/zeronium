@@ -60,7 +60,7 @@ enum Command {
         #[command(subcommand)]
         command: PeerCommand,
     },
-    #[command(about = "Legacy WorkOS login (disabled in zeronium; use `zeron pair` instead).")]
+    #[command(about = "Legacy WorkOS login (disabled in zeronium; use `zeronium pair` instead).")]
     Login,
     #[command(about = "Legacy WorkOS logout (no-op in zeronium).")]
     Logout,
@@ -412,7 +412,7 @@ pub enum PeerCommand {
     },
     #[command(about = "Pair with a remote device using a `zeronium://pair?...` URI.")]
     Add {
-        #[arg(help = "Pairing URI produced by `zeron pair` on the remote device.")]
+        #[arg(help = "Pairing URI produced by `zeronium pair` on the remote device.")]
         uri: String,
         #[arg(long, help = "Output raw JSON.")]
         json: bool,

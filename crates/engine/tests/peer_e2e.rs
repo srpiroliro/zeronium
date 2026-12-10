@@ -3,7 +3,7 @@
 //! Every test spins up complete `EngineRuntime` instances (real SQLite `DocsStore`, real
 //! `WorkspaceHost`, real `DocHost`, real `SessionsEngine` + `MockHarness`, real git repos,
 //! real `/bin/sh` PTYs, real HTTP servers, real `PeerNode` mTLS QUIC + TLS/TCP sockets, and
-//! real `zeron-client` mobile core) with ZERO cloud accounts and ZERO mocked transports.
+//! real `zeronium-client` mobile core) with ZERO cloud accounts and ZERO mocked transports.
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
@@ -1064,7 +1064,7 @@ async fn e2e_remote_companion_preview_proxy_over_direct_quic() {
     rt_b.shutdown().await;
 }
 
-/// 7. Real Mobile `zeron-client` <-> real `zeron-engine` over direct mTLS QUIC:
+/// 7. Real Mobile `zeronium-client` <-> real `zeronium-engine` over direct mTLS QUIC:
 ///    zero-account mobile pairing -> Registry sync -> remote file listing -> remote chat turn!
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_mobile_client_pairs_syncs_and_runs_remote_chat_over_direct_quic() {
@@ -1097,7 +1097,7 @@ async fn e2e_mobile_client_pairs_syncs_and_runs_remote_chat_over_direct_quic() {
         .await
         .unwrap();
 
-    // Boot `zeron-client` in direct `Credentials::Peer` mode (zero Edge URL, zero WorkOS!).
+    // Boot `zeronium-client` in direct `Credentials::Peer` mode (zero Edge URL, zero WorkOS!).
     let mut mobile_cfg = zeronium_client::ClientConfig::peer(dir_mobile.path());
     mobile_cfg.device_name = "iPhone-E2E".into();
     let mobile = zeronium_client::Client::new(

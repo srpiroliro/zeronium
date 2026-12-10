@@ -592,8 +592,8 @@ mod tests {
         assert_eq!(call(&json!({ "op": "reply", "url": url, "body": "Done", "thread": "T" }), ok).unwrap().0, "ReplyChangeRequestThread");
         assert_eq!(call(&json!({ "op": "resolve", "url": url, "thread": "T", "resolved": false }), ok).unwrap().1["resolved"], false);
         assert!(call(&json!({ "op": "reply", "url": url, "body": " ", "thread": "T" }), ok).is_err());
-        let (m, p) = call(&json!({ "op": "list", "repository": "zeronsh/zgx", "filter": "reviewing", "after": "Y3Vy", "cached": true }), ok).unwrap();
-        assert_eq!((m, p), ("ListChangeRequestPage", json!({ "repository": "zeronsh/zgx", "filter": "reviewing", "after": "Y3Vy", "cached": true })));
+        let (m, p) = call(&json!({ "op": "list", "repository": "srpiroliro/zeronium", "filter": "reviewing", "after": "Y3Vy", "cached": true }), ok).unwrap();
+        assert_eq!((m, p), ("ListChangeRequestPage", json!({ "repository": "srpiroliro/zeronium", "filter": "reviewing", "after": "Y3Vy", "cached": true })));
         for bad in ["srpiroliro", "a/b/c", "../x", "a/ b", "a/.."] {
             assert!(call(&json!({ "op": "list", "repository": bad }), ok).is_err(), "{bad}");
         }

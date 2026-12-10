@@ -4456,7 +4456,7 @@ impl RpcService for EngineRpc {
             methods::APPLY_UPDATE => {
                 let updater = self.updater.as_ref().ok_or_else(|| {
                     RpcError::Failed(
-                        "Automatic updates from zeron.sh are disabled in zeronium.".into(),
+                        "Automatic updates are disabled in Zeronium.".into(),
                     )
                 })?;
                 let applied = updater

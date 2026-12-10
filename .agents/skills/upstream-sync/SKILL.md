@@ -87,7 +87,7 @@ Execute only after the user approves (and respect any disposition overrides they
    - Inspect `git diff main..HEAD --stat`.
    - Confirm every active invariant in [`docs/zeronium/differences.md`](../../../docs/zeronium/differences.md) still holds and all fork-owned files (`docs/zeronium/`, `AGENTS.md`, `CLAUDE.md`, `.gitignore`, `.agents/skills/` and agent symlinks) remain intact.
 2. **Build & Test Verification** (run for every affected workspace):
-   - If root crates (`crates/*`, `apps/zeron`, root `Cargo.toml`) changed:
+   - If root crates (`crates/*`, `apps/zeronium`, root `Cargo.toml`) changed:
      ```bash
      cargo check --workspace
      cargo test -p <changed-crates>

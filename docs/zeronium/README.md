@@ -27,7 +27,7 @@ For deeper baseline architecture details inherited from upstream, also consult r
 4. **Local-First & Multi-Device Data Ownership**: Sessions and workspace metadata remain local-first (Loro CRDT documents persisted in SQLite) so offline operation is first-class and remote peers sync without requiring a central server.
 5. **Prior-Art-First Engineering**: Before inventing protocols, UX flows, or subsystems from scratch, study proven implementations across existing crates, reference ADEs, and open-source tools, then adapt the best ideas cleanly to `zeronium`'s stack.
 6. **Clean Stack Fit**: Preserve `zeronium`'s core runtime split:
-   - **Rust engine & shared crates** (`crates/`, `apps/zeron`) — headless daemon, harnesses, Loro CRDT docs, RPC/sync, terminals, previews, mobile UniFFI core
+   - **Rust engine & shared crates** (`crates/`, `apps/zeronium`) — headless daemon, harnesses, Loro CRDT docs, RPC/sync, terminals, previews, mobile UniFFI core
    - **ZGX desktop app** (`apps/zgx`, separate Cargo workspace) — GPU-rendered Rust host + hot-reloading Luau UI (`apps/zgx/ui/`), templates, plugins, themes
    - **Native iOS client** (`apps/ios`) — Swift/UIKit over shared `crates/mobile`
 

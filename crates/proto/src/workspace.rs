@@ -67,7 +67,7 @@ pub fn set_keep_chats_local(data_dir: &std::path::Path, on: bool) -> std::io::Re
 }
 
 pub fn error_reporting_disabled_by_env() -> bool {
-    // Zeronium never uploads telemetry to upstream zeron.sh endpoints (DIV-005).
+    // Zeronium never uploads telemetry to external endpoints (DIV-005).
     true
 }
 

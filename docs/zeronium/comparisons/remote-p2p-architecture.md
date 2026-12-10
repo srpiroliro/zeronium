@@ -55,7 +55,7 @@ All multi-device traffic in upstream `zeron` converges on 4 Cloudflare Durable O
 - **Multi-route Fastest-First & Seamless Failover:** Parallel Happy-Eyeballs racing across `LanIp`, `Mdns`, `TailscaleIp`, `TailscaleMagicDns`, and `DirectCustom` with a 30ms LAN preference bias, live RTT measurement, hysteresis-gated make-before-break promotion, and instant wakeups on OS network change / inbound peer dial.
 - **Dedicated Stream Classes (Zero HoL Blocking):**
   - `ctrl`: handshake, `EndpointAdvertisement`, `PreviewCatalog`, instant presence/RTT heartbeats, wake signals.
-  - `rpc`: `zeron-rpc` frames via `PeerLinkPool` behind `LinkCache`.
+  - `rpc`: `zeronium-rpc` frames via `PeerLinkPool` behind `LinkCache`.
   - `registry`: pairwise `RegistryDoc` HLC `RowOp` delta sync.
   - `doc`: direct `chat_relay.rs` Loro VV delta sync + live 120ms commits + immediate host `drain_commands()`.
   - `term`: `crates/term-link/src/link.rs` binary PTY protocol directly on its own stream.

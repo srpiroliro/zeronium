@@ -33,7 +33,7 @@ impl RpcService for PeerRpcGuard {
     }
 }
 
-/// Serve incoming `zeron-rpc` calls/streams over a direct mTLS `PeerStream`.
+/// Serve incoming `zeronium-rpc` calls/streams over a direct mTLS `PeerStream`.
 pub async fn serve_peer_rpc_stream(
     service: Arc<dyn RpcService>,
     peer_device: String,

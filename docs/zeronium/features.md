@@ -42,9 +42,9 @@ Use this catalog to:
 
 | Feature | Status | Implementation / Paths | Comparison Notes |
 | --- | --- | --- | --- |
-| Headless daemon mode (`zeron headless`) | `Inherited` | `apps/zeron/`, `crates/cli/`, `crates/engine/` | Pure Rust engine runs detached without a desktop window; desktop app connects over localhost WebSocket IPC. |
+| Headless daemon mode (`zeronium headless`) | `Inherited` | `apps/zeronium/`, `crates/cli/`, `crates/engine/` | Pure Rust engine runs detached without a desktop window; desktop app connects over localhost WebSocket IPC. |
 | Direct P2P LAN & Tailscale remote transport | `Custom (Implemented)` | `crates/peer/` (incl. `mdns.rs`), `crates/rpc/src/peer_link.rs`, `crates/engine/src/peer_mesh.rs`, `crates/engine/src/doc_host.rs`, `crates/engine/src/workspace_host.rs`, `crates/preview/`, `crates/client/src/live/peer.rs` | Unified direct mTLS QUIC (`quinn` + Ed25519 certs, 1200B Tailscale MTU clamping) + TLS 1.3 over TCP fallback (`TcpMux`) covering LAN IP, active RFC 6762 DNS-SD mDNS (`_zeronium._udp.local.`) with fingerprint-verified LAN route healing, Tailscale IP/MagicDNS, and manual routes with parallel Happy-Eyeballs dialing, live RTT probing, and make-before-break route promotion (`DIV-003`). |
-| Remote pairing & device onboarding | `Custom (Implemented)` | `crates/peer/src/store.rs`, `crates/engine/src/rpc.rs`, `apps/zeronium/src/peer_cli.rs`, `apps/zgx/src/peers.rs`, `apps/zgx/ui/screens/settings/devices.luau`, `crates/mobile/src/client_ffi/mod.rs`, `apps/ios/` | Zero-account single-use `zeronium://pair?v=1&...` pairing URIs (also accepting legacy `zeron://pair?`) + scannable QR code SVGs with pinned Ed25519 TLS verification, accessible via CLI (`zeronium pair` / `zeronium peer ...`), ZGX Settings → Devices (with per-route removal & nearby LAN mDNS display), and native iOS deep links & Settings (`DIV-002`, `DIV-003`). |
+| Remote pairing & device onboarding | `Custom (Implemented)` | `crates/peer/src/store.rs`, `crates/engine/src/rpc.rs`, `apps/zeronium/src/peer_cli.rs`, `apps/zgx/src/peers.rs`, `apps/zgx/ui/screens/settings/devices.luau`, `crates/mobile/src/client_ffi/mod.rs`, `apps/ios/` | Zero-account single-use `zeronium://pair?v=1&...` pairing URIs + scannable QR code SVGs with pinned Ed25519 TLS verification, accessible via CLI (`zeronium pair` / `zeronium peer ...`), ZGX Settings → Devices (with per-route removal & nearby LAN mDNS display), and native iOS deep links & Settings (`DIV-002`, `DIV-003`). |
 | Direct P2P remote terminal link | `Custom (Implemented)` | `crates/term-link/src/remote.rs`, `crates/preview/src/service.rs`, `crates/engine/src/peer_mesh.rs` | Streams interactive PTYs directly over `StreamKind::Terminal` on the mTLS QUIC/TCP peer connection with zero-gap `after_seq` reconnection (no WebRTC signaling or `DeviceRoom` relay). |
 | Remote workspace file browsing & diff sync | `Inherited` | `crates/engine/src/workspace_files.rs`, `diff_sync.rs` | Owning engine enforces path containment, symlink, and write-conflict checks for remote peer requests. |
 
@@ -54,8 +54,8 @@ Use this catalog to:
 
 | Feature | Status | Implementation / Paths | Comparison Notes |
 | --- | --- | --- | --- |
-| GPU-rendered Rust host + hot-reloading Luau UI | `Inherited` | `apps/zgx/src/`, `apps/zgx/ui/` | Standalone Cargo workspace (`apps/zgx/Cargo.toml`) pinned to `zgx`; talks to `zeron-engine` over localhost WS IPC. |
-| Multi-pane split chats & spaces sidebar | `Inherited` | `apps/zgx/ui/app.luau`, `apps/zgx/ui/screens/`, `apps/zgx/ui/ds/` | Up to 6 side-by-side panes (Zeron v3 default) or single-page (Zeron v2); spaces grouped by git repository identity; companion panel (files, git, terminals, browser, previews). |
+| GPU-rendered Rust host + hot-reloading Luau UI | `Inherited` | `apps/zgx/src/`, `apps/zgx/ui/` | Standalone Cargo workspace (`apps/zgx/Cargo.toml`) pinned to `zgx`; talks to `zeronium-engine` over localhost WS IPC. |
+| Multi-pane split chats & spaces sidebar | `Inherited` | `apps/zgx/ui/app.luau`, `apps/zgx/ui/screens/`, `apps/zgx/ui/ds/` | Up to 6 side-by-side panes (Zeronium v3 default) or single-page (Zeronium v2); spaces grouped by git repository identity; companion panel (files, git, terminals, browser, previews). |
 | Templates, plugins & theme system | `Inherited` | `apps/zgx/ui/templates/`, `apps/zgx/plugins-builtin/`, `crates/theme/` | Hot-swappable UI templates, Luau plugins (`git`, `github`, `parallax-scenes`) with capability grants (`crates/plugin-guard`), VS Code theme import + contrast hardening + frosted/opaque surfaces. |
 | Rich transcript rendering | `Inherited` | `crates/markdown/`, `crates/syntax/`, `crates/zatex/`, `crates/visual/`, `crates/visual-gpu/` | Incremental streaming markdown, tree-sitter syntax highlighting, LaTeX math, Mermaid diagrams, sandboxed Luau visuals & 3D GPU scenes. |
 | Custom `zeronium` visual tweaks & UI elements | `Planned` | `apps/zgx/ui/`, `apps/zgx/src/`, `crates/theme/`, `assets/` | Fork-specific UI/UX customizations protected across upstream UI updates and `zgx` pin bumps (`DIV-004`). |
@@ -66,13 +66,13 @@ Use this catalog to:
 
 | Feature | Status | Implementation / Paths | Comparison Notes |
 | --- | --- | --- | --- |
-| Git repos, managed worktrees & checkout diffs | `Inherited` | `crates/engine/src/repos.rs`, `source_control.rs` | Managed worktrees under `~/.zeron/worktrees`, filesystem watchers, bounded 3 MiB checkout diff summaries. |
+| Git repos, managed worktrees & checkout diffs | `Inherited` | `crates/engine/src/repos.rs`, `source_control.rs` | Managed worktrees under `~/.zeronium/worktrees`, filesystem watchers, bounded 3 MiB checkout diff summaries. |
 | Fast workspace search | `Inherited` | `crates/engine/src/workspace_search.rs` | Workspace file/content search (`fff-search`). |
 | Session-scoped PTY terminals | `Inherited` | `crates/term/`, `crates/engine/src/terminals/`, `apps/zgx/src/terminal.rs` | `portable-pty` with 1 MB replay buffer, detach ≠ close; Ghostty rendering on macOS, built-in zgx renderer on Linux/Windows. |
 | Embedded companion browser | `Inherited` | `apps/zgx/` (`ui.webview`) | Native webviews (WKWebView on macOS, WebView2 on Windows, WebKitGTK 4.1 on Linux). |
 | Local & remote dev-server previews | `Custom (Implemented)` | `crates/preview/`, `crates/preview-label/`, `crates/engine/src/peer_mesh.rs` | Local dev-server discovery and proxying; remote previews replicate over `Ctrl::PreviewCatalog` and tunnel directly over `StreamKind::Preview` mTLS QUIC/TCP (`DIV-002`, `DIV-003`). |
 | Voice dictation & audio stack | `Inherited` | `crates/voice/`, `crates/voice-session/`, `crates/voice-media/`, `crates/audio/` | Optional on-device Parakeet v3 speech-to-text dictation and WebRTC AEC3 audio stack. |
-| Desktop notifications & deep links | `Inherited` | `crates/notify/`, `crates/engine/src/desktop_notify.rs`, `apps/zgx/src/links.rs` | Engine-owned notifications (`zeron://notification/...`) that work even when the desktop window is closed. |
+| Desktop notifications & deep links | `Inherited` | `crates/notify/`, `crates/engine/src/desktop_notify.rs`, `apps/zgx/src/links.rs` | Engine-owned notifications (`zeronium://notification/...`) that work even when the desktop window is closed. |
 
 ---
 
@@ -90,7 +90,7 @@ Use this catalog to:
 | Feature | Status | Implementation / Paths | Comparison Notes |
 | --- | --- | --- | --- |
 | Centralized WorkOS login, Zeron Cloud sandboxes, `edge/vault`, SaaS web apps | `Removed` | Deleted `edge/`, `apps/admin-web/`, `apps/card-web/`, `apps/landing/`, `apps/www-redirect/`, `infra/ci-cache/`; disabled in `crates/cli/src/env.rs`, `crates/engine/src/lib.rs`, `crates/engine/src/hosted_models.rs`, `apps/zgx/src/{auth,cloud}.rs`, `apps/zgx/ui/account/cloud.luau` | Removed/disabled so `zeronium` has zero centralized account, WorkOS, or Cloudflare Edge dependencies (`DIV-002`). |
-| Upstream `zeron.sh` auto-updater & telemetry | `Removed` | `crates/proto/src/workspace.rs`, `crates/cli/src/update_cli.rs`, `crates/engine/src/lib.rs`, `apps/zeron/src/crash.rs`, `crates/client/src/crash.rs`, `apps/zgx/src/{about,errors}.rs` | Disabled upstream `zeron.sh` auto-updates, compatibility feed polling, crash uploads, and error telemetry (`DIV-005`). |
+| Upstream `zeron.sh` auto-updater & telemetry | `Removed` | `crates/proto/src/workspace.rs`, `crates/cli/src/update_cli.rs`, `crates/engine/src/lib.rs`, `apps/zeronium/src/crash.rs`, `crates/client/src/crash.rs`, `apps/zgx/src/{about,errors}.rs` | Disabled upstream `zeron.sh` auto-updates, compatibility feed polling, crash uploads, and error telemetry (`DIV-005`). |
 
 ---
 

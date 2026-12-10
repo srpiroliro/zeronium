@@ -694,7 +694,7 @@ function M.view(): Node
 						return ds.EmptyState {
 							icon = "laptop",
 							title = "No paired devices yet",
-							body = "Generate a pairing URI above or run `zeron pair` on a remote host, then paste it here to connect directly.",
+							body = "Generate a pairing URI above or run `zeronium pair` on a remote host, then paste it here to connect directly.",
 							size = "sm",
 						}
 					end

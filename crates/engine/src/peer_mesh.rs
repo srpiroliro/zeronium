@@ -1,4 +1,4 @@
-//! Direct P2P mesh coordinator inside `zeron-engine`.
+//! Direct P2P mesh coordinator inside `zeronium-engine`.
 //!
 //! Bridges `zeronium_peer::PeerNode` (mTLS QUIC + TLS/TCP fallback, multi-route failover,
 //! pairing) with every engine subsystem:

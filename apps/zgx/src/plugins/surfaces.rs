@@ -191,7 +191,7 @@ mod tests {
 
     #[test]
     fn only_web_links_open() {
-        assert!(web_link("https://github.com/zeronsh/zgx/pull/1264"));
+        assert!(web_link("https://github.com/srpiroliro/zeronium/pull/1264"));
         assert!(web_link("http://localhost:3000/"));
         for bad in ["file:///etc/passwd", "javascript:alert(1)", "zeronium://settings", "https://", "https:///x", "https://a b", "ftp://x"] {
             assert!(!web_link(bad), "{bad}");

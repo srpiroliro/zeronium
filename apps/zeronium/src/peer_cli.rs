@@ -8,7 +8,7 @@ async fn connect(ipc_port: u16, data_dir: &Path) -> anyhow::Result<zeronium_rpc:
         .await
         .map_err(|e| {
             anyhow::anyhow!(
-                "no engine listening on 127.0.0.1:{ipc_port} ({e}) — start `zeron headless` or the Zeron desktop app first"
+                "no engine listening on 127.0.0.1:{ipc_port} ({e}) — start `zeronium headless` or the Zeronium desktop app first"
             )
         })
 }
@@ -60,7 +60,7 @@ pub async fn pair(
     }
     println!();
     println!("Run on the other device:");
-    println!("  zeron peer add '{uri}'");
+    println!("  zeronium peer add '{uri}'");
     println!();
     println!("Or paste this URI into Settings → Devices → Connect to Device:");
     println!("  {uri}");
@@ -118,7 +118,7 @@ pub async fn run(
             }
             let list = peers.as_array().cloned().unwrap_or_default();
             if list.is_empty() {
-                println!("No paired devices yet. Run `zeron pair` on another device and `zeron peer add <uri>` here.");
+                println!("No paired devices yet. Run `zeronium pair` on another device and `zeronium peer add <uri>` here.");
                 return Ok(());
             }
             for peer in list {

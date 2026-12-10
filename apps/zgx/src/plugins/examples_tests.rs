@@ -100,7 +100,7 @@ fn gh_answer(world: &serde_json::Value, asked: &serde_json::Value) -> Option<ser
                 None => fail("no git remotes found"),
             };
         }
-        return text(format!("{}\n", world["repository"].as_str().unwrap_or("zeronsh/zgx")));
+        return text(format!("{}\n", world["repository"].as_str().unwrap_or("srpiroliro/zeronium")));
     }
     if args.iter().any(|a| a.contains("v3.diff")) {
         let diff = world["diff"].as_str().unwrap_or_default().to_string();
@@ -173,7 +173,7 @@ fn gh_answer(world: &serde_json::Value, asked: &serde_json::Value) -> Option<ser
             let q = vars["q"].as_str().unwrap_or_default();
             if let Some(rest) = q.split("head:").nth(1) {
                 let branch = rest.split_whitespace().next().unwrap_or_default();
-                let repo = world["repository"].as_str().unwrap_or("zeronsh/zgx");
+                let repo = world["repository"].as_str().unwrap_or("srpiroliro/zeronium");
                 let pr = &world["branches"][branch];
                 let found = if pr.is_null() {
                     json!([])
@@ -349,7 +349,7 @@ fn focus_shows_only_what_s_working_or_needs_you() {
 
 fn branch_pr(number: u64, state: &str, extra: serde_json::Value) -> serde_json::Value {
     let mut pr = json!({
-        "number": number, "title": "Plugins: class targets", "url": format!("https://github.com/zeronsh/zgx/pull/{number}"),
+        "number": number, "title": "Plugins: class targets", "url": format!("https://github.com/srpiroliro/zeronium/pull/{number}"),
         "state": state, "isDraft": false, "reviewDecision": null, "baseRefName": "main", "headRefName": "fix/build",
         "reviewRequests": { "nodes": [] }, "commits": { "nodes": [] },
     });
@@ -367,7 +367,7 @@ fn refresh_until(app: &mut TestApp, done: impl Fn(&mut TestApp) -> bool) -> bool
 #[test]
 fn github_shows_each_session_s_pull_request_beside_its_title() {
     let items = vec![builtin("github")];
-    let github = world(json!({ "viewer": "ada", "repository": "zeronsh/zgx", "branches": {} }));
+    let github = world(json!({ "viewer": "ada", "repository": "srpiroliro/zeronium", "branches": {} }));
     let (mut app, heard) = shell_with(items.clone(), github.clone());
     assert_eq!(app.error(), None, "the shell with GitHub failed");
     publish_records(&app, &items);
@@ -721,14 +721,14 @@ fn reads_of(app: &mut TestApp, id: &str) -> Option<(String, u32)> {
 fn a_pull_request_moving_tells_only_its_own_row() {
     let item = counting_watch();
     let items = vec![item];
-    let github = world(json!({ "viewer": "ada", "repository": "zeronsh/zgx", "branches": {} }));
+    let github = world(json!({ "viewer": "ada", "repository": "srpiroliro/zeronium", "branches": {} }));
     let (mut app, _heard) = shell_with(items.clone(), github.clone());
     publish_records(&app, &items);
     assert!(app.wait_until(|app| reads_of(app, "a1").is_some() && reads_of(app, "a2").is_some()), "{:?}", app.texts());
     app.frames(120);
     let (_, a2) = reads_of(&mut app, "a2").unwrap();
     app.host.shared("plugin.github.github", json_value(&json!({}))).set(json_value(&json!({ "a1": {
-        "number": 77, "title": "From the engine", "url": "https://github.com/zeronsh/zgx/pull/77", "state": "open", "base": "main", "head": "fix/build", "ci": "passed", "review": "approved",
+        "number": 77, "title": "From the engine", "url": "https://github.com/srpiroliro/zeronium/pull/77", "state": "open", "base": "main", "head": "fix/build", "ci": "passed", "review": "approved",
     } })));
     assert!(app.wait_until(|app| reads_of(app, "a1").is_some_and(|(n, _)| n == "77")), "{:?}", app.texts());
     app.frames(30);
@@ -794,14 +794,14 @@ fn github_asks_less_as_its_quota_runs_low_and_not_at_all_near_its_end() {
 #[test]
 fn github_leaves_what_the_engine_watches_to_the_engine() {
     let items = vec![builtin("github")];
-    let github = world(json!({ "viewer": "ada", "repository": "zeronsh/zgx", "branches": {} }));
+    let github = world(json!({ "viewer": "ada", "repository": "srpiroliro/zeronium", "branches": {} }));
     let (mut app, heard) = shell_with(items.clone(), github.clone());
     publish_records(&app, &items);
     assert!(app.wait_until(|_| runs(&heard).iter().any(|r| ran(r, &["pullRequests(headRefName", "fix/build"]))), "{:?}", runs(&heard));
     let watched = |heard: &Heard| heard.borrow().iter().rev().find(|(k, _)| k == "plugin.github.github_watch").map(|(_, v)| v.clone()).unwrap_or_default();
     assert!(watched(&heard).contains("\"a1\""), "{}", watched(&heard));
     app.host.shared("plugin.github.github", json_value(&json!({}))).set(json_value(&json!({ "a1": {
-        "number": 77, "title": "From the engine", "url": "https://github.com/zeronsh/zgx/pull/77", "state": "open", "base": "main", "head": "fix/build", "ci": "failed", "review": "unknown",
+        "number": 77, "title": "From the engine", "url": "https://github.com/srpiroliro/zeronium/pull/77", "state": "open", "base": "main", "head": "fix/build", "ci": "failed", "review": "unknown",
     } })));
     assert!(app.wait_until(|app| app.texts().iter().any(|t| t == "77")), "{}", app.tree());
     let mark = runs(&heard).len();
@@ -832,11 +832,11 @@ fn github_shows_a_session_only_its_own_repository_s_pull_request() {
         "viewer": "ada",
         "gh_unknown_host": true,
         "remotes": {
-            "/work/atlas": "origin\thttp://127.0.0.1:7457/github.com/zeronsh/zgx.git (fetch)\norigin\thttp://127.0.0.1:7457/github.com/zeronsh/zgx.git (push)\n",
+            "/work/atlas": "origin\thttp://127.0.0.1:7457/github.com/srpiroliro/zeronium.git (fetch)\norigin\thttp://127.0.0.1:7457/github.com/srpiroliro/zeronium.git (push)\n",
             "/work/notes": "origin\tgit@github.com:ada/notes.git (fetch)\norigin\tgit@github.com:ada/notes.git (push)\n",
         },
         "by_repo": {
-            "zeronsh/zgx": { "fix/build": branch_pr(1300, "OPEN", json!({ "isCrossRepository": false })) },
+            "srpiroliro/zeronium": { "fix/build": branch_pr(1300, "OPEN", json!({ "isCrossRepository": false })) },
             "class/lab-3": { "main": unrelated },
         },
         "branches": { "main": unrelated },
@@ -857,7 +857,7 @@ fn github_shows_a_session_only_its_own_repository_s_pull_request() {
 #[test]
 fn github_doesn_t_take_a_fork_s_pull_request_for_a_session_s_own() {
     let items = vec![builtin("github")];
-    let github = world(json!({ "viewer": "ada", "repository": "zeronsh/zgx", "branches": { "fix/build": branch_pr(679, "OPEN", json!({ "isCrossRepository": true })) } }));
+    let github = world(json!({ "viewer": "ada", "repository": "srpiroliro/zeronium", "branches": { "fix/build": branch_pr(679, "OPEN", json!({ "isCrossRepository": true })) } }));
     let (mut app, heard) = shell_with(items.clone(), github.clone());
     publish_records(&app, &items);
     assert!(app.wait_until(|_| runs(&heard).iter().any(|r| ran(r, &["pullRequests(headRefName", "fix/build"]))), "{:?}", runs(&heard));
@@ -937,7 +937,7 @@ fn viewer_with(github: serde_json::Value) -> (TestApp, Heard) {
 fn github_s_viewer_and_board_can_have_their_words_selected() {
     let detail = json!({
         "title": "Plugins: class targets", "body": "Selectors by class.",
-        "url": "https://github.com/zeronsh/zgx/pull/1264", "number": 1264, "author": { "login": "ada" },
+        "url": "https://github.com/srpiroliro/zeronium/pull/1264", "number": 1264, "author": { "login": "ada" },
         "baseRefName": "main", "headRefName": "plugin/targets", "state": "OPEN", "isDraft": false,
     });
     let mut app = viewer(json!({ "viewer": "ada", "pr": detail }));
@@ -953,14 +953,14 @@ fn github_s_viewer_and_board_can_have_their_words_selected() {
     app.frames(10);
     let page = app.target(".github-board").expect("the board");
     assert!(app.ui.select_all_text(page), "the board's text selects");
-    assert!(app.ui.selected_text().contains("zeronsh/zgx"), "{:?}", app.ui.selected_text());
+    assert!(app.ui.selected_text().contains("srpiroliro/zeronium"), "{:?}", app.ui.selected_text());
 }
 
 #[test]
 fn github_s_viewer_shows_the_pull_request_s_header_and_description() {
     let detail = json!({
         "title": "Plugins: class targets", "body": "## Why\n\nSelectors by class.\n\n- one\n- two",
-        "url": "https://github.com/zeronsh/zgx/pull/1264", "number": 1264, "author": { "login": "ada" },
+        "url": "https://github.com/srpiroliro/zeronium/pull/1264", "number": 1264, "author": { "login": "ada" },
         "baseRefName": "main", "headRefName": "plugin/targets", "state": "OPEN", "isDraft": false,
         "additions": 120, "deletions": 8,
         "ci": { "state": "failed", "totalCount": 3 },
@@ -972,7 +972,7 @@ fn github_s_viewer_shows_the_pull_request_s_header_and_description() {
     });
     let (mut app, asked) = viewer_with(json!({ "viewer": "ada", "pr": detail }));
     assert_eq!(app.error(), None);
-    assert!(runs(&asked).iter().any(|r| ran(r, &["graphql", "pullRequest(number", "\"number\":1264", "\"owner\":\"zeronsh\""])), "{:?}", runs(&asked));
+    assert!(runs(&asked).iter().any(|r| ran(r, &["graphql", "pullRequest(number", "\"number\":1264", "\"owner\":\"srpiroliro\""])), "{:?}", runs(&asked));
     let tree = app.tree();
     assert!(!tree.contains("\"placeholder\""), "the plugin fills its tab: {tree}");
     for text in ["Pull request 1264, open", "Plugins: class targets", "ada", "plugin/targets", "main", "+120", "−8", "Why", "Selectors by class.", "one", "two", "1 of 3 passed · Tests failed"] {
@@ -993,7 +993,7 @@ fn github_s_viewer_shows_the_pull_request_s_header_and_description() {
 
 #[test]
 fn github_s_viewer_opens_at_once_from_what_it_kept() {
-    let detail = json!({ "title": "Kept title", "body": "", "url": "https://github.com/zeronsh/zgx/pull/1264", "number": 1264, "state": "OPEN" });
+    let detail = json!({ "title": "Kept title", "body": "", "url": "https://github.com/srpiroliro/zeronium/pull/1264", "number": 1264, "state": "OPEN" });
     let (mut app, _asked) = viewer_with(json!({ "viewer": "ada", "pr": detail }));
     assert!(app.tree().contains("\"Kept title\""), "{}", app.tree());
     app.host.reload().unwrap();
@@ -1019,7 +1019,7 @@ fn github_s_viewer_says_how_to_get_gh_when_it_isn_t_signed_in() {
 fn github_s_viewer_shows_each_file_s_diff_in_code() {
     let (head, base) = ("a".repeat(40), "b".repeat(40));
     let detail = json!({
-        "title": "T", "body": "", "url": "https://github.com/zeronsh/zgx/pull/1264", "number": 1264,
+        "title": "T", "body": "", "url": "https://github.com/srpiroliro/zeronium/pull/1264", "number": 1264,
         "state": "OPEN", "headRefOid": head, "baseRefOid": base,
         "files": [ { "path": "src/a.rs", "additions": 1, "deletions": 1, "changeType": "MODIFIED" }, { "path": "ui/b.luau", "additions": 2, "deletions": 0, "changeType": "ADDED" } ],
     });
@@ -1033,7 +1033,7 @@ fn github_s_viewer_shows_each_file_s_diff_in_code() {
         assert!(tree.contains(&format!("\"{text}\"")), "{text}: {tree}");
     }
     assert!(!tree.contains("\"+one b\""), "only the open file's");
-    assert!(runs(&asked).iter().any(|r| ran(r, &["repos/zeronsh/zgx/pulls/1264", "v3.diff"])), "{:?}", runs(&asked));
+    assert!(runs(&asked).iter().any(|r| ran(r, &["repos/srpiroliro/zeronium/pulls/1264", "v3.diff"])), "{:?}", runs(&asked));
     app.click("#github-pr-code >> role:button \"ui/b.luau\"");
     app.frames(10);
     let tree = app.tree();
@@ -1047,7 +1047,7 @@ fn github_s_viewer_shows_each_file_s_diff_in_code() {
 #[test]
 fn github_s_viewer_asks_for_a_diff_again_only_if_it_changed() {
     let detail = json!({
-        "title": "T", "body": "", "url": "https://github.com/zeronsh/zgx/pull/1264", "number": 1264, "state": "OPEN",
+        "title": "T", "body": "", "url": "https://github.com/srpiroliro/zeronium/pull/1264", "number": 1264, "state": "OPEN",
         "files": [ { "path": "src/a.rs", "additions": 1, "deletions": 1, "changeType": "MODIFIED" } ],
     });
     let diff = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-old a\n+new a\n";
@@ -1068,7 +1068,7 @@ fn github_s_viewer_asks_for_a_diff_again_only_if_it_changed() {
 #[test]
 fn github_s_viewer_shows_what_was_said_and_comments_as_you() {
     let detail = json!({
-        "title": "T", "body": "", "url": "https://github.com/zeronsh/zgx/pull/1264", "number": 1264, "state": "OPEN",
+        "title": "T", "body": "", "url": "https://github.com/srpiroliro/zeronium/pull/1264", "number": 1264, "state": "OPEN",
         "comments": [
             { "id": "IC_1", "author": { "login": "ada" }, "body": "Looks close.", "createdAt": "2026-11-01T09:00:00Z" },
             { "id": "IC_2", "author": { "login": "ada" }, "body": "Here:\n<img width=\"600\" alt=\"shot\" src=\"https://github.com/user-attachments/assets/abc\" />", "createdAt": "2026-11-01T09:30:00Z" },
@@ -1091,7 +1091,7 @@ fn github_s_viewer_shows_what_was_said_and_comments_as_you() {
     app.click("#github-pr-activity >> role:button \"Comment\"");
     app.frames(10);
     let runs = runs(&asked);
-    let sent = runs.iter().position(|r| ran(r, &["POST", "repos/zeronsh/zgx/issues/1264/comments", "Thanks!"])).unwrap_or_else(|| panic!("{runs:?}"));
+    let sent = runs.iter().position(|r| ran(r, &["POST", "repos/srpiroliro/zeronium/issues/1264/comments", "Thanks!"])).unwrap_or_else(|| panic!("{runs:?}"));
     assert!(runs[sent..].iter().any(|r| ran(r, &["pullRequest(number"])), "{runs:?}");
 }
 
@@ -1111,7 +1111,7 @@ fn github_s_viewer_draws_a_bot_s_html_as_github_does() {
         "<!-- /codesmith:footer -->",
     );
     let detail = json!({
-        "title": "T", "body": "", "url": "https://github.com/zeronsh/zgx/pull/1264", "number": 1264, "state": "OPEN",
+        "title": "T", "body": "", "url": "https://github.com/srpiroliro/zeronium/pull/1264", "number": 1264, "state": "OPEN",
         "comments": [
             { "id": "IC_1", "author": { "login": "codesmith-bot" }, "body": body, "createdAt": "2026-11-01T09:00:00Z" },
             { "id": "IC_2", "author": { "login": "ada" }, "body": "<details><summary>Build logs</summary>\n\nfirst line<br>second &amp; last &lt;ok&gt;\n</details>\n<p>See <a href=\"https://example.com/x\">the run</a>, <b>twice</b>.</p>", "createdAt": "2026-11-01T09:30:00Z" },
@@ -1155,7 +1155,7 @@ fn github_s_viewer_draws_a_bot_s_html_as_github_does() {
 fn a_picture_that_fails_to_load_is_asked_for_again() {
     let src = "https://flaky.example/shot.png";
     let detail = json!({
-        "title": "T", "body": format!("Before:\n\n![shot]({src})"), "url": "https://github.com/zeronsh/zgx/pull/1264", "number": 1264, "state": "OPEN",
+        "title": "T", "body": format!("Before:\n\n![shot]({src})"), "url": "https://github.com/srpiroliro/zeronium/pull/1264", "number": 1264, "state": "OPEN",
     });
     let (mut app, asked) = viewer_with(json!({ "viewer": "ada", "pr": detail }));
     let fetched = |asked: &Heard| asked.borrow().iter().filter(|(k, v)| k == "fetch" && v.to_lowercase() == src).count();
@@ -1178,7 +1178,7 @@ fn a_picture_that_fails_to_load_is_asked_for_again() {
 fn github_s_viewer_merges_closes_and_reviews_a_pull_request() {
     let head = "f".repeat(40);
     let detail = json!({
-        "title": "Add the primitives", "body": "", "url": "https://github.com/zeronsh/zgx/pull/1264", "number": 1264, "state": "OPEN",
+        "title": "Add the primitives", "body": "", "url": "https://github.com/srpiroliro/zeronium/pull/1264", "number": 1264, "state": "OPEN",
         "headRefName": "zeronium/primitives", "baseRefName": "main", "headRefOid": head,
         "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "viewerDidAuthor": false, "isCrossRepository": false,
         "allCommits": { "totalCount": 3 },
@@ -1200,7 +1200,7 @@ fn github_s_viewer_merges_closes_and_reviews_a_pull_request() {
     app.frames(10);
     let all = runs(&asked);
     let merged = all.iter().position(|r| ran(r, &["mergePullRequest", "\"how\":\"SQUASH\"", &head])).unwrap_or_else(|| panic!("{all:?}"));
-    assert!(all[merged..].iter().any(|r| ran(r, &["DELETE", "repos/zeronsh/zgx/git/refs/heads/zeronium/primitives"])), "{all:?}");
+    assert!(all[merged..].iter().any(|r| ran(r, &["DELETE", "repos/srpiroliro/zeronium/git/refs/heads/zeronium/primitives"])), "{all:?}");
     assert!(all[merged..].iter().any(|r| ran(r, &["pullRequest(number"])), "{all:?}");
     app.click("role:button \"More\"");
     app.frames(5);
@@ -1212,7 +1212,7 @@ fn github_s_viewer_merges_closes_and_reviews_a_pull_request() {
 
 #[test]
 fn github_s_viewer_says_what_stands_in_a_merge_s_way_and_what_became_of_one() {
-    let base = json!({ "title": "T", "body": "", "url": "https://github.com/zeronsh/zgx/pull/1264", "number": 1264, "baseRefName": "main", "headRefName": "zeronium/x" });
+    let base = json!({ "title": "T", "body": "", "url": "https://github.com/srpiroliro/zeronium/pull/1264", "number": 1264, "baseRefName": "main", "headRefName": "zeronium/x" });
     let with = |extra: serde_json::Value| {
         let mut d = base.clone();
         for (k, v) in extra.as_object().unwrap() {
@@ -1245,7 +1245,7 @@ fn github_s_viewer_says_what_stands_in_a_merge_s_way_and_what_became_of_one() {
 fn a_picture_in_a_pull_request_tab_opens_in_the_lightbox_over_the_window() {
     let items = vec![builtin("github")];
     let detail = json!({
-        "title": "T", "body": "Before:\n\n![shot](https://flaky.example/shot.png)", "url": "https://github.com/zeronsh/zgx/pull/1264", "number": 1264, "state": "OPEN",
+        "title": "T", "body": "Before:\n\n![shot](https://flaky.example/shot.png)", "url": "https://github.com/srpiroliro/zeronium/pull/1264", "number": 1264, "state": "OPEN",
     });
     let (mut app, _) = shell_with(items.clone(), world(json!({ "viewer": "ada", "pr": detail })));
     assert_eq!(app.error(), None);
@@ -1254,7 +1254,7 @@ fn a_picture_in_a_pull_request_tab_opens_in_the_lightbox_over_the_window() {
     app.frames(10);
     app.host.set_state("shell_fixture.plugins", json_value(&json!(true))).unwrap();
     app.frames(5);
-    let request = json!([{ "seq": 1, "kind": "panel_tab", "title": "GitHub", "value": { "plugin": "github", "session": "a1", "kind": "github-pr", "title": "T", "icon": "pull-request", "data": { "url": "https://github.com/zeronsh/zgx/pull/1264", "number": 1264 } } }]);
+    let request = json!([{ "seq": 1, "kind": "panel_tab", "title": "GitHub", "value": { "plugin": "github", "session": "a1", "kind": "github-pr", "title": "T", "icon": "pull-request", "data": { "url": "https://github.com/srpiroliro/zeronium/pull/1264", "number": 1264 } } }]);
     app.host.shared("plugins.request", zgx_script::Value::Nil).set(json_value(&request));
     app.frames(10);
     assert!(app.wait_until(|app| app.target("#panel >> .github-pr").is_ok()), "{}", app.tree());
@@ -1272,31 +1272,31 @@ fn a_picture_in_a_pull_request_tab_opens_in_the_lightbox_over_the_window() {
 fn github_s_viewer_opens_its_links_where_zeronium_opens_links() {
     let head = "e".repeat(40);
     let detail = json!({
-        "title": "T", "body": "", "url": "https://github.com/zeronsh/zgx/pull/1264", "number": 1264, "state": "OPEN", "headRefOid": head,
+        "title": "T", "body": "", "url": "https://github.com/srpiroliro/zeronium/pull/1264", "number": 1264, "state": "OPEN", "headRefOid": head,
         "files": [ { "path": "src/a.rs", "additions": 1, "deletions": 0 } ],
     });
     let (mut app, asked) = viewer_with(json!({ "viewer": "ada", "pr": detail, "diff": "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n+x\n" }));
     app.click("role:link \"Open on GitHub\"");
     app.frames(5);
-    assert!(asked.borrow().iter().any(|(k, v)| k == "open_url" && v == "\"https://github.com/zeronsh/zgx/pull/1264\""), "{:?}", asked.borrow());
+    assert!(asked.borrow().iter().any(|(k, v)| k == "open_url" && v == "\"https://github.com/srpiroliro/zeronium/pull/1264\""), "{:?}", asked.borrow());
     app.ui.scene.borrow_mut().resize(1100., 1200.);
     app.frames(10);
     app.click("#github-pr-tabs >> role:tab \"Code\"");
     assert!(app.wait_until(|app| app.target("role:link \"Open src/a.rs on GitHub\"").is_ok()), "{}", app.tree());
     app.click("role:link \"Open src/a.rs on GitHub\"");
     app.frames(10);
-    let link = format!("\"https://github.com/zeronsh/zgx/blob/{head}/src/a.rs\"");
+    let link = format!("\"https://github.com/srpiroliro/zeronium/blob/{head}/src/a.rs\"");
     assert!(asked.borrow().iter().any(|(k, v)| k == "open_url" && *v == link), "{:?}", asked.borrow());
 }
 
 #[test]
 fn github_s_viewer_shows_review_threads_on_their_lines_and_in_activity() {
     let detail = json!({
-        "title": "T", "body": "", "url": "https://github.com/zeronsh/zgx/pull/1264", "number": 1264, "state": "OPEN",
+        "title": "T", "body": "", "url": "https://github.com/srpiroliro/zeronium/pull/1264", "number": 1264, "state": "OPEN",
         "files": [ { "path": "src/a.rs", "additions": 1, "deletions": 1 } ],
         "reviewThreads": [ {
             "id": "t1", "isResolved": false, "isOutdated": false, "path": "src/a.rs", "line": 11, "diffSide": "RIGHT",
-            "comments": [ { "id": "RC_1", "author": { "login": "lin" }, "body": "Why the clone?", "createdAt": "2026-11-01T12:00:00Z", "url": "https://github.com/zeronsh/zgx/pull/1264#discussion_r1" } ],
+            "comments": [ { "id": "RC_1", "author": { "login": "lin" }, "body": "Why the clone?", "createdAt": "2026-11-01T12:00:00Z", "url": "https://github.com/srpiroliro/zeronium/pull/1264#discussion_r1" } ],
         } ],
     });
     let diff = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -10,2 +10,2 @@\n keep\n-old\n+let x = y.clone();\n";
@@ -1329,7 +1329,7 @@ fn threaded(head: &str, mine: bool) -> serde_json::Value {
         "viewer": "ada",
         "diff": "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -10,2 +10,2 @@\n keep\n-old\n+new\n",
         "pr": {
-            "title": "T", "body": "", "url": "https://github.com/zeronsh/zgx/pull/1264", "number": 1264, "state": "OPEN",
+            "title": "T", "body": "", "url": "https://github.com/srpiroliro/zeronium/pull/1264", "number": 1264, "state": "OPEN",
             "headRefOid": head, "baseRefOid": "d".repeat(40),
             "files": [ { "path": "src/a.rs", "additions": 1, "deletions": 1 } ],
             "reviewThreads": [ { "id": "PRRT_1", "isResolved": false, "isOutdated": false, "path": "src/a.rs", "line": 10, "diffSide": "RIGHT", "comments": comments } ],
@@ -1342,8 +1342,8 @@ fn a_review_comment_s_actions_sit_in_its_own_corner_one_comment_at_a_time() {
     let mut world = threaded(&"c".repeat(40), true);
     let thread = &mut world["pr"]["reviewThreads"][0];
     thread["isResolved"] = json!(true);
-    thread["comments"][0]["url"] = json!("https://github.com/zeronsh/zgx/pull/1264#discussion_r1");
-    thread["comments"][1]["url"] = json!("https://github.com/zeronsh/zgx/pull/1264#discussion_r2");
+    thread["comments"][0]["url"] = json!("https://github.com/srpiroliro/zeronium/pull/1264#discussion_r1");
+    thread["comments"][1]["url"] = json!("https://github.com/srpiroliro/zeronium/pull/1264#discussion_r2");
     let (mut app, _) = viewer_with(world);
     app.click("#github-pr-tabs >> role:tab \"Code\"");
     assert!(app.wait_until(|app| app.find("role:article \"ada: Yes, keep it.\"").is_some()), "{}", app.tree());
@@ -1405,7 +1405,7 @@ fn github_s_viewer_comments_on_a_line_replies_and_resolves() {
     app.frames(10);
     {
         let runs = runs(&asked);
-        let at = runs.iter().position(|r| ran(r, &["POST", "repos/zeronsh/zgx/pulls/1264/comments"])).unwrap_or_else(|| panic!("{runs:?}"));
+        let at = runs.iter().position(|r| ran(r, &["POST", "repos/srpiroliro/zeronium/pulls/1264/comments"])).unwrap_or_else(|| panic!("{runs:?}"));
         let body: serde_json::Value = serde_json::from_str(runs[at]["stdin"].as_str().unwrap()).unwrap();
         assert_eq!(
             (body["path"].as_str(), body["line"].as_f64(), body["side"].as_str(), body["commit_id"].as_str(), body["body"].as_str()),
@@ -1485,7 +1485,7 @@ fn board() -> (TestApp, Heard) {
     let calls: Heard = Heard::default();
     let asked = calls.clone();
     let row = |n: u64, title: &str, mine: bool| json!({
-        "number": n, "title": title, "url": format!("https://github.com/zeronsh/zgx/pull/{n}"), "repository": { "nameWithOwner": "zeronsh/zgx" },
+        "number": n, "title": title, "url": format!("https://github.com/srpiroliro/zeronium/pull/{n}"), "repository": { "nameWithOwner": "srpiroliro/zeronium" },
         "author": { "login": if mine { "ada" } else { "lin" } }, "isDraft": n == 2, "reviewDecision": if n == 1 { json!("APPROVED") } else { serde_json::Value::Null },
         "mergeable": "MERGEABLE", "additions": 3, "deletions": 1,
         "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "state": "SUCCESS" } } }] },
@@ -1494,8 +1494,8 @@ fn board() -> (TestApp, Heard) {
         "issueCount": total, "pageInfo": { "hasNextPage": next.is_some(), "endCursor": next }, "nodes": rows,
     });
     let github = world(json!({
-        "viewer": "ada", "repository": "zeronsh/zgx",
-        "pr": { "title": "First fix", "body": "", "url": "https://github.com/zeronsh/zgx/pull/1", "number": 1, "state": "OPEN" },
+        "viewer": "ada", "repository": "srpiroliro/zeronium",
+        "pr": { "title": "First fix", "body": "", "url": "https://github.com/srpiroliro/zeronium/pull/1", "number": 1, "state": "OPEN" },
         "list": {
             "authored": page(vec![row(1, "First fix", true), row(2, "Second draft", true)], Some("c2"), 3),
             "more": page(vec![row(3, "Third", true)], None, 3),
@@ -1576,9 +1576,9 @@ fn github_s_board_lists_a_project_s_pull_requests_by_filter_and_opens_one() {
     app.click("\"Atlas\"");
     app.frames(10);
     assert!(runs(&asked).iter().any(|r| ran(r, &["repo", "view"]) && r["cwd"] == "/work/atlas"), "{:?}", runs(&asked));
-    assert!(runs(&asked).iter().any(|r| ran(r, &["search(", "repo:zeronsh/zgx", "author:@me"])), "{:?}", runs(&asked));
+    assert!(runs(&asked).iter().any(|r| ran(r, &["search(", "repo:srpiroliro/zeronium", "author:@me"])), "{:?}", runs(&asked));
     let tree = app.tree();
-    for text in ["zeronsh/zgx", "Pull request 1, open", "Pull request 2, draft", "First fix", "Second draft", "ada · Approved · CI passed", "ada · Draft · CI passed", "2 of 3"] {
+    for text in ["srpiroliro/zeronium", "Pull request 1, open", "Pull request 2, draft", "First fix", "Second draft", "ada · Approved · CI passed", "ada · Draft · CI passed", "2 of 3"] {
         assert!(tree.contains(&format!("\"{text}\"")), "{text}: {tree}");
     }
     assert!(asked.borrow().iter().any(|(k, v)| k == "store_set" && v.contains("\"p1\"")), "{:?}", asked.borrow());
@@ -1606,7 +1606,7 @@ fn github_s_board_lists_a_project_s_pull_requests_by_filter_and_opens_one() {
     let tab: serde_json::Value = serde_json::from_str(&tab).unwrap();
     assert_eq!(
         (tab["page"]["plugin"].as_str(), tab["page"]["id"].as_str(), tab["kind"].as_str(), tab["title"].as_str(), tab["data"]["url"].as_str()),
-        (Some("github"), Some("pulls"), Some("github-pr"), Some("First fix"), Some("https://github.com/zeronsh/zgx/pull/1"))
+        (Some("github"), Some("pulls"), Some("github-pr"), Some("First fix"), Some("https://github.com/srpiroliro/zeronium/pull/1"))
     );
     assert!(super::surfaces::tab(&tab).is_ok(), "the host takes it: {tab}");
 }
@@ -1901,7 +1901,7 @@ fn perf_long_description() {
     let path = std::env::var("PERF_BODY").expect("PERF_BODY");
     let body: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     for (name, body) in [("short", json!("Just a line.")), ("long", body["body"].clone())] {
-        let detail = json!({ "title": "T", "body": body, "url": "https://github.com/zeronsh/zgx/pull/1264", "number": 1264, "state": "OPEN", "mergeStateStatus": "CLEAN" });
+        let detail = json!({ "title": "T", "body": body, "url": "https://github.com/srpiroliro/zeronium/pull/1264", "number": 1264, "state": "OPEN", "mergeStateStatus": "CLEAN" });
         let t0 = std::time::Instant::now();
         let (mut app, _) = viewer_with(json!({ "viewer": "ada", "pr": detail, "repo": { "viewerPermission": "WRITE" } }));
         assert!(app.wait_until(|app| app.target("#github-pr-merge").is_ok()));
@@ -1937,14 +1937,14 @@ fn perf_panel_toggle() {
     let long: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     for (name, body) in [("short", json!("Just a line.")), ("long", long["body"].clone())] {
         let items = vec![builtin("github")];
-        let detail = json!({ "title": "T", "body": body, "url": "https://github.com/zeronsh/zgx/pull/1264", "number": 1264, "state": "OPEN", "mergeStateStatus": "CLEAN" });
+        let detail = json!({ "title": "T", "body": body, "url": "https://github.com/srpiroliro/zeronium/pull/1264", "number": 1264, "state": "OPEN", "mergeStateStatus": "CLEAN" });
         let (mut app, _) = shell_with(items.clone(), world(json!({ "viewer": "ada", "pr": detail, "repo": { "viewerPermission": "WRITE" } })));
         publish_records(&app, &items);
         app.click("#shell-sidebar >> role:button \"Fix the build\"");
         app.frames(10);
         app.host.set_state("shell_fixture.plugins", json_value(&json!(true))).unwrap();
         app.frames(5);
-        let request = json!([{ "seq": 1, "kind": "panel_tab", "title": "GitHub", "value": { "plugin": "github", "session": "a1", "kind": "github-pr", "title": "T", "icon": "pull-request", "data": { "url": "https://github.com/zeronsh/zgx/pull/1264", "number": 1264 } } }]);
+        let request = json!([{ "seq": 1, "kind": "panel_tab", "title": "GitHub", "value": { "plugin": "github", "session": "a1", "kind": "github-pr", "title": "T", "icon": "pull-request", "data": { "url": "https://github.com/srpiroliro/zeronium/pull/1264", "number": 1264 } } }]);
         app.host.shared("plugins.request", zgx_script::Value::Nil).set(json_value(&request));
         app.frames(10);
         assert!(app.wait_until(|app| app.target("#panel >> #github-pr-merge").is_ok()), "{}", app.tree());
@@ -2029,7 +2029,7 @@ fn perf_scroll_pane() {
         })
         .collect();
     let items = vec![builtin("github")];
-    let detail = json!({ "title": "T", "body": long["body"], "url": "https://github.com/zeronsh/zgx/pull/1264", "number": 1264, "state": "OPEN", "mergeStateStatus": "CLEAN" });
+    let detail = json!({ "title": "T", "body": long["body"], "url": "https://github.com/srpiroliro/zeronium/pull/1264", "number": 1264, "state": "OPEN", "mergeStateStatus": "CLEAN" });
     let (mut app, _) = shell_with(items.clone(), world(json!({ "viewer": "ada", "pr": detail, "repo": { "viewerPermission": "WRITE" } })));
     publish_records(&app, &items);
     for (name, value) in &states {
@@ -2039,7 +2039,7 @@ fn perf_scroll_pane() {
     app.frames(10);
     app.host.set_state("shell_fixture.plugins", json_value(&json!(true))).unwrap();
     app.frames(5);
-    let request = json!([{ "seq": 1, "kind": "panel_tab", "title": "GitHub", "value": { "plugin": "github", "session": "a1", "kind": "github-pr", "title": "T", "icon": "pull-request", "data": { "url": "https://github.com/zeronsh/zgx/pull/1264", "number": 1264 } } }]);
+    let request = json!([{ "seq": 1, "kind": "panel_tab", "title": "GitHub", "value": { "plugin": "github", "session": "a1", "kind": "github-pr", "title": "T", "icon": "pull-request", "data": { "url": "https://github.com/srpiroliro/zeronium/pull/1264", "number": 1264 } } }]);
     app.host.shared("plugins.request", zgx_script::Value::Nil).set(json_value(&request));
     let t_open = std::time::Instant::now();
     let mut shown = false;
@@ -2182,7 +2182,7 @@ fn perf_open_pane() {
     }
     let items = vec![builtin("github")];
     let head = "e".repeat(40);
-    let detail = json!({ "title": "T", "body": "A change.", "url": "https://github.com/zeronsh/zgx/pull/1264", "number": 1264, "state": "OPEN", "mergeStateStatus": "CLEAN", "headRefOid": head, "baseRefOid": "f".repeat(40), "files": files, "additions": 21000, "deletions": 1300 });
+    let detail = json!({ "title": "T", "body": "A change.", "url": "https://github.com/srpiroliro/zeronium/pull/1264", "number": 1264, "state": "OPEN", "mergeStateStatus": "CLEAN", "headRefOid": head, "baseRefOid": "f".repeat(40), "files": files, "additions": 21000, "deletions": 1300 });
     let (mut app, _) = shell_with(items.clone(), world(json!({ "viewer": "ada", "pr": detail, "diff": diff, "repo": { "viewerPermission": "WRITE" } })));
     publish_records(&app, &items);
     app.click("#shell-sidebar >> role:button \"Fix the build\"");
@@ -2202,7 +2202,7 @@ fn perf_open_pane() {
     let _ = app.ui.scene.borrow_mut().flush();
     let all = [zgx::scene::Rect { x: 0., y: 0., width: w, height: h }];
     gpu.render(&app.ui.scene.borrow(), &all).unwrap();
-    let request = json!([{ "seq": 1, "kind": "panel_tab", "title": "GitHub", "value": { "plugin": "github", "session": "a1", "kind": "github-pr", "title": "T", "icon": "pull-request", "data": { "url": "https://github.com/zeronsh/zgx/pull/1264", "number": 1264 } } }]);
+    let request = json!([{ "seq": 1, "kind": "panel_tab", "title": "GitHub", "value": { "plugin": "github", "session": "a1", "kind": "github-pr", "title": "T", "icon": "pull-request", "data": { "url": "https://github.com/srpiroliro/zeronium/pull/1264", "number": 1264 } } }]);
     app.host.shared("plugins.request", zgx_script::Value::Nil).set(json_value(&request));
     let mut frames = Vec::new();
     let mut builds = 0;
@@ -2247,7 +2247,7 @@ fn perf_resize_pane() {
     let long: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     for case in ["pr", "empty"] {
         let items = vec![builtin("github")];
-        let detail = json!({ "title": "Bump the github-actions group across 2 directories with 9 updates", "body": long["body"], "url": "https://github.com/zeronsh/zgx/pull/1264", "number": 1264, "state": "OPEN", "mergeStateStatus": "CLEAN", "headRefName": "dependabot/x", "baseRefName": "main", "allCommits": { "totalCount": 1 } });
+        let detail = json!({ "title": "Bump the github-actions group across 2 directories with 9 updates", "body": long["body"], "url": "https://github.com/srpiroliro/zeronium/pull/1264", "number": 1264, "state": "OPEN", "mergeStateStatus": "CLEAN", "headRefName": "dependabot/x", "baseRefName": "main", "allCommits": { "totalCount": 1 } });
         let (mut app, _) = shell_with(items.clone(), world(json!({ "viewer": "ada", "pr": detail, "repo": { "viewerPermission": "WRITE" } })));
         publish_records(&app, &items);
         app.click("#shell-sidebar >> role:button \"Fix the build\"");
@@ -2257,7 +2257,7 @@ fn perf_resize_pane() {
         let (w, h) = (1265., 821.);
         app.ui.scene.borrow_mut().resize(w, h);
         if case == "pr" {
-            let request = json!([{ "seq": 1, "kind": "panel_tab", "title": "GitHub", "value": { "plugin": "github", "session": "a1", "kind": "github-pr", "title": "T", "icon": "pull-request", "data": { "url": "https://github.com/zeronsh/zgx/pull/1264", "number": 1264 } } }]);
+            let request = json!([{ "seq": 1, "kind": "panel_tab", "title": "GitHub", "value": { "plugin": "github", "session": "a1", "kind": "github-pr", "title": "T", "icon": "pull-request", "data": { "url": "https://github.com/srpiroliro/zeronium/pull/1264", "number": 1264 } } }]);
             app.host.shared("plugins.request", zgx_script::Value::Nil).set(json_value(&request));
             for _ in 0..12 {
                 if app.wait_until(|app| app.target("#panel >> #github-pr-merge").is_ok()) {

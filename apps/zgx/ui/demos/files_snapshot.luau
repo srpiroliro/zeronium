@@ -10651,8 +10651,8 @@ mod tests {
         assert_eq!(call(&json!({ "op": "resolve", "url": url, "thread": "T", "resolved": false }), ok).unwrap().1["resolved"], false);
         assert!(call(&json!({ "op": "reply", "url": url, "body": " ", "thread": "T" }), ok).is_err());
         // A repository's list, a page at a time.
-        let (m, p) = call(&json!({ "op": "list", "repository": "zeronsh/zgx", "filter": "reviewing", "after": "Y3Vy", "cached": true }), ok).unwrap();
-        assert_eq!((m, p), ("ListChangeRequestPage", json!({ "repository": "zeronsh/zgx", "filter": "reviewing", "after": "Y3Vy", "cached": true })));
+        let (m, p) = call(&json!({ "op": "list", "repository": "srpiroliro/zeronium", "filter": "reviewing", "after": "Y3Vy", "cached": true }), ok).unwrap();
+        assert_eq!((m, p), ("ListChangeRequestPage", json!({ "repository": "srpiroliro/zeronium", "filter": "reviewing", "after": "Y3Vy", "cached": true })));
         for bad in ["srpiroliro", "a/b/c", "../x", "a/ b", "a/.."] {
             assert!(call(&json!({ "op": "list", "repository": bad }), ok).is_err(), "{bad}");
         }
@@ -27867,7 +27867,7 @@ local width = ui.state("github_fixture.width", 0)
 local template = ui.state("github_fixture.template", "")
 local light = ui.state("github_fixture.light", false)
 -- The pull request it shows (a real one, with real gh: any address).
-local address = ui.state("github_fixture.url", "https://github.com/zeronsh/zgx/pull/1264")
+local address = ui.state("github_fixture.url", "https://github.com/srpiroliro/zeronium/pull/1264")
 
 -- A template that sets only some tokens, over each of Zeronium's themes: its
 -- accent, its window and its cards (a hot pink), the rest Zeronium's own.

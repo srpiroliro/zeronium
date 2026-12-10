@@ -4,7 +4,7 @@ ds.setup()
 local width = ui.state("github_fixture.width", 0)
 local template = ui.state("github_fixture.template", "")
 local light = ui.state("github_fixture.light", false)
-local address = ui.state("github_fixture.url", "https://github.com/zeronsh/zgx/pull/1264")
+local address = ui.state("github_fixture.url", "https://github.com/srpiroliro/zeronium/pull/1264")
 
 ui.theme.register {
 	name = "pink-light",

@@ -1,6 +1,6 @@
-//! Direct P2P transport layer for `zeron-client` (mobile / remote client core).
+//! Direct P2P transport layer for `zeronium-client` (mobile / remote client core).
 //!
-//! Speaks the exact same wire protocols as `zeron-engine`'s `PeerMesh`:
+//! Speaks the exact same wire protocols as `zeronium-engine`'s `PeerMesh`:
 //! - `StreamKind::Rpc`      -> `zeronium_rpc::LinkCache::from_peer_node`
 //! - `StreamKind::Registry` -> pairwise HLC `RegistryDoc` sync (`RegistrySyncMsg`)
 //! - `StreamKind::Doc`      -> bidirectional Loro `SessionDoc` VV delta sync

@@ -83,7 +83,7 @@ pub(crate) fn maybe_spawn_startup_upload(
     _edge_base: String,
     _bearer: Option<String>,
 ) {
-    // Zeronium keeps crash spools local only; never upload telemetry to edge.zeron.sh (DIV-005).
+    // Zeronium keeps crash spools local only and never uploads telemetry (DIV-005).
 }
 
 #[cfg(test)]

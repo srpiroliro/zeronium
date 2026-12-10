@@ -1,4 +1,4 @@
-The voice orb (zeron-orb) is extracted from Bezel
+The voice orb (zeronium-orb) is extracted from Bezel
 (https://github.com/clearloop/bezel, revision
 6141af9c16f7353cdf36003f7404e0a94566a163), a port of gpui-thinking-orbs
 (https://github.com/FrancoEscob/gpui-thinking-orbs), itself a port of

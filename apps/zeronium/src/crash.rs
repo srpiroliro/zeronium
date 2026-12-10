@@ -206,7 +206,7 @@ fn hash_error_signature(target: &str, location: Option<&str>, message: &str) -> 
 }
 
 pub fn maybe_spawn_startup_upload(_data_dir: PathBuf, _edge_url: String) {
-    // Zeronium keeps crash spools strictly local; never upload telemetry to edge.zeron.sh (DIV-005).
+    // Zeronium keeps crash spools strictly local and never uploads telemetry (DIV-005).
 }
 
 fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
