@@ -22,6 +22,7 @@ Before designing any non-trivial feature, protocol, transport, or UX flow from s
 ## 3. Repository Essentials & Skills
 
 - **Two Cargo workspaces:** Root workspace (`Cargo.toml` — engine, CLI, harnesses, shared crates, mobile core) and desktop UI workspace (`apps/zgx/Cargo.toml` — ZGX Rust host + hot-reloading Luau UI). Check/test whichever workspace(s) your changes touch; see [`CONTRIBUTORS.md`](CONTRIBUTORS.md) and [`CONTEXT.md`](CONTEXT.md).
+- **Visual UI verification (`scripts/ui-snap.sh`):** Whenever you add or modify desktop UI screens or components in `apps/zgx/ui/`, render headless offscreen Retina PNG snapshots and run automated flex overlap checks via `scripts/ui-snap.sh <preset|--spec ...> --strict` (e.g., `scripts/ui-snap.sh devices --strict --both`, `scripts/ui-snap.sh question --strict`) and inspect the generated PNGs before finishing.
 - **Available repo skills** (source in `.agents/skills/`, symlinked to `.claude/`, `.codex/`, `.cursor/`, `.gemini/`):
   - `prior-art-research` — Study external ADEs/projects, compare multiple solutions, and persist findings to `docs/zeronium/comparisons/`.
   - `upstream-sync` — Analyze, triage, and selectively integrate upstream changes from `zeronsh/zeron` while protecting `docs/zeronium/differences.md`.

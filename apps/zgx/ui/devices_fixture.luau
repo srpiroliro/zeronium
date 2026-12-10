@@ -1,0 +1,246 @@
+-- Isolated visual-audit fixture for Settings → Devices.
+-- Renders the real Settings → Devices screen inside the standard Settings scroll container
+-- with deterministic local/peer state commands so `scripts/ui-snap.sh` can snapshot and
+-- layout-check every state headlessly.
+
+ui.theme.strict("warn")
+local ds = require("@ds")
+ds.setup()
+
+local sessions = require("@account/sessions")
+local peers = require("@account/peers")
+local devices = require("@app/screens/settings/devices")
+
+local dark = ui.shared("audit.dark", true)
+
+local function ok_promise(value: any): any
+	return {
+		after = function(_self: any, on_ok: ((any) -> ())?, _on_err: ((any) -> ())?)
+			if on_ok then
+				on_ok(value)
+			end
+		end,
+	}
+end
+
+local SAMPLE_QR_SVG = [[<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 21" shape-rendering="crispEdges">
+<rect width="21" height="21" fill="#ffffff"/>
+<path fill="#111111" d="M1,1h7v7h-7z M2,2v5h5v-5z M3,3h3v3h-3z M13,1h7v7h-7z M14,2v5h5v-5z M15,3h3v3h-3z M1,13h7v7h-7z M2,14v5h5v-5z M3,15h3v3h-3z M9,1h1v2h-1z M11,2h1v3h-1z M9,5h2v2h-2z M1,9h2v1h-2z M5,9h3v1h-3z M9,9h3v3h-3z M13,9h2v2h-2z M17,9h3v1h-3z M2,11h3v1h-3z M7,11h1v1h-1z M15,11h4v1h-4z M9,13h2v2h-2z M12,13h3v1h-3z M17,13h3v2h-3z M10,16h2v4h-2z M13,15h3v3h-3z M17,16h2v2h-2z M14,19h6v1h-6z"/>
+</svg>]]
+
+local SAMPLE_PAIRING_URI = "zeronium://pair?v=1&fp=E83A-3C02-1D41-9C4D&tok=k9f2x7q4m8p1v5n3w6b0&r=192.168.0.31:27655&r=100.121.54.40:27655"
+
+local LOCAL_INFO: peers.LocalPeerInfo = {
+	deviceId = "dev-local",
+	name = "imperium",
+	platform = "macos",
+	fingerprint = "E83A-3C02-1D41-9C4D",
+	port = 27655,
+	routes = {
+		{ id = "192.168.0.31:27655", kind = "lanIp", addr = "192.168.0.31", port = 27655, learned = false },
+		{ id = "imperium.local:27655", kind = "mdns", addr = "imperium.local", port = 27655, learned = false },
+		{ id = "100.121.54.40:27655", kind = "tailscaleIp", addr = "100.121.54.40", port = 27655, learned = false },
+		{ id = "fd7a:115c:a1e0::8f3a:3629:27655", kind = "tailscaleIp", addr = "fd7a:115c:a1e0::8f3a:3629", port = 27655, learned = false },
+	},
+	nearbyPeers = {},
+}
+
+local NEARBY_PEERS: { peers.NearbyPeer } = {
+	{
+		deviceId = "dev-mini",
+		name = "Mac-Mini-LAN",
+		platform = "macos",
+		fingerprint = "1234-5678-90AB-CDEF",
+		addr = "192.168.0.77",
+		port = 27655,
+		seenAtMs = 1700000000000,
+	},
+}
+
+local PAIRED_PEERS: { peers.PeerSnapshot } = {
+	{
+		deviceId = "dev-studio",
+		name = "Linux-Workstation",
+		platform = "linux",
+		fingerprint = "9988-7766-5544-3322",
+		routes = {
+			{ id = "192.168.0.42:27655", kind = "lanIp", addr = "192.168.0.42", port = 27655, learned = true, lastRttMs = 4 },
+			{ id = "studio.tail9c1a.ts.net:27655", kind = "tailscaleMagicDns", addr = "studio.tail9c1a.ts.net", port = 27655, learned = false, lastRttMs = 18 },
+		},
+		pairedAtMs = 1700000000000,
+		lastSeenMs = 1700000005000,
+		enabled = true,
+		status = {
+			state = "online",
+			routeId = "192.168.0.42:27655",
+			routeKind = "lanIp",
+			transport = "quic",
+			addr = "192.168.0.42:27655",
+			rttMs = 4,
+		},
+	},
+	{
+		deviceId = "dev-build",
+		name = "build-box",
+		platform = "linux",
+		fingerprint = "4455-6677-8899-AABB",
+		routes = {
+			{ id = "100.88.12.9:27655", kind = "tailscaleIp", addr = "100.88.12.9", port = 27655, learned = false },
+		},
+		pairedAtMs = 1700000000000,
+		lastSeenMs = 1700000001000,
+		enabled = true,
+		status = {
+			state = "reconnecting",
+			attempt = 2,
+			lastError = "network changed",
+		},
+	},
+}
+
+local LOCAL_DEVICE: sessions.Device = {
+	id = "dev-local",
+	name = "imperium",
+	platform = "macos",
+	here = true,
+	online = true,
+	version = "0.3.29",
+}
+
+local EXTRA_DEVICE: sessions.Device = {
+	id = "dev-extra",
+	name = "macbook-air",
+	platform = "macos",
+	here = false,
+	online = false,
+	seen = os.time() - 7200,
+	version = "0.3.28",
+}
+
+local function set_sessions(devs: { sessions.Device })
+	sessions.now:set {
+		state = "ready",
+		here = "dev-local",
+		devices = devs,
+		projects = {},
+		chats = {},
+		archived = {},
+		places = { pinned = {}, sections = {} },
+		places_ready = true,
+	}
+end
+
+local function clone_info(with_nearby: boolean): peers.LocalPeerInfo
+	local copy = table.clone(LOCAL_INFO)
+	copy.nearbyPeers = if with_nearby then NEARBY_PEERS else {}
+	return copy
+end
+
+-- Stub host actions cleanly so button clicks in shots work offline.
+do
+	local p = peers :: any
+	p.refresh_info = function()
+		return ok_promise(nil)
+	end
+	p.create_pairing = function()
+		return ok_promise({
+			uri = SAMPLE_PAIRING_URI,
+			qrSvg = SAMPLE_QR_SVG,
+			expiresAtMs = 1800000000000,
+		})
+	end
+	p.redeem_pairing = function()
+		peers.shared:set { state = "ready", info = clone_info(true), list = PAIRED_PEERS }
+		return ok_promise({ peer = { deviceId = "dev-studio", name = "Linux-Workstation" } })
+	end
+	p.add_route = function()
+		return ok_promise({ ok = true })
+	end
+	p.remove_route = function()
+		return ok_promise({ ok = true })
+	end
+	p.remove = function()
+		peers.shared:set { state = "ready", info = clone_info(false), list = {} }
+		return ok_promise({ ok = true })
+	end
+	p.retry = function()
+		return ok_promise({ ok = true })
+	end
+
+	local s = sessions :: any
+	s.rename_device = function()
+		return ok_promise(nil)
+	end
+	s.remove_device = function()
+		return ok_promise(nil)
+	end
+end
+
+-- Default initial state: matches the user's screenshot (local device only, no paired devices).
+set_sessions({ LOCAL_DEVICE })
+peers.shared:set { state = "ready", info = clone_info(false), list = {} }
+
+ui.command {
+	id = "state_empty",
+	title = "Local device only, no paired peers",
+	run = function()
+		set_sessions({ LOCAL_DEVICE })
+		peers.shared:set { state = "ready", info = clone_info(false), list = {} }
+	end,
+}
+
+ui.command {
+	id = "state_pairing",
+	title = "Active pairing URI with QR code and nearby LAN peer",
+	run = function()
+		set_sessions({ LOCAL_DEVICE })
+		peers.shared:set { state = "ready", info = clone_info(true), list = {} }
+	end,
+}
+
+ui.command {
+	id = "state_paired",
+	title = "Paired online and reconnecting remote devices",
+	run = function()
+		set_sessions({ LOCAL_DEVICE })
+		peers.shared:set { state = "ready", info = clone_info(true), list = PAIRED_PEERS }
+	end,
+}
+
+ui.command {
+	id = "state_other_devices",
+	title = "Local device plus an additional unpaired device",
+	run = function()
+		set_sessions({ LOCAL_DEVICE, EXTRA_DEVICE })
+		peers.shared:set { state = "ready", info = clone_info(false), list = {} }
+	end,
+}
+
+local Page = ui.component(function(): Node
+	return devices.view()
+end)
+
+return ui.overlay {
+	id = "devices-fixture",
+	w_full = true,
+	h_full = true,
+	theme = function()
+		return if dark:get() then "zeronium-dark" else "zeronium-light"
+	end,
+	bg = "$background",
+	ui.scroll {
+		w_full = true,
+		h_full = true,
+		ui.column {
+			id = "settings-page",
+			w_full = true,
+			px = "$space.6",
+			pt = "$space.4",
+			pb = "$space.8",
+			items = "center",
+			Page {},
+		},
+	},
+	require("@ds/menu_at").Host {},
+	ds.toast.Host {},
+}

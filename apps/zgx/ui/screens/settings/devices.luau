@@ -148,7 +148,13 @@ local function peer_status_label(state: string?): string
 	return "Offline"
 end
 
-local function peer_row(_p: peers.PeerSnapshot, _i: number, p: State<peers.PeerSnapshot>): Node
+local function later(on: () -> boolean, build: () -> Node): Node
+	return ui.show(on, function(): Node
+		return ui.column { w_full = true, ds.Settings.Rule(), build() }
+	end)
+end
+
+local function peer_card(_p: peers.PeerSnapshot, _i: number, p: State<peers.PeerSnapshot>): Node
 	local id = p:peek().deviceId
 	local draft = ui.use_state("")
 	ui.effect(function()
@@ -175,111 +181,120 @@ local function peer_row(_p: peers.PeerSnapshot, _i: number, p: State<peers.PeerS
 		end
 		return out
 	end)
-	return ui.column {
-		w_full = true,
-		gap = "$space.2",
-		ds.Settings.Row {
-			label = function(): string
-				return p:get().name
-			end,
-			description = function(): string
-				local cur = p:get()
-				return `{peers.describe_status(cur.status)} · fp {cur.fingerprint}`
-			end,
-			lead = rename.lead(M.icon(p:peek().platform)),
-			badge = ui.presence(function(): string
-				return (p:get().status and p:get().status.state) or "offline"
-			end, function(st: string): Node
-				return ds.Badge {
-					peer_status_label(st),
-					size = "sm",
-					tone = peer_status_tone(st),
+	return ds.Settings.Group {
+		ui.column {
+			w_full = true,
+			ds.Settings.Row {
+				label = function(): string
+					return p:get().name
+				end,
+				description = function(): string
+					local cur = p:get()
+					return `{peers.describe_status(cur.status)} · fp {cur.fingerprint}`
+				end,
+				lead = rename.lead(M.icon(p:peek().platform)),
+				badge = ui.presence(function(): string
+					return (p:get().status and p:get().status.state) or "offline"
+				end, function(st: string): Node
+					return ds.Badge {
+						peer_status_label(st),
+						size = "sm",
+						tone = peer_status_tone(st),
+					}
+				end),
+				truncate = true,
+				control = ui.row {
+					gap = "$space.2",
+					items = "center",
+					ds.Button {
+						"Retry",
+						size = "sm",
+						tone = "secondary",
+						on_click = function()
+							peers.retry(id)
+						end,
+					},
+					ds.Button {
+						"Unpair",
+						size = "sm",
+						tone = "ghost",
+						on_click = function()
+							peers.remove(id):after(function()
+								toast.show { title = "Device unpaired", body = p:peek().name, tone = "neutral" }
+							end, function(err: any)
+								toast.show { title = "Could not unpair device", body = err_message(err), tone = "danger" }
+							end)
+						end,
+					},
+				},
+			},
+			ds.Settings.Rule(),
+			ds.Settings.Row {
+				label = "Routes",
+				description = routes_summary,
+				stacked = true,
+				control = ui.row {
+					w_full = true,
+					gap = "$space.2",
+					items = "center",
+					ds.TextField {
+						value = draft,
+						name = "Add route (IP, Tailscale host, or host:port)",
+						placeholder = "192.168.1.42 or host.ts.net",
+						size = "sm",
+						grow = 1,
+						on_commit = function()
+							add_route_for(id)
+							draft:set("")
+						end,
+					},
+					ds.Button {
+						"Add route",
+						size = "sm",
+						tone = "secondary",
+						shrink = 0,
+						on_click = function()
+							add_route_for(id)
+							draft:set("")
+						end,
+					},
+				},
+			},
+			later(function(): boolean
+				return #manual_routes:get() > 0
+			end, function(): Node
+				return ds.Settings.Row {
+					label = "Saved routes",
+					description = "Custom routes kept alongside automatically learned LAN and Tailscale endpoints.",
+					stacked = true,
+					control = ui.row {
+						w_full = true,
+						gap = "$space.2",
+						items = "center",
+						flex_wrap = true,
+						ui.each(manual_routes, function(r: peers.Route): Node
+							local rid = r.id
+							return ds.Button {
+								`Remove {rid}`,
+								size = "xs",
+								tone = "secondary",
+								on_click = function()
+									peers.remove_route(id, rid):after(function()
+										toast.show { title = "Route removed", body = rid, tone = "neutral" }
+									end, function(err: any)
+										toast.show { title = "Could not remove route", body = err_message(err), tone = "danger" }
+									end)
+								end,
+							}
+						end, {
+							key = function(r: peers.Route): string
+								return r.id
+							end,
+						}),
+					},
 				}
 			end),
-			truncate = true,
-			control = ui.row {
-				gap = "$space.1",
-				items = "center",
-				ds.Button {
-					"Retry",
-					size = "sm",
-					tone = "ghost",
-					on_click = function()
-						peers.retry(id)
-					end,
-				},
-				ds.Button {
-					"Unpair",
-					size = "sm",
-					tone = "ghost",
-					on_click = function()
-						peers.remove(id):after(function()
-							toast.show { title = "Device unpaired", body = p:peek().name, tone = "neutral" }
-						end, function(err: any)
-							toast.show { title = "Could not unpair device", body = err_message(err), tone = "danger" }
-						end)
-					end,
-				},
-			},
 		},
-		ds.Settings.Row {
-			label = "Routes",
-			description = routes_summary,
-			control = ui.row {
-				gap = "$space.1",
-				items = "center",
-				ds.TextField {
-					value = draft,
-					name = "Add route (IP, Tailscale host, or host:port)",
-					placeholder = "192.168.1.42 or host.ts.net",
-					size = "sm",
-					w = 220,
-					on_commit = function()
-						add_route_for(id)
-						draft:set("")
-					end,
-				},
-				ds.Button {
-					"Add route",
-					size = "sm",
-					on_click = function()
-						add_route_for(id)
-						draft:set("")
-					end,
-				},
-			},
-		},
-		ui.show(function(): boolean
-			return #manual_routes:get() > 0
-		end, function(): Node
-			return ds.Settings.Row {
-				label = "Saved routes",
-				description = "Custom routes kept alongside automatically learned LAN and Tailscale endpoints.",
-				control = ui.column {
-					gap = "$space.1",
-					items = "end",
-					ui.each(manual_routes, function(r: peers.Route): Node
-						local rid = r.id
-						return ds.Button {
-							`Remove {rid}`,
-							size = "sm",
-							tone = "ghost",
-							on_click = function()
-								peers.remove_route(id, rid):after(function()
-									toast.show { title = "Route removed", body = rid, tone = "neutral" }
-								end, function(err: any)
-									toast.show { title = "Could not remove route", body = err_message(err), tone = "danger" }
-								end)
-							end,
-						}
-					end, {
-						key = function(r: peers.Route): string
-							return r.id
-						end,
-					}),
-				},
-			}
-		end),
 	}
 end
 
@@ -573,136 +588,10 @@ function M.view(): Node
 		ds.Settings.Page {
 			title = ui.t("settings.devices.title"),
 			description = "Pair and connect directly to your other devices over LAN, Tailscale, or direct IP — fastest healthy route wins automatically.",
-			ds.Settings.Section {
-				title = "Direct Peer Pairing",
-				ds.Settings.Group {
-					ds.Settings.Row {
-						label = "This device",
-						description = function(): string
-							local info = peers.info:get()
-							if not info then
-								return "Starting direct peer listener…"
-							end
-							local route_list = {}
-							for _, r in info.routes or {} do
-								table.insert(route_list, `{r.addr}:{r.port} ({peers.route_label(r.kind)})`)
-							end
-							local routes_text = if #route_list > 0 then table.concat(route_list, ", ") else "loopback only"
-							return `Fingerprint {info.fingerprint} · Port {info.port} · {routes_text}`
-						end,
-						control = ui.row {
-							gap = "$space.1",
-							items = "center",
-							ds.Button {
-								"Generate Pairing URI",
-								size = "sm",
-								busy = function(): boolean
-									return pairing_busy:get()
-								end,
-								on_click = generate_pairing,
-							},
-							ui.show(function(): boolean
-								return pairing_uri:get() ~= ""
-							end, function()
-								return ds.Button {
-									"Copy URI",
-									size = "sm",
-									tone = "ghost",
-									on_click = function()
-										pcall(ui.clipboard.write, pairing_uri:peek())
-										toast.show { title = "Pairing URI copied", tone = "success" }
-									end,
-								}
-							end),
-						},
-					},
-					ui.show(function(): boolean
-						return pairing_uri:get() ~= ""
-					end, function()
-						return ds.Settings.Row {
-							label = "Active pairing URI",
-							description = function(): string
-								return pairing_uri:get()
-							end,
-							control = ui.show(function(): boolean
-								return pairing_qr_svg:get() ~= ""
-							end, function()
-								return ui.svg {
-									code = pairing_qr_svg:peek(),
-									w = 148,
-									h = 148,
-									shrink = 0,
-									label = "Pairing QR code",
-								}
-							end),
-						}
-					end),
-					ui.show(function(): boolean
-						return #nearby_unpaired:get() > 0
-					end, function()
-						return ds.Settings.Row {
-							label = "Nearby on LAN",
-							description = function(): string
-								local parts = {}
-								for _, n in nearby_unpaired:get() do
-									table.insert(parts, `{n.name} ({n.addr}:{n.port} · fp {n.fingerprint})`)
-								end
-								return table.concat(parts, " · ")
-							end,
-						}
-					end),
-					ds.Settings.Row {
-						label = "Connect to a device",
-						description = "Paste a zeronium://pair?... URI from another device (or `zeronium pair`).",
-						control = ui.row {
-							gap = "$space.1",
-							items = "center",
-							ds.TextField {
-								value = connect_uri,
-								name = "Pairing URI",
-								placeholder = "zeronium://pair?v=1&...",
-								size = "sm",
-								w = 260,
-								on_commit = connect_peer,
-							},
-							ds.Button {
-								"Pair & Connect",
-								size = "sm",
-								busy = function(): boolean
-									return connect_busy:get()
-								end,
-								on_click = connect_peer,
-							},
-						},
-					},
-				},
-			},
-			ds.Settings.Section {
-				title = "Paired Remote Devices",
-				ui.show(
-					function(): boolean
-						return #peers.list:get() > 0
-					end,
-					function()
-						return ds.Settings.Each(peers.list, peer_row, {
-							key = function(p: peers.PeerSnapshot): string
-								return p.deviceId
-							end,
-						})
-					end,
-					function()
-						return ds.EmptyState {
-							icon = "laptop",
-							title = "No paired devices yet",
-							body = "Generate a pairing URI above or run `zeronium pair` on a remote host, then paste it here to connect directly.",
-							size = "sm",
-						}
-					end
-				),
-			},
 			search.anchor(
 				"devices",
 				ds.Settings.Section {
+					title = ui.t("settings.devices.yours.label"),
 					ui.presence(function(): string
 						return list_kind(list)
 					end, function(kind: string): Node
@@ -723,11 +612,13 @@ function M.view(): Node
 								body = ui.t("settings.engine.offline") :: any,
 							}
 						elseif kind == "none" then
-							return ds.EmptyState {
-								icon = "laptop",
-								title = ui.t("settings.devices.empty_title"),
-								body = ui.t("settings.devices.empty_body"),
-								size = "sm",
+							return ds.Settings.Group {
+								ds.EmptyState {
+									icon = "laptop",
+									title = ui.t("settings.devices.empty_title"),
+									body = ui.t("settings.devices.empty_body"),
+									size = "sm",
+								},
 							}
 						end
 						return ds.Settings.Each(list, device_row, {
@@ -738,6 +629,196 @@ function M.view(): Node
 					end, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
 				}
 			),
+			ds.Settings.Section {
+				title = "Direct Peer Pairing",
+				ds.Settings.Group {
+					ui.column {
+						w_full = true,
+						ds.Settings.Row {
+							label = "Share this device",
+							description = function(): string
+								local info = peers.info:get()
+								if not info then
+									return "Starting direct peer listener…"
+								end
+								local route_list = {}
+								for _, r in info.routes or {} do
+									table.insert(route_list, `{r.addr}:{r.port} ({peers.route_label(r.kind)})`)
+								end
+								local routes_text = if #route_list > 0 then table.concat(route_list, ", ") else "loopback only"
+								return `Fingerprint {info.fingerprint} · Port {info.port} · {routes_text}`
+							end,
+							control = ds.Button {
+								"Generate Pairing URI",
+								size = "sm",
+								busy = function(): boolean
+									return pairing_busy:get()
+								end,
+								on_click = generate_pairing,
+							},
+						},
+						later(function(): boolean
+							return pairing_uri:get() ~= ""
+						end, function(): Node
+							return ds.Settings.Row {
+								label = "Active pairing URI",
+								description = "Scan the QR code or paste this URI on another device within 10 minutes.",
+								stacked = true,
+								control = ui.row {
+									w_full = true,
+									gap = "$space.4",
+									items = "center",
+									flex_wrap = true,
+									ui.presence(function(): string
+										return pairing_qr_svg:get()
+									end, function(svg: string): Node
+										if svg == "" then
+											return ui.div {}
+										end
+										return ui.div {
+											shrink = 0,
+											rounded = "$radius.lg",
+											overflow = "hidden",
+											border = 1,
+											border_color = "$border",
+											ui.svg {
+												code = svg,
+												w = 132,
+												h = 132,
+												label = "Pairing QR code",
+											},
+										}
+									end),
+									ui.column {
+										grow = 1,
+										basis = 0,
+										min_w = 220,
+										gap = "$space.2",
+										items = "start",
+										ui.div {
+											w_full = true,
+											px = "$space.3",
+											py = "$space.2",
+											rounded = "$radius.md",
+											bg = "$zeronium.field.bg",
+											border = 1,
+											border_color = "$border.subtle",
+											ui.text {
+												function(): string
+													return pairing_uri:get()
+												end,
+												literal = true,
+												font = "$font.mono",
+												text_size = "$font.size.xs",
+												line_height = "$font.line.sm",
+												color = "$text.secondary",
+												wrap = true,
+											},
+										},
+										ui.row {
+											gap = "$space.2",
+											items = "center",
+											ds.Button {
+												"Copy URI",
+												size = "sm",
+												tone = "secondary",
+												on_click = function()
+													pcall(ui.clipboard.write, pairing_uri:peek())
+													toast.show { title = "Pairing URI copied", tone = "success" }
+												end,
+											},
+											ds.Button {
+												"Dismiss",
+												size = "sm",
+												tone = "ghost",
+												on_click = function()
+													ui.batch(function()
+														pairing_uri:set("")
+														pairing_qr_svg:set("")
+													end)
+												end,
+											},
+										},
+									},
+								},
+							}
+						end),
+						later(function(): boolean
+							return #nearby_unpaired:get() > 0
+						end, function(): Node
+							return ds.Settings.Row {
+								label = "Nearby on LAN",
+								badge = ds.Badge { "mDNS", size = "sm", tone = "neutral" },
+								description = function(): string
+									local parts = {}
+									for _, n in nearby_unpaired:get() do
+										table.insert(parts, `{n.name} ({n.addr}:{n.port} · fp {n.fingerprint})`)
+									end
+									return table.concat(parts, " · ")
+								end,
+							}
+						end),
+						ds.Settings.Rule(),
+						ds.Settings.Row {
+							label = "Connect to a device",
+							description = "Paste a zeronium://pair?... URI from another device or run zeronium pair on a remote host.",
+							stacked = true,
+							control = ui.row {
+								w_full = true,
+								gap = "$space.2",
+								items = "center",
+								ds.TextField {
+									value = connect_uri,
+									name = "Pairing URI",
+									placeholder = "zeronium://pair?v=1&...",
+									size = "sm",
+									grow = 1,
+									on_commit = connect_peer,
+								},
+								ds.Button {
+									"Pair & Connect",
+									size = "sm",
+									shrink = 0,
+									busy = function(): boolean
+										return connect_busy:get()
+									end,
+									on_click = connect_peer,
+								},
+							},
+						},
+					},
+				},
+			},
+			ds.Settings.Section {
+				title = "Paired Remote Devices",
+				ui.show(
+					function(): boolean
+						return #peers.list:get() > 0
+					end,
+					function()
+						return ui.column {
+							w_full = true,
+							gap = "$space.3",
+							ui.each(peers.list, peer_card, {
+								key = function(p: peers.PeerSnapshot): string
+									return p.deviceId
+								end,
+								w_full = true,
+							}),
+						}
+					end,
+					function()
+						return ds.Settings.Group {
+							ds.EmptyState {
+								icon = "laptop",
+								title = "No paired devices yet",
+								body = "Generate a pairing URI above or run zeronium pair on a remote host, then paste it here to connect directly.",
+								size = "sm",
+							},
+						}
+					end
+				),
+			},
 		},
 		ds.Dialog {
 			open = removing_open,

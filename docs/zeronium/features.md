@@ -21,10 +21,10 @@ Use this catalog to:
 
 | Feature | Status | Implementation / Paths | Comparison Notes |
 | --- | --- | --- | --- |
-| Multi-agent `Harness` trait & drivers | `Inherited` | `crates/harness/` | Unified trait across native drivers (Claude Code, Codex, Cursor, OpenCode, Pi, Muse Code) + shared ACP driver (`AcpHarness`: Devin, Grok, Hermes, fx, Antigravity) + `MockHarness`. |
+| Multi-agent `Harness` trait & drivers | `Custom (Implemented)` | `crates/harness/`, `crates/harness/src/acp/elicitation.rs` | Unified trait across native drivers (Claude Code, Codex, Cursor, OpenCode, Pi, Muse Code) + shared ACP driver (`AcpHarness`: Devin, Grok, Hermes, fx, Antigravity) + `MockHarness`; ACP runs advertise `elicitation.form`, handle `elicitation/create` forms (incl. Antigravity `ask_question` `qN`/`qN_other` folding & Devin `cognition.ai/allowOther`), and recognize Antigravity `interaction_*` user questions (`DIV-008`). |
 | Sessions engine & steerable runs | `Inherited` | `crates/engine/src/sessions.rs`, `runner.rs`, `run_journal.rs` | Per-session broadcast hub, resumable on-disk run journal, mid-run steering mailbox, background subagent/process tracking, crash recovery. |
 | Agent account slots & rate-limit probes | `Inherited` | `crates/engine/src/agent_accounts.rs`, `model_catalogs.rs` | Multi-account provider credentials, usage/rate-limit meters, model catalogs per harness. |
-| Built-in MCP server & tool surface | `Inherited` | `crates/mcp/`, `crates/engine/src/mcp_servers/` | Exposes chat, device, plugin, template, theme, visual, and remote command tools to agents. |
+| Built-in MCP server & tool surface | `Custom (Implemented)` | `crates/mcp/`, `crates/engine/src/mcp_servers/`, `crates/engine/src/rpc.rs` | Exposes chat, device, plugin, template, theme, visual, remote command, and interactive `ask_user` (`methods::ASK_USER`) tools to agents (`DIV-008`). |
 
 ---
 
@@ -58,6 +58,8 @@ Use this catalog to:
 | Multi-pane split chats & spaces sidebar | `Inherited` | `apps/zgx/ui/app.luau`, `apps/zgx/ui/screens/`, `apps/zgx/ui/ds/` | Up to 6 side-by-side panes (Zeronium v3 default) or single-page (Zeronium v2); spaces grouped by git repository identity; companion panel (files, git, terminals, browser, previews). |
 | Templates, plugins & theme system | `Inherited` | `apps/zgx/ui/templates/`, `apps/zgx/plugins-builtin/`, `crates/theme/` | Hot-swappable UI templates, Luau plugins (`git`, `github`, `parallax-scenes`) with capability grants (`crates/plugin-guard`), VS Code theme import + contrast hardening + frosted/opaque surfaces. |
 | Rich transcript rendering | `Inherited` | `crates/markdown/`, `crates/syntax/`, `crates/zatex/`, `crates/visual/`, `crates/visual-gpu/` | Incremental streaming markdown, tree-sitter syntax highlighting, LaTeX math, Mermaid diagrams, sandboxed Luau visuals & 3D GPU scenes. |
+| Interactive composer questions & custom answers | `Custom (Implemented)` | `crates/proto/src/agent.rs`, `apps/zgx/src/chat.rs`, `apps/zgx/ui/ds/composer_ask.luau`, `apps/zgx/ui/ds/composer.luau`, `apps/ios/Zeronium/Composer/QuestionPanel.swift` | Interactive single/multi-select and free-text forms in the composer with option descriptions (`optionDescriptions`), `prefill`, 1-click/1-key single-select auto-advance, custom-text override (single-select) and composition (multi-select), multi-page Back/Next, and dismiss (`DIV-008`). |
+| Headless offscreen UI snapshots & layout overlap verification | `Custom (Implemented)` | `scripts/ui-snap.sh`, `apps/zgx/src/audit_shots.rs`, `apps/zgx/ui/devices_fixture.luau` | Renders offscreen 2× Retina PNGs of ZGX screens via native GPU renderer without a window, engine, or Docker, and runs automated flex sibling overlap checks (`AUDIT_CHECK_LAYOUT` / `AUDIT_STRICT_LAYOUT`) across dark/light themes and presets (`devices`, `question`, custom `--spec`) (`DIV-001`, `DIV-003`). |
 | Custom `zeronium` visual tweaks & UI elements | `Planned` | `apps/zgx/ui/`, `apps/zgx/src/`, `crates/theme/`, `assets/` | Fork-specific UI/UX customizations protected across upstream UI updates and `zgx` pin bumps (`DIV-004`). |
 
 ---

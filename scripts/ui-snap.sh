@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+OUT_DIR="/tmp/zeronium-ui-snap"
+LIGHT=0
+BOTH=0
+STRICT=0
+CHECK_LAYOUT=1
+OPEN_OUT=0
+SCALE=2
+SPECS=()
+PRESETS=()
+
+usage() {
+	cat <<'EOF'
+Render offscreen Retina PNG screenshots of Zeronium ZGX screens and run automated
+flex overlap/overflow checks — no window, no running engine, no Docker required.
+
+Usage:
+  scripts/ui-snap.sh [preset ...] [options]
+
+Presets:
+  devices     Settings → Devices (empty, active pairing QR, paired devices, narrow width)
+  question    Chat interactive question composer (single-select, multi-select, paged)
+  all         Both `devices` and `question` presets
+
+Options:
+  --spec <spec>   Add a custom audit_shots spec (repeatable), e.g.:
+                  --spec 'devices@920x900|!state_paired|~paired'
+  --out <dir>     Output directory for PNGs (default: /tmp/zeronium-ui-snap)
+  --light         Render in light mode (default: dark mode)
+  --both          Render both dark and light modes (into <out>/dark and <out>/light)
+  --scale <n>     Pixel scale factor (default: 2)
+  --strict        Exit non-zero if any layout overlap/overflow or script error is detected
+  --no-check      Skip automated layout overlap/overflow checks
+  --open          Open output directory in Finder after rendering
+  -h, --help      Show this help text
+
+Examples:
+  scripts/ui-snap.sh devices
+  scripts/ui-snap.sh devices --strict --both
+  scripts/ui-snap.sh question --out /tmp/question-shots
+  scripts/ui-snap.sh --spec 'devices@780x860|!state_empty|~narrow' --strict
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+		devices|question|all)
+			PRESETS+=("$1")
+			shift
+			;;
+		--spec)
+			SPECS+=("${2:?--spec requires a value}")
+			shift 2
+			;;
+		--out)
+			OUT_DIR="${2:?--out requires a directory}"
+			shift 2
+			;;
+		--light)
+			LIGHT=1
+			shift
+			;;
+		--both)
+			BOTH=1
+			shift
+			;;
+		--scale)
+			SCALE="${2:?--scale requires a number}"
+			shift 2
+			;;
+		--strict)
+			STRICT=1
+			shift
+			;;
+		--no-check)
+			CHECK_LAYOUT=0
+			shift
+			;;
+		--open)
+			OPEN_OUT=1
+			shift
+			;;
+		-h|--help)
+			usage
+			exit 0
+			;;
+		*)
+			echo "Unknown argument: $1" >&2
+			usage >&2
+			exit 2
+			;;
+	esac
+done
+
+if [[ ${#PRESETS[@]} -eq 0 && ${#SPECS[@]} -eq 0 ]]; then
+	PRESETS=("devices")
+fi
+
+add_preset() {
+	case "$1" in
+		devices)
+			SPECS+=(
+				'devices@860x820|!state_empty|~empty'
+				'devices@860x960|!state_pairing|^role:button "Generate Pairing URI"|~pairing'
+				'devices@860x1160|!state_paired|~paired'
+				'devices@720x820|!state_empty|~narrow'
+			)
+			;;
+		question)
+			SPECS+=(
+				'chat@980x700|!go_s2|!ask_question|~question-single'
+				'chat@980x700|!go_s2|!ask_question_multi|~question-multi'
+				'chat@980x700|!go_s2|!ask_question_page2|~question-paged'
+			)
+			;;
+		all)
+			add_preset devices
+			add_preset question
+			;;
+	esac
+}
+
+for p in "${PRESETS[@]}"; do
+	add_preset "$p"
+done
+
+JOINED_SPECS="$(IFS=,; echo "${SPECS[*]}")"
+
+run_batch() {
+	local mode="$1"
+	local dir="$2"
+	mkdir -p "$dir"
+	local env_args=(
+		"AUDIT_OUT=$dir"
+		"AUDIT_SHOTS=$JOINED_SPECS"
+		"AUDIT_SCALE=$SCALE"
+		"AUDIT_STRICT_ERRORS=1"
+	)
+	if [[ "$CHECK_LAYOUT" -eq 1 ]]; then
+		env_args+=("AUDIT_CHECK_LAYOUT=1")
+	fi
+	if [[ "$STRICT" -eq 1 ]]; then
+		env_args+=("AUDIT_STRICT_LAYOUT=1")
+	fi
+	if [[ "$mode" == "light" ]]; then
+		env_args+=("AUDIT_LIGHT=1")
+	fi
+	echo "==> Rendering ($mode) into $dir"
+	env "${env_args[@]}" cargo test \
+		--manifest-path "$ROOT/apps/zgx/Cargo.toml" \
+		--bin zeronium-zgx \
+		audit_shots \
+		-- --ignored --nocapture
+}
+
+if [[ "$BOTH" -eq 1 ]]; then
+	run_batch dark "$OUT_DIR/dark"
+	run_batch light "$OUT_DIR/light"
+else
+	if [[ "$LIGHT" -eq 1 ]]; then
+		run_batch light "$OUT_DIR"
+	else
+		run_batch dark "$OUT_DIR"
+	fi
+fi
+
+if [[ "$OPEN_OUT" -eq 1 ]]; then
+	open "$OUT_DIR"
+fi

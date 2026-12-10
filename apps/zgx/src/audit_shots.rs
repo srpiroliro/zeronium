@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use zgx::scene::{Layout, NodeId, NodeKind, Rect, Scene};
 use zgx_gpu::GpuRenderer;
 use zgx_script::{ScriptHost, testing::TestApp};
 
@@ -75,6 +76,173 @@ fn hex(s: &str) -> [u8; 3] {
     [(v >> 16) as u8, (v >> 8) as u8, v as u8]
 }
 
+fn layout_of(kind: &NodeKind) -> Option<Layout> {
+    match kind {
+        NodeKind::Container(l) => Some(*l),
+        NodeKind::Panel { layout, .. } => Some(*layout),
+        _ => None,
+    }
+}
+
+fn is_painted(kind: &NodeKind) -> bool {
+    match kind {
+        NodeKind::Text { text, .. } => !text.trim().is_empty(),
+        NodeKind::RichText { text } => !text.text().trim().is_empty(),
+        NodeKind::Svg(_) | NodeKind::Image(_) | NodeKind::Canvas(_) => true,
+        NodeKind::Panel { quad, .. } | NodeKind::Quad(quad) => {
+            (quad.border_width > 0. && quad.border_color.3 > 0) || quad.fill.3 > 0
+        }
+        NodeKind::Rect(color) => color.3 > 0,
+        _ => false,
+    }
+}
+
+fn snippet(raw: &str) -> String {
+    let collapsed: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = collapsed.chars();
+    let head: String = chars.by_ref().take(36).collect();
+    if chars.next().is_some() { format!("{head}…") } else { head }
+}
+
+fn first_text(scene: &Scene, id: NodeId, depth: usize) -> Option<String> {
+    if depth == 0 {
+        return None;
+    }
+    match scene.kind(id) {
+        NodeKind::Text { text, .. } if !text.trim().is_empty() => return Some(snippet(text)),
+        NodeKind::RichText { text } if !text.text().trim().is_empty() => return Some(snippet(text.text())),
+        _ => {}
+    }
+    for &child in scene.children(id) {
+        if let Some(found) = first_text(scene, child, depth - 1) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn describe_node(scene: &Scene, id: NodeId) -> String {
+    match scene.kind(id) {
+        NodeKind::Text { text, .. } => format!("text({:?})", snippet(text)),
+        NodeKind::RichText { text } => format!("richtext({:?})", snippet(text.text())),
+        NodeKind::Svg(_) => "svg".into(),
+        NodeKind::Image(_) => "image".into(),
+        NodeKind::Canvas(_) => "canvas".into(),
+        NodeKind::Panel { .. } => match first_text(scene, id, 4) {
+            Some(label) => format!("panel({label:?})"),
+            None => "panel".into(),
+        },
+        NodeKind::Quad(_) => "quad".into(),
+        NodeKind::Rect(_) => "rect".into(),
+        NodeKind::Container(_) => "box".into(),
+        #[cfg(target_os = "macos")]
+        NodeKind::NativeSurface(_) => "surface".into(),
+    }
+}
+
+fn collect_inflow_painted(scene: &Scene, id: NodeId, out: &mut Vec<(NodeId, Rect)>) {
+    let Some(vb) = scene.visible_bounds(id) else {
+        return;
+    };
+    if vb.width <= 0.5 || vb.height <= 0.5 {
+        return;
+    }
+    if is_painted(scene.kind(id)) {
+        out.push((id, vb));
+    }
+    for &child in scene.children(id) {
+        if scene.style(child).absolute {
+            continue;
+        }
+        collect_inflow_painted(scene, child, out);
+    }
+}
+
+fn overlap(a: Rect, b: Rect) -> Option<(f32, f32)> {
+    let w = (a.x + a.width).min(b.x + b.width) - a.x.max(b.x);
+    let h = (a.y + a.height).min(b.y + b.height) - a.y.max(b.y);
+    if w > 2.5 && h > 2.5 { Some((w, h)) } else { None }
+}
+
+fn has_negative_margin(style: &zgx::scene::Style) -> bool {
+    style.margin.left < -0.5
+        || style.margin.right < -0.5
+        || style.margin.top < -0.5
+        || style.margin.bottom < -0.5
+}
+
+fn walk_layout_checks(scene: &Scene, id: NodeId, findings: &mut Vec<String>) {
+    if scene.visible_bounds(id).is_none() {
+        return;
+    }
+    let p_style = scene.style(id);
+    if let Some(layout @ (Layout::Row | Layout::Column)) = layout_of(scene.kind(id))
+        && p_style.gap >= -0.5
+    {
+        let inflow: Vec<NodeId> = scene
+            .children(id)
+            .iter()
+            .copied()
+            .filter(|&c| {
+                let s = scene.style(c);
+                !s.absolute && !has_negative_margin(&s) && scene.visible_bounds(c).is_some()
+            })
+            .collect();
+        if inflow.len() >= 2 {
+            let painted: Vec<Vec<(NodeId, Rect)>> = inflow
+                .iter()
+                .map(|&c| {
+                    let mut items = Vec::new();
+                    collect_inflow_painted(scene, c, &mut items);
+                    items
+                })
+                .collect();
+            let axis = if layout == Layout::Row { "Row" } else { "Column" };
+            for i in 0..inflow.len() {
+                for j in (i + 1)..inflow.len() {
+                    let mut worst: Option<(NodeId, Rect, NodeId, Rect, f32, f32)> = None;
+                    for &(a_id, a_rect) in &painted[i] {
+                        for &(b_id, b_rect) in &painted[j] {
+                            if let Some((ow, oh)) = overlap(a_rect, b_rect) {
+                                let area = ow * oh;
+                                if worst.is_none_or(|(_, _, _, _, ww, wh)| area > ww * wh) {
+                                    worst = Some((a_id, a_rect, b_id, b_rect, ow, oh));
+                                }
+                            }
+                        }
+                    }
+                    if let Some((a_id, a_r, b_id, b_r, ow, oh)) = worst {
+                        findings.push(format!(
+                            "overlap in {axis}: {} [{:.0},{:.0} {:.0}x{:.0}] collides with {} [{:.0},{:.0} {:.0}x{:.0}] ({:.0}x{:.0}px)",
+                            describe_node(scene, a_id),
+                            a_r.x,
+                            a_r.y,
+                            a_r.width,
+                            a_r.height,
+                            describe_node(scene, b_id),
+                            b_r.x,
+                            b_r.y,
+                            b_r.width,
+                            b_r.height,
+                            ow,
+                            oh,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    for &child in scene.children(id) {
+        walk_layout_checks(scene, child, findings);
+    }
+}
+
+fn check_layout(scene: &Scene) -> Vec<String> {
+    let mut findings = Vec::new();
+    walk_layout_checks(scene, scene.root(), &mut findings);
+    findings
+}
+
 fn take(shot: &Shot, out: &Path, scale: f32, dark: bool) -> Result<PathBuf, String> {
     let script = shot.script.clone();
     let app = TestApp::try_new(|runtime| {
@@ -84,6 +252,7 @@ fn take(shot: &Shot, out: &Path, scale: f32, dark: bool) -> Result<PathBuf, Stri
         zgx_run::install_fetcher(&host);
         crate::plugins::dev_plugins(&host);
         crate::visuals::register(&host);
+        host.shared("audit.dark", dark);
         host.shared("zgx.window.size", zgx_script::window_size_value(shot.size.0, shot.size.1));
         host
     })
@@ -151,10 +320,24 @@ fn take(shot: &Shot, out: &Path, scale: f32, dark: bool) -> Result<PathBuf, Stri
     wait(&mut app);
     if let Some(error) = app.error() {
         eprintln!("audit_shots: {}: script error: {error}", shot.name);
+        if std::env::var_os("AUDIT_STRICT_ERRORS").is_some() {
+            return Err(format!("{}: script error: {error}", shot.name));
+        }
     }
     app.ui.prepare_frame();
     let report = app.ui.scene.borrow_mut().flush();
     let _ = report;
+    let layout_findings = if std::env::var_os("AUDIT_CHECK_LAYOUT").is_some()
+        || std::env::var_os("AUDIT_STRICT_LAYOUT").is_some()
+    {
+        let findings = check_layout(&app.ui.scene.borrow());
+        for finding in &findings {
+            eprintln!("audit_shots: {}: LAYOUT {finding}", shot.name);
+        }
+        findings
+    } else {
+        Vec::new()
+    };
     let all = [zgx::scene::Rect { x: 0., y: 0., width: w, height: h }];
     gpu.render(&app.ui.scene.borrow(), &all).map_err(|e| format!("render: {e:?}"))?;
     let mut rgba = gpu.readback().map_err(|e| format!("readback: {e:?}"))?;
@@ -190,6 +373,15 @@ fn take(shot: &Shot, out: &Path, scale: f32, dark: bool) -> Result<PathBuf, Stri
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
     writer.write_image_data(&cropped).map_err(|e| e.to_string())?;
+    if !layout_findings.is_empty() && std::env::var_os("AUDIT_STRICT_LAYOUT").is_some() {
+        return Err(format!(
+            "{}: {} layout overlap(s) (image saved to {}):\n  {}",
+            shot.name,
+            layout_findings.len(),
+            path.display(),
+            layout_findings.join("\n  "),
+        ));
+    }
     Ok(path)
 }
 
