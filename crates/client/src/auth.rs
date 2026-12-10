@@ -11,8 +11,8 @@ use crate::lock;
 
 pub const EARLY_REFRESH_SECS: i64 = 60;
 
-pub const PRODUCTION_EDGE_URL: &str = "https://edge.zeron.sh";
-pub const WORKOS_CLIENT_ID: &str = "client_01KWD0EAKZKD50YCQJNYSRE4BY";
+pub const PRODUCTION_EDGE_URL: &str = "";
+pub const WORKOS_CLIENT_ID: &str = "";
 pub const WORKOS_API_BASE: &str = "https://api.workos.com";
 pub const CALLBACK_SCHEME: &str = "zeron";
 
@@ -291,7 +291,7 @@ impl TokenProvider {
     ) -> Self {
         use crate::config::Credentials;
         let mode = match credentials {
-            Credentials::Demo(_) => Mode::Demo,
+            Credentials::Peer | Credentials::Demo(_) => Mode::Demo,
             Credentials::Dev { user_id, org_id } => Mode::Dev {
                 bearer: if org_id.is_empty() {
                     user_id.clone()

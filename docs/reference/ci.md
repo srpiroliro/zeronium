@@ -7,16 +7,14 @@ merge queue commits. The `scope` job selects checks from the changed paths.
 
 - **Engine, CLI and services** runs the Linux core Rust test suite
   (`scripts/ci/test-core.sh`), checks the workspace, and exercises the CLI,
-  engine, sync and updater end-to-end tests. Changes to the edge services run
-  the full coordinator and credential vault unit and Workers runtime suites.
-  Changes to the installer run its Linux smoke test.
+  engine, sync and updater end-to-end tests. Changes to the installer run its
+  Linux smoke test.
 - **Desktop app** builds ZGX on Linux and exercises its plugin unit tests,
   CLI and attachment integration tests, and pinned Luau UI flows.
 - **Desktop compile check** checks the desktop app, engine and CLI on macOS
   and Windows when non-mobile crates, the desktop app, or build inputs change.
   Changes to Windows packaging also run the installer smoke test.
 - **iOS app** checks the generated bindings and builds the simulator app.
-- **Android app** builds the APK and App Bundle with a debug key.
 
 Changes to `scripts/ci`, `scripts/tests`, or `.github/workflows` also run the
 CI planner, admission and emergency unit tests inside `scope`. Edits to
@@ -54,8 +52,7 @@ nightly schedule, and by manual dispatch. It runs these jobs in order:
 3. **The suites** all start together. Each is a reusable workflow:
    `zgx-tests.yml` (macOS and Linux), `ui-tests.yml` (Linux core tests),
    `windows.yml`, `macos.yml` (macOS and iOS), `voice-tests.yml`,
-   `android.yml`, `preview-tests.yml`, `linux-installer.yml` and
-   `cursor-compatibility.yml`.
+   `linux-installer.yml` and `cursor-compatibility.yml`.
 4. **Full CI result** passes when no selected suite failed or was cancelled.
 
 ## Which suites run
@@ -63,12 +60,11 @@ nightly schedule, and by manual dispatch. It runs these jobs in order:
 | Suite | Push to `main` |
 |---|---|
 | ZGX desktop app (`zgx-macos`, `zgx-linux`) | `apps/zgx` or crates it/plugin host builds changed |
-| Linux core, Cursor, edge, installer | when their files change |
+| Linux core, Cursor, installer | when their files change |
 | iOS core (Linux) | app or mobile core changed |
 | iOS simulator | with iOS core |
 | Windows tests, macOS | when their files change |
 | Windows packaging (`app`) | with Windows tests |
-| Android APK | Android app, Rust crates, Android build scripts, or shared iOS assets changed |
 | Voice (audio stack, Windows media runtime) | nightly or manual run only |
 
 The `iOS core` paths come from the Cargo graph: every crate `zeron-mobile`
@@ -199,8 +195,8 @@ The scheduler bounds the reservation it reads from an admit job:
 
 - it is capped at a full run (`MAX_RESERVATION`);
 - jobs an admitted run reserved but never created stop counting 10 minutes
-  after admission, except the **Full CI result** job and Android publishing, which
-  start late (90 minutes);
+  after admission, except the **Full CI result** job, which
+  starts late (90 minutes);
 - a waiting run that could have been admitted for 3 minutes but still waits
   (an edited admit step that never finishes) is ignored: the runs behind it
   stop waiting for it.
@@ -254,8 +250,8 @@ The repository has 10 GB of Actions cache. When it is full, GitHub evicts the
 least recently used entries. Only `main` saves caches, so pull requests can't
 push out the caches that `main` seeds. There is one cache per build: ZGX
 (macOS and Linux, plus `zgx-cli` and `zgx-ghostty`), Linux core,
-Linux voice, one shared by the Windows jobs, macOS native, iOS core and
-simulator, and Android.
+Linux voice, one shared by the Windows jobs, macOS native, and iOS core and
+simulator.
 
 ## Locally
 

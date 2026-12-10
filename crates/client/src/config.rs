@@ -24,6 +24,10 @@ impl ClientConfig {
         }
     }
 
+    pub fn peer(data_dir: impl Into<PathBuf>) -> Self {
+        Self::new("", data_dir)
+    }
+
     pub(crate) fn edge_base(&self) -> &str {
         self.edge_url.trim_end_matches('/')
     }
@@ -38,6 +42,8 @@ pub struct AuthTokens {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Credentials {
+    /// Direct peer-to-peer mode (LAN / Tailscale / direct IP) with zero central account.
+    Peer,
     WorkOs {
         user_id: String,
         org_id: String,
@@ -52,8 +58,13 @@ impl Credentials {
         matches!(self, Credentials::Demo(_))
     }
 
+    pub fn is_peer(&self) -> bool {
+        matches!(self, Credentials::Peer)
+    }
+
     pub fn org_id(&self) -> &str {
         match self {
+            Credentials::Peer => "local",
             Credentials::WorkOs { org_id, .. } | Credentials::Dev { org_id, .. } => org_id,
             Credentials::Demo(_) => "demo",
         }
@@ -61,6 +72,7 @@ impl Credentials {
 
     pub fn user_id(&self) -> &str {
         match self {
+            Credentials::Peer => "local",
             Credentials::WorkOs { user_id, .. } | Credentials::Dev { user_id, .. } => user_id,
             Credentials::Demo(_) => "demo",
         }

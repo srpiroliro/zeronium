@@ -1016,6 +1016,8 @@ public func FfiConverterTypeClientListener_lower(_ value: ClientListener) -> UIn
 
 public protocol CoreClientProtocol: AnyObject, Sendable {
     
+    func addPeerRouteJson(deviceId: String, addr: String, port: UInt16?) throws  -> String
+    
     func archiveSession(chatId: String) throws 
     
     func archivedSessions()  -> [SessionRow]
@@ -1029,6 +1031,8 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     func cloudModels(harness: String) async  -> [ModelInfo]
     
     func connectivity()  -> Connectivity
+    
+    func createPairingJson(ttlSecs: UInt64?, label: String?) async throws  -> String
     
     func createProject(deviceId: String, path: String, gitDetected: Bool) async throws  -> String
     
@@ -1050,6 +1054,8 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     
     func executionDevices()  -> [DeviceView]
     
+    func fetchPeerBlob(deviceId: String, blobRef: String) async throws  -> Data
+    
     func frontPage()  -> FrontPage
     
     func isDemo()  -> Bool
@@ -1060,7 +1066,11 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     
     func listModels(deviceId: String, harness: String) async  -> [ModelInfo]
     
+    func listPeersJson() throws  -> String
+    
     func listRefs(deviceId: String, repoPath: String) async throws  -> [RepoRef]
+    
+    func listRemotePreviewsJson() throws  -> String
     
     func markSeen(chatId: String) 
     
@@ -1077,6 +1087,8 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     func openSession(chatId: String) throws  -> SessionHandle
     
     func orgId()  -> String
+    
+    func peerInfoJson() async throws  -> String
     
     func pinSession(chatId: String) throws 
     
@@ -1096,13 +1108,21 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     
     func readAttachment(deviceId: String, path: String) async throws  -> Data
     
+    func redeemPairingJson(uri: String) async throws  -> String
+    
     func registerPushTarget(token: String, environment: String, prefs: PushPrefs) async throws 
+    
+    func removePeer(deviceId: String) throws  -> Bool
+    
+    func removePeerRouteJson(deviceId: String, routeId: String) throws  -> String
     
     func renameProject(spaceId: String, name: String?) throws 
     
     func renameSection(sectionId: String, name: String) throws 
     
     func renameSession(chatId: String, title: String) throws 
+    
+    func retryPeer(deviceId: String) 
     
     func search(query: String, limit: UInt32)  -> [SearchHit]
     
@@ -1283,6 +1303,18 @@ public convenience init(config: CoreConfig, credentials: Credentials, listener: 
     
 
     
+open func addPeerRouteJson(deviceId: String, addr: String, port: UInt16?)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_coreclient_add_peer_route_json(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(deviceId),
+        FfiConverterString.lower(addr),
+        FfiConverterOptionUInt16.lower(port),uniffiCallStatus
+    )
+})
+}
+    
 open func archiveSession(chatId: String)throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
         uniffiCallStatus in
     uniffi_zeron_mobile_fn_method_coreclient_archive_session(
@@ -1354,6 +1386,22 @@ open func connectivity() -> Connectivity  {
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
+}
+    
+open func createPairingJson(ttlSecs: UInt64?, label: String?)async throws  -> String  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_coreclient_create_pairing_json(
+                        self.uniffiCloneHandle(),FfiConverterOptionUInt64.lower(ttlSecs),FfiConverterOptionString.lower(label)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterString.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
 }
     
 open func createProject(deviceId: String, path: String, gitDetected: Bool)async throws  -> String  {
@@ -1462,6 +1510,22 @@ open func executionDevices() -> [DeviceView]  {
 })
 }
     
+open func fetchPeerBlob(deviceId: String, blobRef: String)async throws  -> Data  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_coreclient_fetch_peer_blob(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(deviceId),FfiConverterString.lower(blobRef)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterData.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
 open func frontPage() -> FrontPage  {
     return try!  FfiConverterTypeFrontPage_lift(try! rustCall() {
         uniffiCallStatus in
@@ -1530,6 +1594,15 @@ open func listModels(deviceId: String, harness: String)async  -> [ModelInfo]  {
         )
 }
     
+open func listPeersJson()throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_coreclient_list_peers_json(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
 open func listRefs(deviceId: String, repoPath: String)async throws  -> [RepoRef]  {
     return
         try  await uniffiRustCallAsync(
@@ -1544,6 +1617,15 @@ open func listRefs(deviceId: String, repoPath: String)async throws  -> [RepoRef]
             liftFunc: FfiConverterSequenceTypeRepoRef.lift,
             errorHandler: FfiConverterTypeCoreError_lift
         )
+}
+    
+open func listRemotePreviewsJson()throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_coreclient_list_remote_previews_json(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
 }
     
 open func markSeen(chatId: String)  {try! rustCall() {
@@ -1615,6 +1697,22 @@ open func orgId() -> String  {
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
+}
+    
+open func peerInfoJson()async throws  -> String  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_coreclient_peer_info_json(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterString.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
 }
     
 open func pinSession(chatId: String)throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
@@ -1710,6 +1808,22 @@ open func readAttachment(deviceId: String, path: String)async throws  -> Data  {
         )
 }
     
+open func redeemPairingJson(uri: String)async throws  -> String  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_coreclient_redeem_pairing_json(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(uri)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterString.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
 open func registerPushTarget(token: String, environment: String, prefs: PushPrefs)async throws   {
     return
         try  await uniffiRustCallAsync(
@@ -1724,6 +1838,27 @@ open func registerPushTarget(token: String, environment: String, prefs: PushPref
             liftFunc: { $0 },
             errorHandler: FfiConverterTypeCoreError_lift
         )
+}
+    
+open func removePeer(deviceId: String)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_coreclient_remove_peer(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(deviceId),uniffiCallStatus
+    )
+})
+}
+    
+open func removePeerRouteJson(deviceId: String, routeId: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_coreclient_remove_peer_route_json(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(deviceId),
+        FfiConverterString.lower(routeId),uniffiCallStatus
+    )
+})
 }
     
 open func renameProject(spaceId: String, name: String?)throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
@@ -1752,6 +1887,15 @@ open func renameSession(chatId: String, title: String)throws   {try rustCallWith
             self.uniffiCloneHandle(),
         FfiConverterString.lower(chatId),
         FfiConverterString.lower(title),uniffiCallStatus
+    )
+}
+}
+    
+open func retryPeer(deviceId: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_coreclient_retry_peer(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(deviceId),uniffiCallStatus
     )
 }
 }
@@ -13986,6 +14130,7 @@ public func FfiConverterTypeCoreError_lower(_ value: CoreError) -> RustBuffer {
 
 public enum Credentials: Equatable, Hashable {
     
+    case peer
     case workOs(userId: String, orgId: String, tokens: AuthTokens
     )
     case dev(userId: String, orgId: String
@@ -14013,13 +14158,15 @@ public struct FfiConverterTypeCredentials: FfiConverterRustBuffer {
         let variant: Int32 = try readInt(&buf)
         switch variant {
         
-        case 1: return .workOs(userId: try FfiConverterString.read(from: &buf), orgId: try FfiConverterString.read(from: &buf), tokens: try FfiConverterTypeAuthTokens.read(from: &buf)
+        case 1: return .peer
+        
+        case 2: return .workOs(userId: try FfiConverterString.read(from: &buf), orgId: try FfiConverterString.read(from: &buf), tokens: try FfiConverterTypeAuthTokens.read(from: &buf)
         )
         
-        case 2: return .dev(userId: try FfiConverterString.read(from: &buf), orgId: try FfiConverterString.read(from: &buf)
+        case 3: return .dev(userId: try FfiConverterString.read(from: &buf), orgId: try FfiConverterString.read(from: &buf)
         )
         
-        case 3: return .demo(options: try FfiConverterTypeDemoOptions.read(from: &buf)
+        case 4: return .demo(options: try FfiConverterTypeDemoOptions.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -14030,21 +14177,25 @@ public struct FfiConverterTypeCredentials: FfiConverterRustBuffer {
         switch value {
         
         
-        case let .workOs(userId,orgId,tokens):
+        case .peer:
             writeInt(&buf, Int32(1))
+        
+        
+        case let .workOs(userId,orgId,tokens):
+            writeInt(&buf, Int32(2))
             FfiConverterString.write(userId, into: &buf)
             FfiConverterString.write(orgId, into: &buf)
             FfiConverterTypeAuthTokens.write(tokens, into: &buf)
             
         
         case let .dev(userId,orgId):
-            writeInt(&buf, Int32(2))
+            writeInt(&buf, Int32(3))
             FfiConverterString.write(userId, into: &buf)
             FfiConverterString.write(orgId, into: &buf)
             
         
         case let .demo(options):
-            writeInt(&buf, Int32(3))
+            writeInt(&buf, Int32(4))
             FfiConverterTypeDemoOptions.write(options, into: &buf)
             
         }
@@ -17302,6 +17453,30 @@ public func FfiConverterTypeWidgetKind_lower(_ value: WidgetKind) -> RustBuffer 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionUInt16: FfiConverterRustBuffer {
+    typealias SwiftType = UInt16?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterUInt16.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterUInt16.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionUInt32: FfiConverterRustBuffer {
     typealias SwiftType = UInt32?
 
@@ -19770,6 +19945,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_clientlistener_on_event() != 55106) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_add_peer_route_json() != 36722) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_coreclient_archive_session() != 22530) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -19789,6 +19967,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_connectivity() != 51284) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_create_pairing_json() != 22970) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_create_project() != 31138) {
@@ -19821,6 +20002,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_coreclient_execution_devices() != 3628) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_fetch_peer_blob() != 23370) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_coreclient_front_page() != 39027) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -19836,7 +20020,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_coreclient_list_models() != 64535) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_list_peers_json() != 41897) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_coreclient_list_refs() != 27606) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_list_remote_previews_json() != 65513) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_mark_seen() != 64234) {
@@ -19861,6 +20051,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_org_id() != 50248) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_peer_info_json() != 51852) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_pin_session() != 14361) {
@@ -19890,7 +20083,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_coreclient_read_attachment() != 26476) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_redeem_pairing_json() != 2268) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_coreclient_register_push_target() != 9960) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_remove_peer() != 65415) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_remove_peer_route_json() != 57652) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_rename_project() != 6571) {
@@ -19900,6 +20102,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_rename_session() != 49666) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_retry_peer() != 2251) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_search() != 33140) {

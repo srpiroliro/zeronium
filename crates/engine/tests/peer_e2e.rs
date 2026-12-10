@@ -1,0 +1,1268 @@
+//! Real end-to-end application flow tests for zeronium's direct multi-route P2P architecture.
+//!
+//! Every test spins up complete `EngineRuntime` instances (real SQLite `DocsStore`, real
+//! `WorkspaceHost`, real `DocHost`, real `SessionsEngine` + `MockHarness`, real git repos,
+//! real `/bin/sh` PTYs, real HTTP servers, real `PeerNode` mTLS QUIC + TLS/TCP sockets, and
+//! real `zeron-client` mobile core) with ZERO cloud accounts and ZERO mocked transports.
+
+use std::net::{IpAddr, Ipv4Addr};
+use std::path::Path;
+use std::process::Command;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use zeron_doc::SessionCommandPayload;
+use zeron_engine::{
+    Engine, EngineConfig, EngineRuntime, HarnessId, HarnessRegistry, WorkspaceScope,
+};
+use zeron_harness::mock::MockHarness;
+use zeron_peer::{PairingBundle, PeerNodeConfig, PeerRoute, RouteKind};
+use zeron_proto::{
+    AccessMode, AgentEvent, ChatConfig, DoneStatus, ListWorkspaceDirectoryRequest,
+    ReadWorkspaceFileRequest, RunRequest, SandboxLevel, SearchWorkspaceContentRequest,
+    SearchWorkspaceFilesRequest, WorkspaceTarget, WorkspaceWritableEncoding,
+    WorkspaceWritableLineEnding, WriteWorkspaceFileRequest,
+};
+use zeron_rpc::{RpcClient, memory_client, methods};
+
+const TEST_TIMEOUT: Duration = Duration::from_secs(15);
+
+fn mock_registry(reply_prefix: &'static str) -> Arc<HarnessRegistry> {
+    let registry = HarnessRegistry::new();
+    let harness = Arc::new(MockHarness {
+        script: vec![
+            AgentEvent::TextDelta {
+                text: format!("{reply_prefix}: "),
+            },
+            AgentEvent::TextDelta {
+                text: "direct-p2p-ok".into(),
+            },
+            AgentEvent::Done {
+                status: DoneStatus::Completed,
+                result: None,
+                error: None,
+                session_id: None,
+            },
+        ],
+    });
+    registry.register(harness);
+    Arc::new(registry)
+}
+
+fn make_run_request(prompt: &str, cwd: &Path, attachments: Vec<String>) -> RunRequest {
+    RunRequest {
+        prompt: prompt.to_string(),
+        harness: Some(HarnessId::Mock),
+        model: None,
+        reasoning: None,
+        model_options: Default::default(),
+        cwd: cwd.to_string_lossy().into_owned(),
+        sandbox: SandboxLevel::WorkspaceWrite,
+        auto_approve: true,
+        access: AccessMode::FullAccess,
+        plan: false,
+        code_mode: false,
+        zeron_mcp_only: false,
+        resume: None,
+        attachments,
+        worktree: None,
+        mcp: None,
+        extra_mcp: Vec::new(),
+        env: Default::default(),
+        system_instructions: None,
+        disable_native_subagents: false,
+    }
+}
+
+async fn start_peer_engine(
+    data_dir: &Path,
+    name: &str,
+    port: u16,
+    disable_quic: bool,
+    reply_prefix: &'static str,
+) -> (EngineRuntime, RpcClient) {
+    let config = EngineConfig {
+        data_dir: data_dir.to_path_buf(),
+        edge_url: String::new(),
+        edge_token: None,
+        ipc_port: 0,
+        peer_port: port,
+        default_harness: HarnessId::Mock,
+        org_id: None,
+        workos_client_id: None,
+    };
+    let auth = Engine::build_auth(&config).await;
+    let scope = Engine::initial_workspace_scope(&auth);
+    assert_eq!(scope, WorkspaceScope::Local, "zeronium must boot local-first");
+    let profile = Engine::resolve_profile(&config, &auth, scope)
+        .expect("resolve local profile")
+        .expect("local profile must be ready without auth");
+
+    let device_id = Engine::engine_info(&config, scope)
+        .expect("engine info")
+        .device_id;
+    let mut peer_cfg = PeerNodeConfig::new(
+        data_dir.to_path_buf(),
+        device_id,
+        name.to_string(),
+        "macos".into(),
+    );
+    peer_cfg.listen_addr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    peer_cfg.port = port;
+    peer_cfg.enable_discovery = false;
+    peer_cfg.disable_quic = disable_quic;
+
+    let runtime = Engine::assemble_runtime_with_peer_config(
+        &config,
+        auth,
+        profile,
+        mock_registry(reply_prefix),
+        peer_cfg,
+    )
+    .await
+    .expect("assemble peer engine");
+
+    let rpc = memory_client(runtime.core().rpc_service());
+    (runtime, rpc)
+}
+
+async fn wait_for<F, Fut>(desc: &str, mut cond: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    loop {
+        if cond().await {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for: {desc}"
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+}
+
+async fn pair_engines(client_a: &RpcClient, client_b: &RpcClient) -> (String, String) {
+    let info_a = client_a.call(methods::PEER_INFO, json!({})).await.unwrap();
+    let info_b = client_b.call(methods::PEER_INFO, json!({})).await.unwrap();
+    let id_a = info_a["deviceId"].as_str().unwrap().to_string();
+    let id_b = info_b["deviceId"].as_str().unwrap().to_string();
+
+    let bundle = client_b
+        .call(methods::CREATE_PAIRING, json!({ "ttlSecs": 120 }))
+        .await
+        .expect("CreatePairing on B");
+    let uri = bundle["uri"].as_str().expect("pairing uri");
+
+    client_a
+        .call(methods::REDEEM_PAIRING, json!({ "uri": uri }))
+        .await
+        .expect("RedeemPairing on A");
+
+    wait_for("A sees B online", || async {
+        let peers = client_a.call(methods::LIST_PEERS, json!({})).await.unwrap();
+        peers.as_array().is_some_and(|arr| {
+            arr.iter()
+                .any(|p| p["deviceId"] == id_b && p["status"]["state"] == "online")
+        })
+    })
+    .await;
+
+    wait_for("B sees A online", || async {
+        let peers = client_b.call(methods::LIST_PEERS, json!({})).await.unwrap();
+        peers.as_array().is_some_and(|arr| {
+            arr.iter()
+                .any(|p| p["deviceId"] == id_a && p["status"]["state"] == "online")
+        })
+    })
+    .await;
+
+    (id_a, id_b)
+}
+
+fn with_target(mut params: Value, target_device_id: &str) -> Value {
+    params["targetDeviceId"] = Value::String(target_device_id.to_string());
+    params
+}
+
+fn init_git_repo(dir: &Path) {
+    let run = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "Zeronium Test")
+            .env("GIT_AUTHOR_EMAIL", "test@zeronium.local")
+            .env("GIT_COMMITTER_NAME", "Zeronium Test")
+            .env("GIT_COMMITTER_EMAIL", "test@zeronium.local")
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("README.md"), "# Zeronium Remote Repo\n").unwrap();
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "pub fn greeting() -> &'static str {\n    \"hello\"\n}\n",
+    )
+    .unwrap();
+    run(&["init", "-b", "main"]);
+    run(&["add", "."]);
+    run(&["commit", "-m", "initial commit"]);
+    run(&["branch", "feature-p2p"]);
+}
+
+/// 1. Zero-account boot, direct mTLS QUIC pairing, single-use enforcement,
+///    pairwise RegistryDoc sync, and automatic reconnect after full engine restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_zero_account_boot_pairing_and_restart_persistence() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+
+    let (rt_a, rpc_a) = start_peer_engine(dir_a.path(), "Laptop-A", 0, false, "A").await;
+    let (rt_b, rpc_b) = start_peer_engine(dir_b.path(), "Workstation-B", 0, false, "B").await;
+
+    // Verify local-first engine info & direct-peer-v1 capability.
+    let engine_info = rpc_a.call(methods::ENGINE_INFO, json!({})).await.unwrap();
+    assert_eq!(engine_info["workspaceScope"], "local");
+    let caps = engine_info["capabilities"].as_array().unwrap();
+    assert!(
+        caps.iter()
+            .any(|c| c == zeron_proto::capabilities::DIRECT_PEER_V1),
+        "missing direct-peer-v1 capability"
+    );
+
+    // Mint pairing URI on B and pair from A.
+    let bundle = rpc_b
+        .call(methods::CREATE_PAIRING, json!({ "ttlSecs": 120, "label": "test" }))
+        .await
+        .unwrap();
+    let uri = bundle["uri"].as_str().unwrap().to_string();
+    assert!(uri.starts_with("zeron://pair?v=1&"));
+
+    let redeem = rpc_a
+        .call(methods::REDEEM_PAIRING, json!({ "uri": uri }))
+        .await
+        .expect("pairing must succeed");
+    let id_b = redeem["peer"]["deviceId"].as_str().unwrap().to_string();
+    assert_eq!(id_b, rt_b.core().device_id);
+
+    // Single-use enforcement: reusing the same pairing URI must fail.
+    let second = rpc_a
+        .call(methods::REDEEM_PAIRING, json!({ "uri": uri }))
+        .await;
+    assert!(second.is_err(), "pairing URI must be single-use");
+
+    // Verify WatchPeers reports QUIC online on A and WatchDevices replicates B's device row.
+    wait_for("A sees B online over QUIC", || async {
+        let peers = rpc_a.call(methods::LIST_PEERS, json!({})).await.unwrap();
+        peers.as_array().is_some_and(|arr| {
+            arr.iter().any(|p| {
+                p["deviceId"] == id_b
+                    && p["status"]["state"] == "online"
+                    && p["status"]["transport"] == "quic"
+            })
+        })
+    })
+    .await;
+
+    wait_for("Registry synced B's device row to A", || async {
+        rt_a.core()
+            .workspace
+            .read_devices()
+            .unwrap_or_default()
+            .iter()
+            .any(|d| d.id == id_b)
+    })
+    .await;
+
+    // Shut down Engine A completely and restart from the same data_dir.
+    let id_a = rt_a.core().device_id.clone();
+    drop(rpc_a);
+    rt_a.shutdown().await;
+    drop(rt_a);
+
+    wait_for("B observes A offline after shutdown", || async {
+        let peers = rpc_b.call(methods::LIST_PEERS, json!({})).await.unwrap();
+        peers.as_array().is_some_and(|arr| {
+            arr.iter()
+                .any(|p| p["deviceId"] == id_a && p["status"]["state"] != "online")
+        })
+    })
+    .await;
+
+    let (rt_a2, rpc_a2) = start_peer_engine(dir_a.path(), "Laptop-A", 0, false, "A").await;
+    assert_eq!(rt_a2.core().device_id, id_a, "device_id must persist across restart");
+
+    // A must reconnect to B automatically from peers.json with zero re-pairing.
+    wait_for("Restarted A automatically reconnects to B", || async {
+        let peers = rpc_a2.call(methods::LIST_PEERS, json!({})).await.unwrap();
+        peers.as_array().is_some_and(|arr| {
+            arr.iter()
+                .any(|p| p["deviceId"] == id_b && p["status"]["state"] == "online")
+        })
+    })
+    .await;
+
+    // Verify forwarded RPC works immediately after auto-reconnect.
+    let remote_harnesses = rpc_a2
+        .call(
+            methods::LIST_HARNESSES,
+            with_target(json!({}), &id_b),
+        )
+        .await
+        .expect("forwarded ListHarnesses after auto-reconnect");
+    assert!(remote_harnesses.as_array().is_some_and(|a| !a.is_empty()));
+
+    rt_a2.shutdown().await;
+    rt_b.shutdown().await;
+}
+
+/// 2. Multi-route dead-route failover, automatic TCP/TLS fallback when UDP/QUIC is blocked,
+///    manual route add/remove RPCs, and live connection-drop recovery.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_multi_route_dead_route_failover_and_tcp_tls_fallback() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+
+    let (rt_a, rpc_a) = start_peer_engine(dir_a.path(), "Client-A", 0, false, "A").await;
+    // Engine B has QUIC disabled -> forces TCP/TLS 1.3 fallback!
+    let (rt_b, rpc_b) = start_peer_engine(dir_b.path(), "Firewall-B", 0, true, "B").await;
+    let id_b = rt_b.core().device_id.clone();
+
+    // Mint pairing bundle on B and prepend a dead blackhole LAN route ahead of B's real address.
+    let raw_bundle = rpc_b
+        .call(methods::CREATE_PAIRING, json!({ "ttlSecs": 120 }))
+        .await
+        .unwrap();
+    let bundle = PairingBundle::parse_uri(raw_bundle["uri"].as_str().unwrap()).unwrap();
+    let mut routes = vec![PeerRoute::new(RouteKind::LanIp, "192.0.2.1", 27655, false)];
+    routes.extend(bundle.routes.clone());
+    let pubkey = zeron_peer::identity::decode_public_key(&bundle.public_key_b64).unwrap();
+    let rebuilt = PairingBundle::build(
+        bundle.device_id,
+        bundle.name,
+        pubkey,
+        bundle.public_key_b64,
+        bundle.secret,
+        routes,
+        bundle.expires_at_ms,
+    );
+    let dead_first_uri = rebuilt.uri;
+
+    rpc_a
+        .call(methods::REDEEM_PAIRING, json!({ "uri": dead_first_uri }))
+        .await
+        .expect("Happy-Eyeballs must bypass dead 192.0.2.1 and fall back to TCP/TLS");
+
+    wait_for("A connected to B over TCP/TLS fallback", || async {
+        let peers = rpc_a.call(methods::LIST_PEERS, json!({})).await.unwrap();
+        peers.as_array().is_some_and(|arr| {
+            arr.iter().any(|p| {
+                p["deviceId"] == id_b
+                    && p["status"]["state"] == "online"
+                    && p["status"]["transport"] == "tcpTls"
+            })
+        })
+    })
+    .await;
+
+    // Exercise AddPeerRoute & RemovePeerRoute RPCs.
+    let added = rpc_a
+        .call(
+            methods::ADD_PEER_ROUTE,
+            json!({ "deviceId": id_b, "addr": "100.64.10.20", "port": 27655 }),
+        )
+        .await
+        .expect("AddPeerRoute");
+    let routes_arr = added["peer"]["routes"].as_array().unwrap();
+    assert!(
+        routes_arr
+            .iter()
+            .any(|r| r["id"] == "100.64.10.20:27655" && r["kind"] == "tailscaleIp"),
+        "Tailscale IP route must be classified as tailscaleIp"
+    );
+
+    let removed = rpc_a
+        .call(
+            methods::REMOVE_PEER_ROUTE,
+            json!({ "deviceId": id_b, "routeId": "100.64.10.20:27655" }),
+        )
+        .await
+        .expect("RemovePeerRoute");
+    assert!(
+        !removed["peer"]["routes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == "100.64.10.20:27655")
+    );
+
+    // Drop the active TCP/TLS connection abruptly and verify seamless reconnect + RPC recovery.
+    rt_a.core()
+        .peer_node()
+        .unwrap()
+        .drop_active_connection(&id_b);
+
+    wait_for("A recovers connection to B after abrupt drop", || async {
+        let peers = rpc_a.call(methods::LIST_PEERS, json!({})).await.unwrap();
+        peers.as_array().is_some_and(|arr| {
+            arr.iter()
+                .any(|p| p["deviceId"] == id_b && p["status"]["state"] == "online")
+        })
+    })
+    .await;
+
+    let remote_harnesses = rpc_a
+        .call(methods::LIST_HARNESSES, with_target(json!({}), &id_b))
+        .await
+        .expect("RPC succeeds cleanly over recovered TCP/TLS connection");
+    assert!(remote_harnesses.as_array().is_some_and(|a| !a.is_empty()));
+
+    rt_a.shutdown().await;
+    rt_b.shutdown().await;
+}
+
+/// 3. Full remote chat lifecycle: space/chat sync -> QueueCommand -> host MockHarness streams
+///    reply over direct Loro VV sync -> host goes OFFLINE -> fail-fast RPC + cached transcript +
+///    offline command + offline attachment queueing -> host returns ONLINE -> automatic flush!
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_remote_chat_streaming_offline_queueing_and_attachment_delivery() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let work_b = tempfile::tempdir().unwrap();
+
+    let (rt_a, rpc_a) = start_peer_engine(dir_a.path(), "Laptop-A", 0, false, "A").await;
+    let (rt_b, rpc_b) = start_peer_engine(dir_b.path(), "Host-B", 0, false, "HOST-B").await;
+    let b_port = rt_b.core().peer_node().unwrap().port();
+    let (_id_a, id_b) = pair_engines(&rpc_a, &rpc_b).await;
+
+    // Create a Space on Engine B -> must sync automatically to Engine A.
+    let space_id = "space-remote-chat";
+    rpc_b
+        .call(
+            methods::MUTATE,
+            json!({
+                "op": "createSpace",
+                "spaceId": space_id,
+                "deviceId": id_b,
+                "path": work_b.path().to_string_lossy(),
+                "name": "Remote Workspace",
+                "gitDetected": false,
+            }),
+        )
+        .await
+        .expect("createSpace on B");
+
+    wait_for("Space synced to A", || async {
+        rt_a.core()
+            .workspace
+            .space(space_id)
+            .ok()
+            .flatten()
+            .is_some()
+    })
+    .await;
+
+    // Create a Chat hosted on B FROM Engine A.
+    let chat_id = "chat-p2p-e2e-1";
+    rpc_a
+        .call(
+            methods::MUTATE,
+            json!({
+                "op": "createChat",
+                "chatId": chat_id,
+                "spaceId": space_id,
+                "config": { "harness": "mock", "sandbox": "workspace-write" },
+            }),
+        )
+        .await
+        .expect("createChat on A");
+
+    wait_for("Chat row synced to B", || async {
+        rt_b.core().workspace.chat(chat_id).ok().flatten().is_some()
+    })
+    .await;
+
+    // Send turn 1 from Engine A via QueueCommand.
+    let run1 = SessionCommandPayload::Run {
+        message_id: "msg-turn-1".into(),
+        request: make_run_request("hello remote host", work_b.path(), Vec::new()),
+    };
+    rpc_a
+        .call(
+            methods::QUEUE_COMMAND,
+            json!({ "chatId": chat_id, "command": run1 }),
+        )
+        .await
+        .expect("QueueCommand turn 1 on A");
+
+    // Verify Engine B executes turn 1 and streams assistant reply back to Engine A via Loro VV sync.
+    wait_for("Turn 1 reply synced back to A", || async {
+        let Ok(handle) = rt_a.core().doc_host.open(chat_id) else {
+            return false;
+        };
+        let entries = handle.doc_ref().read_entries_shared().unwrap_or_default();
+        entries.iter().any(|e| {
+            e.role == zeron_doc::MessageRole::Assistant
+                && e.parts.iter().any(|p| match p {
+                    zeron_doc::MessagePart::Text { text, .. } => text.contains("HOST-B: direct-p2p-ok"),
+                    _ => false,
+                })
+        })
+    })
+    .await;
+
+    // === OFFLINE PHASE: shut down Engine B completely ===
+    drop(rpc_b);
+    rt_b.shutdown().await;
+    drop(rt_b);
+
+    wait_for("A detects B offline", || async {
+        let peers = rpc_a.call(methods::LIST_PEERS, json!({})).await.unwrap();
+        peers.as_array().is_some_and(|arr| {
+            arr.iter()
+                .any(|p| p["deviceId"] == id_b && p["status"]["state"] != "online")
+        })
+    })
+    .await;
+
+    // Cached transcript remains immediately readable on A while B is offline.
+    let cached = rt_a
+        .core()
+        .doc_host
+        .open(chat_id)
+        .unwrap()
+        .doc_ref()
+        .read_entries_shared()
+        .unwrap();
+    assert!(
+        cached.len() >= 2,
+        "cached transcript must remain readable offline"
+    );
+
+    // Remote RPC to offline peer must fail fast (not hang 30s!).
+    let start = Instant::now();
+    let offline_rpc = rpc_a
+        .call(methods::LIST_HARNESSES, with_target(json!({}), &id_b))
+        .await;
+    assert!(offline_rpc.is_err(), "RPC to offline peer must return error");
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "RPC to offline peer must fail fast, took {:?}",
+        start.elapsed()
+    );
+
+    // Queue turn 2 WITH a staged attachment while Engine B is OFFLINE!
+    let upload_id = "upld1234-offline-e2e";
+    let b64 = base64::engine::general_purpose::STANDARD.encode(b"offline attachment bytes");
+    rt_a.core()
+        .uploads
+        .append(upload_id, &b64, Some(0))
+        .expect("append staged upload chunk on A");
+    rt_a.core()
+        .uploads
+        .commit(upload_id, "note.txt")
+        .expect("commit local upload on A");
+    let pending_ref = zeron_engine::uploads::pending_ref(upload_id, "note.txt");
+    let run2 = SessionCommandPayload::Run {
+        message_id: "msg-turn-2".into(),
+        request: make_run_request("queued while offline", work_b.path(), vec![pending_ref]),
+    };
+    rpc_a
+        .call(
+            methods::QUEUE_COMMAND,
+            json!({
+                "chatId": chat_id,
+                "command": run2,
+                "transfers": [{ "uploadId": upload_id, "fileName": "note.txt" }],
+            }),
+        )
+        .await
+        .expect("QueueCommand while offline must succeed locally");
+
+    // === RECOVERY PHASE: bring Engine B back ONLINE on the same port & data_dir ===
+    let (rt_b2, _rpc_b2) = start_peer_engine(dir_b.path(), "Host-B", b_port, false, "HOST-B2").await;
+
+    wait_for("A reconnects to restarted B", || async {
+        let peers = rpc_a.call(methods::LIST_PEERS, json!({})).await.unwrap();
+        peers.as_array().is_some_and(|arr| {
+            arr.iter()
+                .any(|p| p["deviceId"] == id_b && p["status"]["state"] == "online")
+        })
+    })
+    .await;
+
+    // Verify staged attachment arrived on Engine B AND turn 2 executed & synced reply back to Engine A!
+    let expected_b_upload = rt_b2.core().uploads.dir().join("upld1234-note.txt");
+    wait_for("Offline attachment transferred to B", || async {
+        std::fs::read(&expected_b_upload).ok().as_deref()
+            == Some(b"offline attachment bytes".as_slice())
+    })
+    .await;
+
+    wait_for("Offline-queued turn 2 executed on B and synced reply to A", || async {
+        let Ok(handle) = rt_a.core().doc_host.open(chat_id) else {
+            return false;
+        };
+        let entries = handle.doc_ref().read_entries_shared().unwrap_or_default();
+        entries.iter().any(|e| {
+            e.role == zeron_doc::MessageRole::Assistant
+                && e.parts.iter().any(|p| match p {
+                    zeron_doc::MessagePart::Text { text, .. } => text.contains("HOST-B2: direct-p2p-ok"),
+                    _ => false,
+                })
+        })
+    })
+    .await;
+
+    rt_a.shutdown().await;
+    rt_b2.shutdown().await;
+}
+
+/// 4. Full remote workspace files, file search, content search, git branches,
+///    and live checkout git diffs over direct mTLS QUIC RPC forwarding.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_remote_workspace_files_search_git_and_checkout_diffs() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let repo_b = tempfile::tempdir().unwrap();
+    init_git_repo(repo_b.path());
+    let repo_path = repo_b.path().to_string_lossy().into_owned();
+
+    let (rt_a, rpc_a) = start_peer_engine(dir_a.path(), "Client-A", 0, false, "A").await;
+    let (rt_b, rpc_b) = start_peer_engine(dir_b.path(), "RepoHost-B", 0, false, "B").await;
+    let (_id_a, id_b) = pair_engines(&rpc_a, &rpc_b).await;
+
+    let space_id = "space-git-repo";
+    rpc_b
+        .call(
+            methods::MUTATE,
+            json!({
+                "op": "createSpace",
+                "spaceId": space_id,
+                "deviceId": id_b,
+                "path": repo_path,
+                "name": "Demo Repo",
+                "gitDetected": true,
+            }),
+        )
+        .await
+        .unwrap();
+
+    wait_for("Git space synced to A", || async {
+        rt_a.core()
+            .workspace
+            .space(space_id)
+            .ok()
+            .flatten()
+            .is_some()
+    })
+    .await;
+
+    let target = WorkspaceTarget {
+        chat_id: None,
+        space_id: Some(space_id.into()),
+        checkout_path: Some(repo_path.clone()),
+    };
+
+    // 1) ListWorkspaceDirectory
+    let list_req = serde_json::to_value(ListWorkspaceDirectoryRequest {
+        target: target.clone(),
+        directory: String::new(),
+        include_ignored: false,
+        cursor: None,
+    })
+    .unwrap();
+    let listed = rpc_a
+        .call(methods::LIST_WORKSPACE_DIRECTORY, with_target(list_req, &id_b))
+        .await
+        .expect("ListWorkspaceDirectory over P2P");
+    let entries = listed["entries"].as_array().unwrap();
+    assert!(entries.iter().any(|e| e["name"] == "README.md"));
+    assert!(entries.iter().any(|e| e["name"] == "src"));
+
+    // 2) ReadWorkspaceFile
+    let read_req = serde_json::to_value(ReadWorkspaceFileRequest {
+        target: target.clone(),
+        path: "src/lib.rs".into(),
+    })
+    .unwrap();
+    let file = rpc_a
+        .call(methods::READ_WORKSPACE_FILE, with_target(read_req, &id_b))
+        .await
+        .expect("ReadWorkspaceFile over P2P");
+    assert!(file["text"].as_str().unwrap().contains("\"hello\""));
+    let checkout_id = file["checkoutId"].as_str().unwrap().to_string();
+    let content_hash = file["contentHash"].as_str().unwrap().to_string();
+
+    // 3) WriteWorkspaceFile
+    let new_code = "pub fn greeting() -> &'static str {\n    \"hello-over-direct-quic-p2p\"\n}\n";
+    let write_req = serde_json::to_value(WriteWorkspaceFileRequest {
+        expected_checkout_id: checkout_id.clone(),
+        target: target.clone(),
+        path: "src/lib.rs".into(),
+        text: new_code.into(),
+        expected_content_hash: content_hash,
+        encoding: WorkspaceWritableEncoding::Utf8,
+        line_ending: WorkspaceWritableLineEnding::Lf,
+    })
+    .unwrap();
+    rpc_a
+        .call(methods::WRITE_WORKSPACE_FILE, with_target(write_req, &id_b))
+        .await
+        .expect("WriteWorkspaceFile over P2P");
+    assert_eq!(
+        std::fs::read_to_string(repo_b.path().join("src/lib.rs")).unwrap(),
+        new_code
+    );
+
+    // 4) SearchWorkspaceFiles
+    let search_files_req = serde_json::to_value(SearchWorkspaceFilesRequest {
+        target: target.clone(),
+        query: "lib.rs".into(),
+        include_ignored: false,
+        limit: Some(10),
+    })
+    .unwrap();
+    let file_hits = rpc_a
+        .call(
+            methods::SEARCH_WORKSPACE_FILES,
+            with_target(search_files_req, &id_b),
+        )
+        .await
+        .expect("SearchWorkspaceFiles over P2P");
+    assert!(
+        file_hits
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["path"] == "src/lib.rs")
+    );
+
+    // 5) SearchWorkspaceContent
+    let search_content_req = serde_json::to_value(SearchWorkspaceContentRequest {
+        target: target.clone(),
+        query: "hello-over-direct-quic-p2p".into(),
+        limit: Some(10),
+        per_file_limit: Some(5),
+    })
+    .unwrap();
+    let content_hits = rpc_a
+        .call(
+            methods::SEARCH_WORKSPACE_CONTENT,
+            with_target(search_content_req, &id_b),
+        )
+        .await
+        .expect("SearchWorkspaceContent over P2P");
+    assert!(
+        content_hits["matches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["path"] == "src/lib.rs"),
+        "expected content hit in src/lib.rs, got {content_hits}"
+    );
+
+    // 6) ListBranches
+    let branches = rpc_a
+        .call(
+            methods::LIST_BRANCHES,
+            with_target(json!({ "repoPath": repo_path }), &id_b),
+        )
+        .await
+        .expect("ListBranches over P2P");
+    assert!(
+        branches
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b == "feature-p2p"),
+        "expected feature-p2p in remote branches, got {branches}"
+    );
+
+    // 7) GetCheckoutDiff & GetCheckoutFileDiffText
+    let diff = rpc_a
+        .call(
+            methods::GET_CHECKOUT_DIFF,
+            with_target(json!({ "cwd": repo_path, "mode": "workingTree" }), &id_b),
+        )
+        .await
+        .expect("GetCheckoutDiff over P2P");
+    let files = diff["files"].as_array().unwrap();
+    assert!(files.iter().any(|f| f["path"] == "src/lib.rs"));
+
+    let diff_checksum = diff["checksum"]
+        .as_str()
+        .or_else(|| diff["diffChecksum"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    let diff_text = rpc_a
+        .call(
+            methods::GET_CHECKOUT_FILE_DIFF_TEXT,
+            with_target(
+                json!({
+                    "checkoutId": checkout_id,
+                    "cwd": repo_path,
+                    "path": "src/lib.rs",
+                    "mode": "workingTree",
+                    "diffChecksum": diff_checksum,
+                }),
+                &id_b,
+            ),
+        )
+        .await
+        .expect("GetCheckoutFileDiffText over P2P");
+    let patch_text = diff_text.to_string();
+    assert!(
+        patch_text.contains("hello-over-direct-quic-p2p"),
+        "expected remote git diff text to contain edit, got: {patch_text}"
+    );
+
+    rt_a.shutdown().await;
+    rt_b.shutdown().await;
+}
+
+/// 5. Interactive remote PTY terminal over direct mTLS QUIC (`StreamKind::Terminal` / `term-link`),
+///    including live resize and zero-gap recovery after dropping the peer connection.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_remote_interactive_pty_terminal_over_direct_quic_with_reconnect() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let cwd_b = tempfile::tempdir().unwrap();
+
+    let (rt_a, rpc_a) = start_peer_engine(dir_a.path(), "Client-A", 0, false, "A").await;
+    let (rt_b, rpc_b) = start_peer_engine(dir_b.path(), "TermHost-B", 0, false, "B").await;
+    let (_id_a, id_b) = pair_engines(&rpc_a, &rpc_b).await;
+
+    let opened = rpc_a
+        .call(
+            methods::OPEN_TERMINAL,
+            with_target(
+                json!({
+                    "chatId": "chat-term-e2e",
+                    "cols": 80,
+                    "rows": 24,
+                    "cwd": cwd_b.path().to_string_lossy(),
+                }),
+                &id_b,
+            ),
+        )
+        .await
+        .expect("OpenTerminal on remote peer B");
+    let term_id = opened["id"].as_str().unwrap().to_string();
+
+    let mut sub = rpc_a
+        .subscribe(
+            methods::SUBSCRIBE_TERMINAL,
+            with_target(json!({ "terminalId": term_id }), &id_b),
+        )
+        .await
+        .expect("SubscribeTerminal over P2P");
+
+    // Collect terminal output into a shared buffer in background.
+    let output = Arc::new(std::sync::Mutex::new(String::new()));
+    let output_bg = output.clone();
+    let reader = tokio::spawn(async move {
+        while let Some(ev) = sub.recv().await {
+            if ev["type"] == "data"
+                && let Some(b64) = ev["data"].as_str()
+                && let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64)
+            {
+                output_bg
+                    .lock()
+                    .unwrap()
+                    .push_str(&String::from_utf8_lossy(&bytes));
+            }
+        }
+    });
+
+    // Resize + execute a real shell command on remote PTY.
+    rpc_a
+        .call(
+            methods::RESIZE_TERMINAL,
+            with_target(
+                json!({ "terminalId": term_id, "cols": 100, "rows": 32 }),
+                &id_b,
+            ),
+        )
+        .await
+        .expect("ResizeTerminal over P2P");
+
+    rpc_a
+        .call(
+            methods::WRITE_TERMINAL,
+            with_target(
+                json!({
+                    "terminalId": term_id,
+                    "data": "echo P2P_TERM_$((21*2))\n",
+                }),
+                &id_b,
+            ),
+        )
+        .await
+        .expect("WriteTerminal over P2P");
+
+    wait_for("Receive P2P_TERM_42 from remote PTY", || async {
+        output.lock().unwrap().contains("P2P_TERM_42")
+    })
+    .await;
+
+    // Cut the active QUIC connection and verify reconnect + continued terminal I/O!
+    rt_a.core()
+        .peer_node()
+        .unwrap()
+        .drop_active_connection(&id_b);
+
+    wait_for("A reconnects to B after terminal drop", || async {
+        let peers = rpc_a.call(methods::LIST_PEERS, json!({})).await.unwrap();
+        peers.as_array().is_some_and(|arr| {
+            arr.iter()
+                .any(|p| p["deviceId"] == id_b && p["status"]["state"] == "online")
+        })
+    })
+    .await;
+
+    // Retry WriteTerminal briefly while RemoteTerminals re-attaches direct stream cleanly.
+    let mut sent = false;
+    for _ in 0..20 {
+        if rpc_a
+            .call(
+                methods::WRITE_TERMINAL,
+                with_target(
+                    json!({
+                        "terminalId": term_id,
+                        "data": "echo AFTER_RECONNECT_OK\n",
+                    }),
+                    &id_b,
+                ),
+            )
+            .await
+            .is_ok()
+        {
+            sent = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(sent, "WriteTerminal should succeed after peer reconnect");
+
+    wait_for("Receive AFTER_RECONNECT_OK from remote PTY", || async {
+        output.lock().unwrap().contains("AFTER_RECONNECT_OK")
+    })
+    .await;
+
+    reader.abort();
+    rt_a.shutdown().await;
+    rt_b.shutdown().await;
+}
+
+/// 6. Remote companion preview: Engine B serves a real local HTTP server -> publishes catalog over
+///    Ctrl::PreviewCatalog -> Engine A proxies HTTP GET to Engine B over direct mTLS QUIC StreamKind::Preview.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_remote_companion_preview_proxy_over_direct_quic() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let project_b = tempfile::tempdir().unwrap();
+
+    // Start a real local HTTP/1.1 dev server on Engine B's machine.
+    let http_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http_addr = http_listener.local_addr().unwrap();
+    let http_server = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = http_listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let body = "hello-from-remote-dev";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let (rt_a, rpc_a) = start_peer_engine(dir_a.path(), "Client-A", 0, false, "A").await;
+    let (rt_b, rpc_b) = start_peer_engine(dir_b.path(), "PreviewHost-B", 0, false, "B").await;
+    let (_id_a, id_b) = pair_engines(&rpc_a, &rpc_b).await;
+
+    // Register the real local HTTP server in Engine B's preview catalog (with real process pid/started_at).
+    let pid = std::process::id();
+    let started_at = zeron_preview::discovery::process_started_at(pid).expect("process started_at");
+    let listener = zeron_preview::discovery::Listener {
+        pid,
+        parent: 0,
+        cwd: project_b.path().to_path_buf(),
+        args: vec!["vite".into()],
+        started_at,
+        address: http_addr,
+        zeron_owned: true,
+        origin: Some("chat:chat-preview".into()),
+        chat_id: Some("chat-preview".into()),
+        signing_in: false,
+        test_run: false,
+    };
+    rt_b.core()
+        .previews
+        .catalog()
+        .replace_local(vec![(project_b.path().to_path_buf(), listener)])
+        .expect("register local preview on B");
+
+    // Wait for Engine A's preview catalog to receive Engine B's remote preview over P2P Ctrl stream
+    // AND for Engine A's local preview proxy to bind.
+    let mut remote_host = String::new();
+    let mut proxy_port = 0u16;
+    wait_for("A receives B's remote preview catalog", || {
+        let snap = rt_a.core().previews.catalog().snapshot();
+        if let Some(svc) = snap.services.iter().find(|s| s.device_id == id_b)
+            && snap.proxy_port > 0
+            && snap.error.is_none()
+        {
+            remote_host = svc.hostname.clone();
+            proxy_port = snap.proxy_port;
+            return std::future::ready(true);
+        }
+        std::future::ready(false)
+    })
+    .await;
+
+    // Issue a real HTTP GET through Engine A's local preview proxy -> tunneled over mTLS QUIC to B's HTTP server!
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", proxy_port))
+        .await
+        .expect("connect to A's local preview proxy");
+    let req = format!("GET / HTTP/1.1\r\nHost: {remote_host}:{proxy_port}\r\nConnection: close\r\n\r\n");
+    tcp.write_all(req.as_bytes()).await.unwrap();
+    let mut raw_resp = String::new();
+    tcp.read_to_string(&mut raw_resp).await.unwrap();
+
+    assert!(
+        raw_resp.starts_with("HTTP/1.1 200 OK"),
+        "expected HTTP 200 through remote P2P preview proxy, got:\n{raw_resp}"
+    );
+    assert!(
+        raw_resp.contains("hello-from-remote-dev"),
+        "expected remote server body, got:\n{raw_resp}"
+    );
+
+    http_server.abort();
+    rt_a.shutdown().await;
+    rt_b.shutdown().await;
+}
+
+/// 7. Real Mobile `zeron-client` <-> real `zeron-engine` over direct mTLS QUIC:
+///    zero-account mobile pairing -> Registry sync -> remote file listing -> remote chat turn!
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_mobile_client_pairs_syncs_and_runs_remote_chat_over_direct_quic() {
+    struct NoopListener;
+    impl zeron_client::ClientListener for NoopListener {
+        fn on_event(&self, _event: zeron_client::ClientEvent) {}
+    }
+
+    let dir_host = tempfile::tempdir().unwrap();
+    let dir_mobile = tempfile::tempdir().unwrap();
+    let work_host = tempfile::tempdir().unwrap();
+
+    let (rt_host, rpc_host) = start_peer_engine(dir_host.path(), "Desktop-Host", 0, false, "DESKTOP").await;
+    let host_id = rt_host.core().device_id.clone();
+
+    // Seed a space on the desktop host before pairing.
+    let space_id = "space-mobile-e2e";
+    rpc_host
+        .call(
+            methods::MUTATE,
+            json!({
+                "op": "createSpace",
+                "spaceId": space_id,
+                "deviceId": host_id,
+                "path": work_host.path().to_string_lossy(),
+                "name": "Mobile Test Project",
+                "gitDetected": false,
+            }),
+        )
+        .await
+        .unwrap();
+
+    // Boot `zeron-client` in direct `Credentials::Peer` mode (zero Edge URL, zero WorkOS!).
+    let mut mobile_cfg = zeron_client::ClientConfig::peer(dir_mobile.path());
+    mobile_cfg.device_name = "iPhone-E2E".into();
+    let mobile = zeron_client::Client::new(
+        mobile_cfg,
+        zeron_client::Credentials::Peer,
+        Arc::new(NoopListener),
+    )
+    .expect("boot mobile client in Peer mode");
+
+    // Mint pairing URI on desktop host and redeem on mobile client.
+    let bundle = rpc_host
+        .call(methods::CREATE_PAIRING, json!({ "ttlSecs": 120 }))
+        .await
+        .unwrap();
+    let uri = bundle["uri"].as_str().unwrap();
+
+    let paired = mobile
+        .redeem_pairing(uri)
+        .await
+        .expect("mobile redeem_pairing over mTLS QUIC");
+    assert_eq!(paired.device_id, host_id);
+
+    // Wait for mobile client to connect & receive desktop host's space via pairwise Registry sync!
+    wait_for("Mobile client sees Desktop-Host space in workspace", || {
+        let snap = mobile.workspace();
+        std::future::ready(snap.project(space_id).is_some())
+    })
+    .await;
+
+    // Create a new session on Desktop-Host from the mobile client & send a real prompt!
+    let chat_id = mobile
+        .create_session(zeron_client::NewSession {
+            target: zeron_client::SessionTarget::Project {
+                space_id: space_id.into(),
+            },
+            config: Some(ChatConfig {
+                harness: HarnessId::Mock,
+                model: None,
+                reasoning: None,
+                model_options: Default::default(),
+                sandbox: SandboxLevel::WorkspaceWrite,
+                access: AccessMode::FullAccess,
+                plan: false,
+            }),
+            branch: None,
+            cwd: None,
+            title: Some("Mobile P2P Chat".into()),
+        })
+        .expect("mobile create_session");
+    let handle = mobile
+        .open_session(&chat_id)
+        .expect("mobile open_session");
+
+    // Wait for chat row to sync to Desktop-Host.
+    wait_for("Desktop-Host receives mobile-created chat", || async {
+        rt_host.core().workspace.chat(&chat_id).ok().flatten().is_some()
+    })
+    .await;
+
+    // Send message from mobile client -> Desktop-Host runs MockHarness -> streams reply back to mobile!
+    handle
+        .send(zeron_client::SendRequest::text(
+            "hello from iPhone direct P2P",
+        ))
+        .expect("mobile handle.send");
+
+    wait_for("Mobile receives Desktop-Host reply over direct QUIC doc sync", || {
+        let snap = handle.snapshot();
+        let has_reply = snap.entries.iter().any(|e| {
+            e.role() == zeron_doc::MessageRole::Assistant
+                && e.parts().iter().any(|p| match p {
+                    zeron_doc::MessagePart::Text { text, .. } => text.contains("DESKTOP: direct-p2p-ok"),
+                    _ => false,
+                })
+        });
+        std::future::ready(has_reply)
+    })
+    .await;
+
+    // Verify direct StreamKind::Blob fetch from mobile client -> Desktop-Host.
+    let blob_ref = "blob-mobile-sidecar-1";
+    let blob_payload = b"large-tool-output-from-desktop-host".to_vec();
+    rt_host
+        .core()
+        .doc_host
+        .store_local_sidecar(blob_ref, blob_payload.clone());
+    let fetched = mobile
+        .fetch_peer_blob(&host_id, blob_ref)
+        .await
+        .expect("mobile fetch_peer_blob over StreamKind::Blob");
+    assert_eq!(fetched, blob_payload);
+
+    // Verify PreviewCatalog + direct StreamKind::Preview HTTP stream from mobile client -> Desktop-Host.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let http_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http_addr = http_listener.local_addr().unwrap();
+        let http_server = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = http_listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let body = "mobile-preview-ok";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        let pid = std::process::id();
+        let started_at = zeron_preview::discovery::process_started_at(pid).expect("process started_at");
+        let listener = zeron_preview::discovery::Listener {
+            pid,
+            parent: 0,
+            cwd: work_host.path().to_path_buf(),
+            args: vec!["next".into()],
+            started_at,
+            address: http_addr,
+            zeron_owned: true,
+            origin: Some(format!("chat:{chat_id}")),
+            chat_id: Some(chat_id.clone()),
+            signing_in: false,
+            test_run: false,
+        };
+        rt_host
+            .core()
+            .previews
+            .catalog()
+            .replace_local(vec![(work_host.path().to_path_buf(), listener)])
+            .expect("register preview on desktop host");
+
+        let mut service_id = String::new();
+        wait_for("Mobile receives Desktop-Host PreviewCatalog", || {
+            let previews = mobile.remote_previews();
+            if let Some(svcs) = previews.get(&host_id)
+                && let Some(first) = svcs.first()
+            {
+                service_id = first.id.clone();
+                return std::future::ready(true);
+            }
+            std::future::ready(false)
+        })
+        .await;
+
+        let mut stream = mobile
+            .open_peer_preview_stream(&host_id, &service_id)
+            .await
+            .expect("mobile open_peer_preview_stream");
+        stream
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).await.unwrap();
+        assert!(
+            resp.contains("mobile-preview-ok"),
+            "expected mobile preview response body, got: {resp}"
+        );
+        http_server.abort();
+    }
+
+    // Exercise mobile network transition hook without breaking connectivity.
+    mobile.network_path_changed();
+    mobile.warm_direct(&chat_id);
+
+    mobile.shutdown();
+    rt_host.shutdown().await;
+}

@@ -10,8 +10,8 @@ local M = {}
 M.ID = "about"
 M.TITLE = "About & updates"
 
-M.RELEASES = "https://github.com/zeronsh/comet/releases"
-M.WEBSITE = "https://zeron.sh"
+M.RELEASES = "https://github.com/zeronsh/zeron/releases"
+M.WEBSITE = "https://github.com/zeronsh/zeron"
 
 search.index(M.ID, ui.t("settings.about.title"), ui.t("settings.about.terms"), {
 	{ key = "version", title = ui.t("settings.about.version.label"), terms = ui.t("settings.about.version.terms") },
@@ -369,7 +369,7 @@ function M.view(): Node
 				}),
 				row("website", {
 					label = ui.t("settings.about.website.label"),
-					description = "zeron.sh",
+					description = "Zeronium (local-first direct P2P)",
 					on_click = function()
 						host.invoke("open_url", M.WEBSITE)
 					end,

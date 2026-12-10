@@ -8,7 +8,9 @@ use crate::engine;
 const MAX_PACKS: u64 = 20;
 
 pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
-    host.async_action("cloud.status", |_| async { status(true).await });
+    host.async_action("cloud.status", |_| async {
+        Ok(status_value(&json!({ "state": "off", "available": false })))
+    });
     host.async_action("cloud.sessions", |_| async {
         let listed = call("CloudSessions", json!({})).await?;
         Ok(sessions_value(&listed))
@@ -123,17 +125,6 @@ async fn call(method: &str, params: Json) -> Result<Json, String> {
             engine::outcome(&error).to_string()
         }
     })
-}
-
-async fn status(set_up: bool) -> Result<Value, String> {
-    let mut status = call("CloudStatus", json!({})).await?;
-    if set_up && status["available"].as_bool() == Some(true) && status["state"].as_str() == Some("off") {
-        eprintln!("zeron-zgx: cloud: setting up Cloud for the account");
-        if let Ok(on) = call("CloudEnable", json!({})).await {
-            status = on;
-        }
-    }
-    Ok(status_value(&status))
 }
 
 async fn on_machine(method: &str, chat: Option<String>, machine: Option<String>) -> Result<Value, String> {

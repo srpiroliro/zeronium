@@ -156,6 +156,7 @@ impl From<DemoOptions> for zc::DemoOptions {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum Credentials {
+    Peer,
     WorkOs {
         user_id: String,
         org_id: String,
@@ -168,6 +169,7 @@ pub enum Credentials {
 impl From<Credentials> for zc::Credentials {
     fn from(c: Credentials) -> Self {
         match c {
+            Credentials::Peer => zc::Credentials::Peer,
             Credentials::WorkOs {
                 user_id,
                 org_id,

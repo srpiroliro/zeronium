@@ -39,7 +39,7 @@ final class CloudStore {
 
     private var client: CoreClient? { app?.client }
 
-    var available: Bool { info?.available ?? false }
+    var available: Bool { false }
     var credits: Double? { billing.map(\.creditsTotal) ?? info?.credits }
 
     var outOfCredits: Bool { (info?.credits ?? billing?.creditsTotal).map { $0 <= 0 } ?? false }
@@ -123,56 +123,9 @@ final class CloudStore {
     }
 
     func refresh() {
-        guard let client, refreshTask == nil else { return }
-        loading = true
-        refreshTask = Task { [weak self] in
-            defer {
-                if self?.client === client {
-                    self?.refreshTask = nil
-                    self?.loading = false
-                    self?.changed()
-                }
-            }
-            do {
-                var info = try await client.cloudStatus()
-                if info.available, info.state == "off" {
-                    info = (try? await client.cloudEnable()) ?? info
-                }
-                guard self?.client === client else { return }
-                self?.info = info
-                self?.error = nil
-                self?.changed()
-                guard info.available else { return }
-                async let vault = try? client.vaultStatus()
-                async let repos = try? client.githubRepos(query: nil)
-                async let billing = try? client.billingStatus()
-                var lists: [String: [CloudAccountInfo]] = [:]
-                for agent in Self.agents {
-                    for provider in [agent.login, agent.key] {
-                        lists[provider] = (try? await client.vaultAccounts(provider: provider)) ?? []
-                    }
-                }
-                let (v, r, b) = (await vault, await repos, await billing)
-                guard self?.client === client else { return }
-                self?.vault = v
-                self?.repos = r ?? []
-                self?.billing = b
-                self?.accounts = lists
-                self?.refreshUsage()
-            } catch {
-                guard let self, self.client === client else { return }
-                self.error = Self.message(error)
-                let delay = self.retryDelay
-                self.retryDelay = min(delay * 2, 300)
-                Task { [weak self] in
-                    try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-                    guard let self, self.client === client, self.info == nil || self.error != nil else { return }
-                    self.refresh()
-                }
-                return
-            }
-            self?.retryDelay = 30
-        }
+        // Zeronium is local-first + direct P2P; hosted Cloud is disabled.
+        info = nil
+        loading = false
         changed()
     }
 

@@ -730,8 +730,11 @@ impl Client {
                     } else {
                         format!("{user_id}@{org_id}")
                     }),
-                    Credentials::Demo(_) => None,
+                    Credentials::Peer | Credentials::Demo(_) => None,
                 };
+                if credentials.is_peer() {
+                    inner.synced.store(true, Ordering::Release);
+                }
                 crate::crash::maybe_spawn_startup_upload(
                     inner.config.data_dir.clone(),
                     inner.config.edge_base().to_owned(),
@@ -855,7 +858,7 @@ impl Client {
                     .iter()
                     .find(|d| &d.id == device_id)
                     .ok_or_else(|| ClientError::NotFound(device_id.clone()))?;
-                if matches!(host.platform.as_str(), "ios" | "android" | "ipados") {
+                if matches!(host.platform.as_str(), "ios" | "ipados") {
                     return Err(ClientError::InvalidArgument(
                         "that device can't host sessions".into(),
                     ));
@@ -1726,6 +1729,9 @@ impl Client {
 
     pub fn network_path_changed(&self) {
         if let Some(live) = self.inner.live() {
+            if let Some(mesh) = live.peer_mesh() {
+                mesh.node().notify_network_changed();
+            }
             if let Some(direct) = live.direct() {
                 direct.network_changed();
             }
@@ -1736,11 +1742,13 @@ impl Client {
     }
 
     pub fn warm_direct(&self, chat_id: &str) {
-        if let (Some(direct), Ok(device)) = (
-            self.inner.live().and_then(|live| live.direct()),
-            self.chat_host(chat_id),
-        ) {
-            direct.warm(&device);
+        if let Ok(device) = self.chat_host(chat_id) {
+            if let Some(mesh) = self.inner.live().and_then(|live| live.peer_mesh()) {
+                mesh.warm_peer(&device);
+            }
+            if let Some(direct) = self.inner.live().and_then(|live| live.direct()) {
+                direct.warm(&device);
+            }
         }
     }
 
@@ -1833,6 +1841,123 @@ impl Client {
         let mut cores = self.inner.cores();
         cores.sort_by_key(|c| std::cmp::Reverse(c.touched_ms()));
         cores.iter().map(|c| c.chat_id.clone()).collect()
+    }
+
+    fn peer_node(&self) -> Result<zeron_peer::PeerNode> {
+        self.inner
+            .live()
+            .and_then(|live| live.peer_mesh())
+            .map(|mesh| mesh.node().clone())
+            .ok_or_else(|| ClientError::Unsupported("direct peer transport is not active".into()))
+    }
+
+    pub async fn peer_info(&self) -> Result<zeron_peer::LocalPeerInfo> {
+        let node = self.peer_node()?;
+        node.refresh_local_routes().await;
+        Ok(node.local_info())
+    }
+
+    pub async fn create_pairing(
+        &self,
+        ttl_secs: Option<u64>,
+        label: Option<String>,
+    ) -> Result<zeron_peer::PairingBundle> {
+        let node = self.peer_node()?;
+        node.create_pairing(ttl_secs.map(Duration::from_secs), label)
+            .await
+            .map_err(|e| ClientError::Internal(e.to_string()))
+    }
+
+    pub async fn redeem_pairing(&self, uri: &str) -> Result<zeron_peer::TrustedPeer> {
+        let bundle = zeron_peer::PairingBundle::parse_uri(uri)
+            .map_err(|e| ClientError::InvalidArgument(format!("invalid pairing URI: {e}")))?;
+        let node = self.peer_node()?;
+        node.redeem_pairing(&bundle)
+            .await
+            .map_err(|e| ClientError::Network(e.to_string()))
+    }
+
+    pub fn list_peers(&self) -> Vec<zeron_peer::PeerSnapshot> {
+        self.peer_node()
+            .map(|node| node.snapshots())
+            .unwrap_or_default()
+    }
+
+    pub fn add_peer_route(
+        &self,
+        device_id: &str,
+        addr: &str,
+        port: Option<u16>,
+    ) -> Result<zeron_peer::TrustedPeer> {
+        let node = self.peer_node()?;
+        let route = zeron_peer::PeerRoute::from_addr_str(
+            addr,
+            port.unwrap_or(zeron_peer::DEFAULT_PEER_PORT),
+            false,
+        )
+        .map_err(|e| ClientError::InvalidArgument(e.to_string()))?;
+        node.add_peer_route(device_id, route)
+            .map_err(|e| ClientError::Storage(e.to_string()))?
+            .ok_or_else(|| ClientError::NotFound(format!("peer `{device_id}` not found")))
+    }
+
+    pub fn remove_peer_route(
+        &self,
+        device_id: &str,
+        route_id: &str,
+    ) -> Result<zeron_peer::TrustedPeer> {
+        let node = self.peer_node()?;
+        node.remove_peer_route(device_id, route_id)
+            .map_err(|e| ClientError::Storage(e.to_string()))?
+            .ok_or_else(|| ClientError::NotFound(format!("peer `{device_id}` not found")))
+    }
+
+    pub fn remove_peer(&self, device_id: &str) -> Result<bool> {
+        let node = self.peer_node()?;
+        node.remove_peer(device_id)
+            .map_err(|e| ClientError::Storage(e.to_string()))
+    }
+
+    pub fn retry_peer(&self, device_id: &str) {
+        if let Ok(node) = self.peer_node() {
+            node.retry_peer(device_id);
+        }
+    }
+
+    pub fn remote_previews(&self) -> HashMap<String, Vec<zeron_proto::PreviewService>> {
+        self.inner
+            .live()
+            .and_then(|live| live.peer_mesh())
+            .map(|mesh| mesh.remote_previews())
+            .unwrap_or_default()
+    }
+
+    pub async fn fetch_peer_blob(&self, device_id: &str, blob_ref: &str) -> Result<Vec<u8>> {
+        let mesh = self
+            .inner
+            .live()
+            .and_then(|live| live.peer_mesh())
+            .cloned()
+            .ok_or_else(|| ClientError::Unsupported("direct peer transport is not active".into()))?;
+        mesh.fetch_blob(device_id, blob_ref)
+            .await
+            .map_err(ClientError::Network)
+    }
+
+    pub async fn open_peer_preview_stream(
+        &self,
+        device_id: &str,
+        service: &str,
+    ) -> Result<zeron_peer::PeerStream> {
+        let mesh = self
+            .inner
+            .live()
+            .and_then(|live| live.peer_mesh())
+            .cloned()
+            .ok_or_else(|| ClientError::Unsupported("direct peer transport is not active".into()))?;
+        mesh.open_preview_stream(device_id, service)
+            .await
+            .map_err(|e| ClientError::Network(e.to_string()))
     }
 }
 

@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 zeron-proto.workspace = true
+zeron-peer.workspace = true
 zeron-sync.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true

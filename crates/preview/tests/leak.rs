@@ -208,6 +208,7 @@ async fn remote_preview_churn_does_not_accumulate_tasks_or_memory() {
             catalog: viewer_catalog.clone(),
             local,
             peers: b.clone(),
+            peer_node: Default::default(),
         },
         0,
         stop.clone(),

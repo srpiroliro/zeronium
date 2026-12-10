@@ -27,7 +27,7 @@ class PlanTests(unittest.TestCase):
 
     def test_crate_change_on_main_runs_every_platform_it_touches(self):
         suites = plan.plan(files("crates/mcp/src/server.rs", patch="+let width = 3;"), "full")
-        self.assertEqual(selected(suites), {"core", "windows", "macos", "android"})
+        self.assertEqual(selected(suites), {"core", "windows", "macos"})
 
     def test_platform_code_selects_its_platform(self):
         windows = plan.plan(files("crates/mcp/src/server.rs", patch='+#[cfg(windows)]\n+fn f() {}'), "fast")
@@ -68,15 +68,14 @@ class PlanTests(unittest.TestCase):
 
     def test_lockfile_runs_every_rust_suite(self):
         suites = plan.plan(files("Cargo.lock"), "fast")
-        self.assertEqual(selected(suites), {"core", "cursor", "windows", "macos", "ios", "android", "zgx"})
+        self.assertEqual(selected(suites), {"core", "cursor", "windows", "macos", "ios", "zgx"})
 
-    def test_mobile_core_selects_ios_and_android(self):
+    def test_mobile_core_selects_ios(self):
         suites = plan.plan(files("crates/sync/src/lib.rs", patch="+let x = 1;"), "fast")
         self.assertTrue(suites["ios"])
-        self.assertFalse(suites["android"])
         self.assertFalse(suites["windows"])
-        self.assertTrue(plan.plan(files("crates/mobile/src/lib.rs", patch="+let x = 1;"), "fast")["android"])
-        self.assertTrue(plan.plan(files("crates/sync/src/lib.rs", patch="+x"), "full")["android"])
+        self.assertTrue(plan.plan(files("crates/mobile/src/lib.rs", patch="+let x = 1;"), "fast")["ios"])
+        self.assertTrue(plan.plan(files("crates/sync/src/lib.rs", patch="+x"), "full")["ios"])
 
     def test_renamed_from_counts(self):
         f = [{"filename": "docs/x.md", "previous_filename": "apps/ios/Zeron/X.swift", "patch": ""}]
@@ -102,10 +101,9 @@ class PlanTests(unittest.TestCase):
         self.assertNotIn("zgx", selected(plan.plan(files("crates/mobile/src/lib.rs"), "fast", zgx=zgx)))
         self.assertIn("zgx", selected(plan.plan(files("crates/visual/src/lib.rs"), "fast")))
 
-    def test_edge_and_installer(self):
-        self.assertEqual(selected(plan.plan(files("edge/src/coordinator.ts"), "fast")), {"edge"})
-        self.assertEqual(selected(plan.plan(files("edge/src/install.sh"), "fast")), {"edge", "installer"})
-        self.assertFalse(plan.plan(files("edge/package-lock.json"), "full")["macos"])
+    def test_installer(self):
+        self.assertEqual(selected(plan.plan(files("scripts/package-linux.sh"), "fast")), {"installer"})
+        self.assertFalse(plan.plan(files("scripts/package-linux.sh"), "full")["macos"])
 
     def test_version_bumps_select_nothing(self):
         bump = [{"filename": "Cargo.toml", "patch": '@@ -37 +37 @@\n-version = "0.2.126"\n+version = "0.2.127"'},
@@ -148,13 +146,13 @@ class PlanTests(unittest.TestCase):
     def test_reservation(self):
         suites = plan.plan(files("Cargo.lock"), "full", nightly=True)
         counts = plan.reservation(plan.jobs_to_run(suites), "pull_request", "refs/pull/1/merge")
-        self.assertEqual(counts, {"linux": 7, "windows": 3, "macos": 3})
+        self.assertEqual(counts, {"linux": 6, "windows": 3, "macos": 3})
         main = plan.reservation(plan.jobs_to_run(suites), "push", "refs/heads/main")
-        self.assertEqual(main["linux"], 8)
-        self.assertEqual(plan.format_reservation(counts), "linux=7 windows=3 macos=3")
+        self.assertEqual(main["linux"], 6)
+        self.assertEqual(plan.format_reservation(counts), "linux=6 windows=3 macos=3")
         daytime = plan.reservation(plan.jobs_to_run(plan.plan(files("Cargo.lock"), "full")), "push",
                                    "refs/heads/main")
-        self.assertEqual(daytime, {"linux": 7, "windows": 2, "macos": 3})
+        self.assertEqual(daytime, {"linux": 5, "windows": 2, "macos": 3})
         self.assertEqual(plan.reservation(plan.jobs_to_run({s: False for s in plan.SUITE_JOBS}), "push",
                                           "refs/heads/main"),
                          {"linux": 1, "windows": 0, "macos": 0})
@@ -165,13 +163,11 @@ class WorkflowConsistencyTests(unittest.TestCase):
     SUITES = {
         "core": ("ui-tests.yml", ["core-tests"]),
         "cursor": ("cursor-compatibility.yml", ["cursor-compatibility"]),
-        "edge": ("preview-tests.yml", ["edge"]),
         "installer": ("linux-installer.yml", ["desktop-entry"]),
         "voice": ("voice-tests.yml", ["offline-linux", "windows-runtime"]),
         "windows": ("windows.yml", ["tests", "app"]),
         "macos": ("macos.yml", ["macos-native"]),
         "ios": ("macos.yml", ["ios-core", "ios-tests"]),
-        "android": ("android.yml", ["apk"]),
         "zgx": ("zgx-tests.yml", ["zgx-macos", "zgx-linux"]),
     }
 

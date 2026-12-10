@@ -1,5 +1,4 @@
 use std::{
-    backtrace::Backtrace,
     borrow::Cow,
     cell::Cell,
     collections::{HashMap, VecDeque},
@@ -164,84 +163,8 @@ fn generate_id() -> String {
 }
 
 pub fn init() {
-    if disabled_by_env() {
-        ENABLED.store(false, Ordering::Release);
-        return;
-    }
-    if REPORTER.get().is_some() {
-        return;
-    }
-    let edge_url = crate::auth::endpoint().edge;
-    let data_dir = crate::engine::data_dir();
-    let enabled = data_dir
-        .as_deref()
-        .is_none_or(zeron_proto::error_reporting_preference);
-    ENABLED.store(enabled, Ordering::Release);
-    let spool_dir = data_dir.as_ref().map(|d| d.join("crash-reports"));
-
-    let reporter = Arc::new(Reporter {
-        edge_url,
-        data_dir,
-        install_id: OnceLock::new(),
-        spool_dir,
-        state: Mutex::new(State::default()),
-        seq: AtomicU64::new(1),
-    });
-
-    if REPORTER.set(Arc::clone(&reporter)).is_err() {
-        return;
-    }
-
-    install_panic_hook(Arc::clone(&reporter));
-
-    if enabled && has_pending_crash_reports(&reporter) {
-        reporter.enqueue(Delivery::DrainSpool, Some(Duration::from_secs(2)));
-    }
-}
-
-fn install_panic_hook(reporter: Arc<Reporter>) {
-    let prev = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        if is_enabled() {
-            let already_in = IN_PANIC_HOOK.with(|flag| flag.replace(true));
-            if !already_in {
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let message = panic_payload_message(info.payload());
-                    let location = info
-                        .location()
-                        .map(|loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()));
-                    let thread_name = std::thread::current()
-                        .name()
-                        .map(String::from)
-                        .unwrap_or_else(|| "unnamed".into());
-                    let backtrace = Backtrace::force_capture().to_string();
-                    let context = json!({ "thread": thread_name });
-                    reporter.capture(
-                        "panic",
-                        "error",
-                        &message,
-                        location.as_deref(),
-                        Some(&backtrace),
-                        Some(context),
-                        None,
-                        true,
-                    );
-                }));
-                IN_PANIC_HOOK.with(|flag| flag.set(false));
-            }
-        }
-        prev(info);
-    }));
-}
-
-fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
-    if let Some(s) = payload.downcast_ref::<&str>() {
-        (*s).to_string()
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "panic".into()
-    }
+    // Zeronium disables telemetry uploads to upstream zeron.sh endpoints (DIV-005).
+    ENABLED.store(false, Ordering::Release);
 }
 
 #[allow(dead_code)]
@@ -1356,14 +1279,16 @@ mod tests {
 
         let (enabled, env_disabled) = set_enabled_at(&dir, false).unwrap();
         assert!(!enabled);
-        assert!(!env_disabled);
+        assert!(env_disabled, "zeronium keeps upstream error telemetry disabled (DIV-005)");
         assert!(!zeron_proto::error_reporting_preference(&dir));
         assert!(!spooled.exists());
         assert!(watermark.exists());
 
-        let (enabled, _) = set_enabled_at(&dir, true).unwrap();
-        assert!(enabled);
-        assert!(zeron_proto::error_reporting_preference(&dir));
+        // Attempting to re-enable upstream error telemetry stays disabled in zeronium.
+        let (enabled, env_disabled) = set_enabled_at(&dir, true).unwrap();
+        assert!(!enabled);
+        assert!(env_disabled);
+        assert!(!zeron_proto::error_reporting_preference(&dir));
 
         let _ = fs::remove_dir_all(&dir);
     }

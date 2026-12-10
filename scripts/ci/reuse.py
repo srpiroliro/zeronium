@@ -20,8 +20,7 @@ NEXTEST = ["scripts/ci/nextest.toml"]
 SUITE_INPUTS: dict[str, list[str]] = {
     "core": [".github/workflows/ui-tests.yml", "scripts/ci/test-core.sh"] + LINUX_SETUP + NEXTEST,
     "cursor": [".github/workflows/cursor-compatibility.yml", "scripts/*cursor-sdk*", "crates/harness/src/cursor/**"],
-    "edge": [".github/workflows/preview-tests.yml", "edge/**"],
-    "installer": [".github/workflows/linux-installer.yml", "edge/src/install.sh", "scripts/package-linux.sh",
+    "installer": [".github/workflows/linux-installer.yml", "scripts/package-linux.sh",
                   "scripts/test-linux-desktop-entry.sh", "dist/zeron.desktop", "dist/zeron.png",
                   "scripts/ci/apt-install.sh"],
     "voice": [".github/workflows/voice-tests.yml", "dist/voice/**", "scripts/package-voice-runtime.py",
@@ -30,21 +29,18 @@ SUITE_INPUTS: dict[str, list[str]] = {
                 "scripts/package-windows.ps1", ".github/actions/windows-ci-setup/**"] + NEXTEST,
     "macos": [".github/workflows/macos.yml", "dist/macos/**"] + NEXTEST,
     "ios": [".github/workflows/macos.yml", "apps/ios/**", "scripts/ios/**"],
-    "android": [".github/workflows/android.yml", "apps/android/**", "scripts/android/**",
-                "apps/ios/Zeron/Fonts/**", "apps/ios/Zeron/Assets.xcassets/**"],
     "zgx": [".github/workflows/zgx-tests.yml", "scripts/ci/test-zgx.sh", "scripts/ci/zgx-known-failures.txt",
             "scripts/ci/fetch-zgx-cli.sh", "scripts/ci/ghostty-cache.sh", "apps/zgx/**"] + NEXTEST,
 }
 
 SUITE_PACKAGES: dict[str, list[str]] = {
-    "core": ["zeron-harness", "zeron-engine", "zeron-sync", "zeron-update", "zeron-doc", "zeron-preview",
+    "core": ["zeron-harness", "zeron-engine", "zeron-peer", "zeron-sync", "zeron-update", "zeron-doc", "zeron-preview",
              "zeron-mcp", "zeron-proto", "zeron-rpc", "zeron-orb", "zeron-voice-session", "zeron-voice-media",
              "zeron-cli", "zeron-launch", "zeron-notify"],
     "voice": ["zeron-audio", "zeron-voice-media"],
     "windows": ["zeron-harness", "zeron", "zeron-update", "zeron-proto", "zeron-engine", "zeron-voice-media"],
     "macos": ["zeron-update", "zeron-preview", "zeron-text", "zeron"],
     "ios": ["zeron-mobile", "zeron-text", "zeron-markdown", "zeron-client"],
-    "android": ["zeron-mobile"],
     "zgx": ["zeron-engine", "zatex", "zeron-theme", "zeron-preview-label", "zeron-cli", "zeron-launch",
             "zeron-notify", "zeron-proto", "zeron-update", "zeron-visual", "zeron-plugin-guard",
             "zeron-visual-gpu"],
@@ -52,7 +48,7 @@ SUITE_PACKAGES: dict[str, list[str]] = {
 
 RELATIVE_PATH = re.compile(r'"/?((?:\.\./)+[^"\\\n{}./][^"\\\n{}]*)"')
 UNFOLLOWABLE = re.compile(r'CARGO_MANIFEST_DIR[^;]{0,200}?(?:\.parent\(\)|\.ancestors\(\)|join\(\s*"\.\.")')
-EVERYTHING = ["crates/**", "apps/**", "scripts/**", "dist/**", "edge/**"]
+EVERYTHING = ["crates/**", "apps/**", "scripts/**", "dist/**"]
 DEPENDENCY_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
 
 

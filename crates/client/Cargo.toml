@@ -11,6 +11,7 @@ zeron-proto.workspace = true
 zeron-doc.workspace = true
 zeron-sync.workspace = true
 zeron-rpc.workspace = true
+zeron-peer.workspace = true
 zeron-preview.workspace = true
 zeron-term-link.workspace = true
 anyhow.workspace = true

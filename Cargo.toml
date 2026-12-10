@@ -11,6 +11,7 @@ members = [
     "crates/theme",
     "crates/audio",
     "crates/proto",
+    "crates/peer",
     "crates/preview",
     "crates/preview-label",
     "crates/doc",
@@ -51,6 +52,7 @@ zeron-term-link = { path = "crates/term-link" }
 zeron-voice-media = { path = "crates/voice-media" }
 zeron-audio = { path = "crates/audio" }
 zeron-proto = { path = "crates/proto" }
+zeron-peer = { path = "crates/peer" }
 zeron-preview = { path = "crates/preview" }
 zeron-preview-label = { path = "crates/preview-label" }
 zeron-doc = { path = "crates/doc" }

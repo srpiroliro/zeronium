@@ -121,6 +121,7 @@ struct WorkspaceHostInner {
     registry_synced_tx: watch::Sender<bool>,
     changed_tx: watch::Sender<u64>,
     presence_seen: Mutex<std::collections::HashMap<String, i64>>,
+    peer_online: Mutex<std::collections::HashSet<String>>,
     claimed: Mutex<std::collections::HashSet<String>>,
     peer_alive: Mutex<Option<PeerAliveHook>>,
     presence_watch: Mutex<PresenceWatch>,
@@ -186,20 +187,7 @@ pub struct WorkspaceHost {
     inner: Arc<WorkspaceHostInner>,
 }
 
-#[derive(Clone)]
-pub(crate) struct WeakWorkspaceHost(Weak<WorkspaceHostInner>);
-
-impl WeakWorkspaceHost {
-    pub(crate) fn upgrade(&self) -> Option<WorkspaceHost> {
-        self.0.upgrade().map(|inner| WorkspaceHost { inner })
-    }
-}
-
 impl WorkspaceHost {
-    pub(crate) fn downgrade(&self) -> WeakWorkspaceHost {
-        WeakWorkspaceHost(Arc::downgrade(&self.inner))
-    }
-
     pub fn open(store: Arc<DocsStore>, config: WorkspaceHostConfig) -> Result<Self, EngineError> {
         let stored = load_registry(&store, &config.device_id)?;
         let mut doc = match stored {
@@ -299,6 +287,7 @@ impl WorkspaceHost {
                 registry_synced_tx: watch::Sender::new(edge_less),
                 changed_tx,
                 presence_seen: Mutex::new(std::collections::HashMap::new()),
+                peer_online: Mutex::new(std::collections::HashSet::new()),
                 claimed: Mutex::default(),
                 peer_alive: Mutex::new(None),
                 presence_watch: Mutex::new(PresenceWatch::default()),
@@ -449,6 +438,68 @@ impl WorkspaceHost {
         *lock(&self.inner.peer_alive) = Some(hook);
     }
 
+    pub fn watch_changed(&self) -> watch::Receiver<u64> {
+        self.inner.changed_tx.subscribe()
+    }
+
+    pub fn peer_clock_digest(&self) -> std::collections::HashMap<String, String> {
+        self.read(|doc| doc.peer_clock_digest())
+    }
+
+    pub fn export_rows_newer_than(
+        &self,
+        known_digest: &std::collections::HashMap<String, String>,
+    ) -> Vec<zeron_doc::RowOp> {
+        self.read(|doc| doc.export_rows_newer_than(known_digest))
+    }
+
+    pub fn apply_peer_ops(&self, ops: &[zeron_doc::RowOp]) -> bool {
+        if ops.is_empty() {
+            return false;
+        }
+        let changed = lock(&self.inner.reg).apply_peer_ops(ops);
+        if changed {
+            self.inner.local_unsaved.store(true, Ordering::Release);
+            self.inner.bump_changed();
+            self.inner.publish();
+        }
+        changed
+    }
+
+    pub fn note_peer_online(&self, device_id: &str) {
+        if device_id == self.inner.config.device_id {
+            return;
+        }
+        lock(&self.inner.peer_online).insert(device_id.to_owned());
+        lock(&self.inner.presence_seen).insert(device_id.to_owned(), now_ms());
+        self.inner.publish_presence();
+    }
+
+    pub fn note_peer_offline(&self, device_id: &str) {
+        lock(&self.inner.peer_online).remove(device_id);
+        lock(&self.inner.presence_seen).remove(device_id);
+        self.inner.publish_presence();
+    }
+
+    pub fn refresh_online_peers_presence(&self) {
+        let now = now_ms();
+        let online: Vec<String> = lock(&self.inner.peer_online).iter().cloned().collect();
+        if online.is_empty() {
+            return;
+        }
+        {
+            let mut seen = lock(&self.inner.presence_seen);
+            for id in &online {
+                seen.insert(id.clone(), now);
+            }
+        }
+        self.inner.publish_presence();
+    }
+
+    pub fn any_peer_online(&self) -> bool {
+        !lock(&self.inner.peer_online).is_empty()
+    }
+
     #[doc(hidden)]
     pub fn upsert_device_row(&self, device: &Device) {
         if let Err(err) = self.mutate(|doc| doc.upsert_device(device)) {
@@ -463,6 +514,21 @@ impl WorkspaceHost {
         }
         if self.read(|doc| doc.device_deleted(device_id)) {
             return Dark;
+        }
+        if lock(&self.inner.peer_online).contains(device_id) {
+            return Live;
+        }
+        if self.inner.config.edge.is_none() {
+            return if self.read(|doc| {
+                doc.read_devices()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .any(|d| d.id == device_id)
+            }) {
+                Dark
+            } else {
+                Unknown
+            };
         }
         let now = now_ms();
         let (connected, live_beat) = {
@@ -1386,12 +1452,17 @@ impl WorkspaceHostInner {
                 .as_ref()
                 .map(|room| room.presence())
                 .unwrap_or_default();
+            let now = now_ms();
             if let Some(at) = room.as_ref().and_then(|room| room.own_presence()) {
                 let entry = live_map.entry(self.config.device_id.clone()).or_insert(at);
                 *entry = (*entry).max(at);
+            } else {
+                live_map.entry(self.config.device_id.clone()).or_insert(now);
+            }
+            for peer_id in lock(&self.peer_online).iter() {
+                live_map.insert(peer_id.clone(), now);
             }
             let mut seen = lock(&self.presence_seen);
-            let now = now_ms();
             let mut live_fresh_peers = 0usize;
             for device in devices.iter_mut() {
                 let live = live_map.get(&device.id).copied();

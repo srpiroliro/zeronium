@@ -269,6 +269,15 @@ impl Default for SidecarUploadSlot {
     }
 }
 
+pub type PeerSyncHook = Arc<dyn Fn(&str, &str) + Send + Sync>;
+pub type PeerBlobFetcher = Arc<
+    dyn Fn(String, String) -> futures::future::BoxFuture<'static, Result<Vec<u8>, String>>
+        + Send
+        + Sync,
+>;
+
+const MAX_LOCAL_SIDECARS: usize = 128;
+
 struct DocHostInner {
     store: Arc<DocsStore>,
     config: DocHostConfig,
@@ -299,6 +308,7 @@ struct DocHostInner {
     seed_waiting: Mutex<HashSet<String>>,
     drain_waiting: Mutex<HashSet<String>>,
     sidecar_queue: Mutex<HashMap<String, SidecarUploadSlot>>,
+    local_sidecars: Mutex<HashMap<String, Vec<u8>>>,
     uploads: OnceLock<crate::uploads::Uploads>,
     connectivity: OnceLock<watch::Sender<zeron_proto::Connectivity>>,
     connectivity_started: AtomicBool,
@@ -307,6 +317,9 @@ struct DocHostInner {
     connectivity_grace: Mutex<DegradeGrace>,
     executing: Mutex<HashSet<String>>,
     links: OnceLock<Arc<zeron_rpc::LinkCache>>,
+    peer_sync_hook: Mutex<Option<PeerSyncHook>>,
+    peer_blob_fetcher: Mutex<Option<PeerBlobFetcher>>,
+    peer_reconnect_wake: Arc<tokio::sync::Notify>,
     http: reqwest::Client,
     held_active: Mutex<HashSet<String>>,
     held_gate: Mutex<()>,
@@ -440,15 +453,6 @@ impl ChatConnectionSnapshot {
 #[derive(Clone)]
 pub struct DocHost {
     inner: Arc<DocHostInner>,
-}
-
-#[derive(Clone)]
-pub(crate) struct WeakDocHost(Weak<DocHostInner>);
-
-impl WeakDocHost {
-    pub(crate) fn upgrade(&self) -> Option<DocHost> {
-        self.0.upgrade().map(|inner| DocHost { inner })
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -739,6 +743,18 @@ pub(crate) fn latest_switch(
 }
 
 impl ChatDocHandle {
+    pub fn doc_ref(&self) -> &Arc<SessionDoc> {
+        &self.doc
+    }
+
+    pub fn subscribe_changes(&self) -> watch::Receiver<u64> {
+        self.changes.clone()
+    }
+
+    pub fn touch_access(&self) {
+        self.last_access.store(now_ms(), Ordering::Relaxed);
+    }
+
     pub(crate) fn uploadable_updates(&self, pending: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
         match &*lock(&self.relay) {
             Some(state) => state.uploadable(pending),
@@ -1667,10 +1683,6 @@ impl ChatDocHandle {
 }
 
 impl DocHost {
-    pub(crate) fn downgrade(&self) -> WeakDocHost {
-        WeakDocHost(Arc::downgrade(&self.inner))
-    }
-
     pub fn new(store: Arc<DocsStore>, config: DocHostConfig) -> Self {
         let host = Self {
             inner: Arc::new(DocHostInner {
@@ -1703,6 +1715,7 @@ impl DocHost {
                 seed_waiting: Mutex::new(HashSet::new()),
                 drain_waiting: Mutex::new(HashSet::new()),
                 sidecar_queue: Mutex::new(HashMap::new()),
+                local_sidecars: Mutex::new(HashMap::new()),
                 uploads: OnceLock::new(),
                 connectivity: OnceLock::new(),
                 connectivity_started: AtomicBool::new(false),
@@ -1716,6 +1729,9 @@ impl DocHost {
                 connectivity_grace: Mutex::new(DegradeGrace::default()),
                 executing: Mutex::new(HashSet::new()),
                 links: OnceLock::new(),
+                peer_sync_hook: Mutex::new(None),
+                peer_blob_fetcher: Mutex::new(None),
+                peer_reconnect_wake: Arc::new(tokio::sync::Notify::new()),
                 http: reqwest::Client::builder()
                     .pool_max_idle_per_host(2)
                     .pool_idle_timeout(std::time::Duration::from_secs(10))
@@ -2004,6 +2020,78 @@ impl DocHost {
 
     pub fn set_links(&self, links: Arc<zeron_rpc::LinkCache>) {
         let _ = self.inner.links.set(links);
+    }
+
+    pub fn set_peer_sync_hook(&self, hook: PeerSyncHook) {
+        *lock(&self.inner.peer_sync_hook) = Some(hook);
+    }
+
+    pub fn set_peer_blob_fetcher(&self, fetcher: PeerBlobFetcher) {
+        *lock(&self.inner.peer_blob_fetcher) = Some(fetcher);
+    }
+
+    pub fn notify_peer_online(&self, device_id: &str) {
+        self.inner.peer_reconnect_wake.notify_waiters();
+        // Also retry pending attachments for any open chats hosted by `device_id`.
+        let chats = self.chats_for_remote_host(device_id);
+        for chat_id in chats {
+            self.trigger_peer_sync(&chat_id);
+        }
+    }
+
+    pub fn open_for_peer_sync(&self, chat_id: &str) -> Result<Arc<ChatDocHandle>, EngineError> {
+        self.open_local(chat_id)
+    }
+
+    pub fn chats_for_remote_host(&self, target_device_id: &str) -> Vec<String> {
+        let mut out: HashSet<String> = HashSet::new();
+        let open_ids: Vec<String> = lock(&self.inner.handles).keys().cloned().collect();
+        for chat_id in open_ids {
+            if self.remote_host_for(&chat_id).as_deref() == Some(target_device_id) {
+                out.insert(chat_id);
+            }
+        }
+        if let Some(workspace) = self.workspace()
+            && let Ok(chats) = workspace.read_chats()
+        {
+            for chat in chats {
+                if chat.device_id == target_device_id && !chat.archived {
+                    // Sync chats that already have local state or are open.
+                    if out.contains(&chat.id)
+                        || self
+                            .inner
+                            .store
+                            .load_snapshot(&chat.id)
+                            .ok()
+                            .flatten()
+                            .is_some()
+                    {
+                        out.insert(chat.id);
+                    }
+                }
+            }
+        }
+        let mut list: Vec<String> = out.into_iter().collect();
+        list.sort();
+        list
+    }
+
+    pub fn store_local_sidecar(&self, blob_ref: &str, bytes: Vec<u8>) {
+        lock(&self.inner.local_sidecars).insert(blob_ref.to_owned(), bytes);
+    }
+
+    pub fn read_local_sidecar(&self, blob_ref: &str) -> Option<Vec<u8>> {
+        lock(&self.inner.local_sidecars).get(blob_ref).cloned()
+    }
+
+    fn trigger_peer_sync(&self, chat_id: &str) {
+        let Some(host_device) = self.remote_host_for(chat_id) else {
+            return;
+        };
+        let hook = lock(&self.inner.peer_sync_hook).clone();
+        if let Some(hook) = hook {
+            hook(&host_device, chat_id);
+        }
     }
 
     pub fn boot_recovery_finished(&self) {
@@ -2582,6 +2670,7 @@ impl DocHost {
             handle.sync_requested.store(true, Ordering::Release);
             self.kick_sync();
         }
+        self.trigger_peer_sync(&handle.chat_id);
     }
 
     pub(crate) fn kick_sync(&self) {
@@ -4213,7 +4302,42 @@ impl DocHost {
         use zeron_proto::{ChatConnectivity, Connectivity, ConnectivityState};
         let workspace = self.workspace();
         if !self.edge_expected() {
-            return Connectivity::default();
+            let handles: Vec<Arc<ChatDocHandle>> =
+                lock(&self.inner.handles).values().cloned().collect();
+            let chats = handles
+                .into_iter()
+                .map(|handle| {
+                    let host = self.remote_host_for(&handle.chat_id);
+                    let connected = match host.as_deref() {
+                        None => true,
+                        Some(target) => workspace
+                            .as_ref()
+                            .is_some_and(|w| w.peer_liveness(target) == zeron_rpc::PeerLiveness::Live),
+                    };
+                    ChatConnectivity {
+                        sync_state: if connected {
+                            zeron_proto::ChatSyncState::Synced
+                        } else {
+                            zeron_proto::ChatSyncState::Local
+                        },
+                        chat_id: handle.chat_id.clone(),
+                        connected,
+                        delivery_live: connected,
+                        pending_pushes: 0,
+                    }
+                })
+                .collect();
+            let state = if zeron_sync::wake::path_is_offline() {
+                ConnectivityState::Offline
+            } else {
+                ConnectivityState::Connected
+            };
+            return Connectivity {
+                state,
+                retry_at_ms: 0,
+                last_failure: None,
+                chats,
+            };
         }
         let now = std::time::Instant::now();
         let mut handles: Vec<Arc<ChatDocHandle>> =
@@ -5336,6 +5460,7 @@ impl DocHost {
     }
 
     fn nudge_remote_host(&self, chat_id: &str) {
+        self.trigger_peer_sync(chat_id);
         if self.inner.config.edge.is_none() || self.remote_host_for(chat_id).is_none() {
             return;
         }
@@ -5376,14 +5501,14 @@ impl DocHost {
             let give_up = tokio::time::Instant::now() + RELAY_GIVE_UP;
             let grace_end = tokio::time::Instant::now() + ROWS_GRACE;
             while tokio::time::Instant::now() < grace_end {
-                if host.rows_flushed(&chat) {
+                if host.rows_flushed(&chat) || host.command_settled(&chat, &entry.id) {
                     return;
                 }
                 tokio::time::sleep(ROWS_POLL).await;
             }
             let mut backoff = RELAY_BACKOFF_BASE;
             loop {
-                if host.rows_flushed(&chat) {
+                if host.rows_flushed(&chat) || host.command_settled(&chat, &entry.id) {
                     return;
                 }
                 match host.relay_command(&target, &chat, &entry).await {
@@ -5405,10 +5530,14 @@ impl DocHost {
                 }
                 while wake.try_recv().is_ok() {}
                 while online.try_recv().is_ok() {}
+                let peer_wake = host.inner.peer_reconnect_wake.notified();
                 tokio::select! {
                     _ = tokio::time::sleep(backoff) => {}
                     _ = wake.recv() => {}
                     _ = online.recv() => {}
+                    _ = peer_wake => {
+                        backoff = RELAY_BACKOFF_BASE;
+                    }
                 }
                 backoff = (backoff * 2).min(RELAY_BACKOFF_CAP);
             }
@@ -5452,13 +5581,29 @@ impl DocHost {
             }
             while wake.try_recv().is_ok() {}
             while online.try_recv().is_ok() {}
+            let peer_wake = self.inner.peer_reconnect_wake.notified();
             tokio::select! {
                 _ = tokio::time::sleep(backoff) => {}
                 _ = wake.recv() => {}
                 _ = online.recv() => {}
+                _ = peer_wake => {
+                    backoff = TRANSFER_BACKOFF_BASE;
+                }
             }
             backoff = (backoff * 2).min(TRANSFER_BACKOFF_CAP);
         }
+    }
+
+    fn command_settled(&self, chat_id: &str, command_id: &str) -> bool {
+        let Some(handle) = lock(&self.inner.handles).get(chat_id).cloned() else {
+            return false;
+        };
+        handle
+            .doc
+            .read_commands()
+            .ok()
+            .and_then(|cmds| cmds.into_iter().find(|c| c.id == command_id))
+            .is_some_and(|c| c.status != SessionCommandStatus::Pending)
     }
 
     fn rows_flushed(&self, chat_id: &str) -> bool {
@@ -5823,9 +5968,6 @@ impl DocHost {
         payload: zeron_doc::SidecarPayload,
         durable: bool,
     ) {
-        let Some(edge) = self.inner.config.edge.clone() else {
-            return;
-        };
         let mut items: Vec<(String, String, &'static str, Vec<u8>)> = Vec::new();
         if let Some(output) = payload.output {
             items.push((
@@ -5846,6 +5988,20 @@ impl DocHost {
                 json,
             ));
         }
+        {
+            let mut local = lock(&self.inner.local_sidecars);
+            for (blob_key, _, _, raw_body) in &items {
+                if local.len() >= MAX_LOCAL_SIDECARS && !local.contains_key(blob_key) {
+                    if let Some(evict) = local.keys().next().cloned() {
+                        local.remove(&evict);
+                    }
+                }
+                local.insert(blob_key.clone(), raw_body.clone());
+            }
+        }
+        let Some(edge) = self.inner.config.edge.clone() else {
+            return;
+        };
         for (blob_key, part_id, content_type, raw_body) in items {
             let Some((body, is_tombstone)) =
                 bound_sidecar_body(&part_id, content_type, raw_body, durable)
@@ -6157,11 +6313,25 @@ impl DocHost {
         if !valid {
             return Err(EngineError::Other(format!("bad blob ref: {blob_ref}")));
         }
+        if let Some(bytes) = self.read_local_sidecar(blob_ref) {
+            return String::from_utf8(bytes)
+                .map_err(|e| EngineError::Other(format!("local sidecar utf-8 decode: {e}")));
+        }
+        let (chat, part) = blob_ref.split_once('/').expect("validated above");
         let Some(edge) = self.inner.config.edge.clone() else {
-            return Err(EngineError::Other("offline: no edge configured".into()));
+            let host = self
+                .remote_host_for(chat)
+                .ok_or_else(|| EngineError::Other(format!("tool blob not found locally: {blob_ref}")))?;
+            let fetcher = lock(&self.inner.peer_blob_fetcher)
+                .clone()
+                .ok_or_else(|| EngineError::Other("peer mesh unavailable".into()))?;
+            let bytes = fetcher(host, blob_ref.to_string())
+                .await
+                .map_err(|e| EngineError::Other(format!("peer blob fetch failed: {e}")))?;
+            return String::from_utf8(bytes)
+                .map_err(|e| EngineError::Other(format!("peer blob utf-8 decode: {e}")));
         };
         let bearer = edge.bearer().await?;
-        let (chat, part) = blob_ref.split_once('/').expect("validated above");
         let url = format!(
             "{}/blob/{}/{}",
             edge.url.trim_end_matches('/'),

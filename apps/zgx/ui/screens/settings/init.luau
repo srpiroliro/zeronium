@@ -11,7 +11,6 @@ local general = require("@app/screens/settings/general")
 local appearance = require("@app/screens/settings/appearance")
 local activity_page = require("@app/screens/settings/activity")
 local notifications = require("@app/screens/settings/notifications")
-local profile = require("@app/screens/settings/profile")
 local providers = require("@app/screens/settings/providers")
 local mcp_page = require("@app/screens/settings/mcp")
 local devices = require("@app/screens/settings/devices")
@@ -22,7 +21,6 @@ local browser_history = require("@app/screens/settings/browser_history")
 local shortcuts = require("@app/screens/settings/shortcuts")
 local voice = require("@app/screens/settings/voice")
 local appshots = require("@app/screens/settings/appshots")
-local members = require("@app/screens/settings/members")
 local about = require("@app/screens/settings/about")
 local cloud_page = require("@app/screens/settings/cloud")
 local billing_page = require("@app/screens/settings/billing")
@@ -59,14 +57,12 @@ add(voice, "microphone", "Personal")
 add(files, "folder", "Personal")
 add(shortcuts, "keyboard", "Personal")
 add(appshots, "gallery", "Personal")
-add(profile, "user-rounded", "Personal")
 add(browser, "global", "Browser")
 add(browser_history, "clock-circle", "Browser")
 add(providers, "widget", "Devices")
 add(mcp_page, "remote-server", "Devices", true)
 add(devices, "laptop", "Devices")
 add(projects_page, "folder-with-files", "Devices")
-add(members, "users-group-rounded", "Organization")
 settings.add {
 	id = about.ID,
 	title = about.TITLE,
@@ -115,8 +111,8 @@ settings.head(search.Field, {
 
 ui.effect(function()
 	local r = route.current:get()
-	if r.name == "settings" and r.page == "account" then
-		search.open({ page = "profile", key = "email", title = "", where = "", score = 0 })
+	if r.name == "settings" and (r.page == "account" or r.page == "profile" or r.page == "members" or r.page == "cloud" or r.page == "billing") then
+		route.settings("devices")
 	end
 end)
 

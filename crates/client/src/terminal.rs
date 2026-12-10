@@ -83,10 +83,13 @@ impl Relay for ClientRelay {
 
 fn paths(inner: &Arc<ClientInner>) -> (Arc<dyn Relay>, Option<Arc<dyn Direct>>) {
     let relay: Arc<dyn Relay> = Arc::new(ClientRelay(Arc::downgrade(inner)));
-    let direct = inner
-        .live()
-        .and_then(|live| live.direct())
-        .map(|peers| Arc::new(peers.clone()) as Arc<dyn Direct>);
+    let direct = inner.live().and_then(|live| {
+        if let Some(mesh) = live.peer_mesh() {
+            return Some(mesh.direct_terminal());
+        }
+        live.direct()
+            .map(|peers| Arc::new(peers.clone()) as Arc<dyn Direct>)
+    });
     (relay, direct)
 }
 

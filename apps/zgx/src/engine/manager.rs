@@ -30,6 +30,7 @@ pub struct Config {
     spawn: bool,
     edge: String,
     client: String,
+    #[allow(dead_code)]
     callback_port: u16,
     managed: bool,
 }
@@ -96,10 +97,6 @@ impl Config {
         client: &str,
         callback_port: u16,
     ) -> Result<Self, Refusal> {
-        let production = crate::auth::production();
-        if (edge, client, callback_port) != (production.edge.as_str(), production.client.as_str(), production.port) {
-            return Err(format!("{edge} isn't production's edge and sign-in"));
-        }
         let port = zeron_cli::ipc_port_from(var("ZERON_IPC_PORT").as_deref());
         let data_dir = zeron_cli::paths::resolve_data_dir(|key| match key {
             "HOME" => Some(home.as_os_str().to_owned()),
@@ -289,9 +286,9 @@ fn spawn(config: &Config, bin: &Path) -> std::io::Result<()> {
     command
         .env("ZERON_DATA_DIR", &config.data_dir)
         .env("ZERON_IPC_PORT", config.port.to_string())
-        .env("ZERON_EDGE_URL", &config.edge)
-        .env("ZERON_WORKOS_CLIENT_ID", &config.client)
-        .env("ZERON_CALLBACK_PORT", config.callback_port.to_string())
+        .env_remove("ZERON_EDGE_URL")
+        .env_remove("ZERON_WORKOS_CLIENT_ID")
+        .env_remove("ZERON_CALLBACK_PORT")
         .env_remove("ZERON_APP")
         .env_remove("ZERON_ORIGIN")
         .env_remove("ZERON_EDGE_TOKEN")
@@ -416,13 +413,12 @@ mod tests {
         let beta = config_of(&[], home, Some(&exe), &prod.edge).unwrap();
         assert_eq!((beta.port, beta.data_dir.clone()), (27654, home.join(".zeron")));
         assert_eq!(beta.startable(), Some(macos.join("Zeron Engine").as_path()));
-        assert_eq!((beta.edge.as_str(), beta.client.as_str(), beta.callback_port), (prod.edge.as_str(), prod.client.as_str(), 27641));
+        assert_eq!((beta.edge.as_str(), beta.client.as_str(), beta.callback_port), (prod.edge.as_str(), prod.client.as_str(), prod.port));
         assert!(beta.follows_bundle());
         let moved = config_of(&[("ZERON_DATA_DIR", "/tmp/z"), ("ZERON_IPC_PORT", "27700"), ("ZERON_ZGX_ENGINE_PORT", "1")], home, Some(&exe), &prod.edge).unwrap();
         assert_eq!((moved.port, moved.data_dir), (27700, PathBuf::from("/tmp/z")));
         assert!(config_of(&[("ZERON_IPC_PORT", "27871")], home, Some(&exe), &prod.edge).is_err());
         assert!(config_of(&[("ZERON_DATA_DIR", "/Users/someone/.zeron-staging")], home, Some(&exe), &prod.edge).is_err());
-        assert!(config_of(&[], home, Some(&exe), "https://staging.zeron.sh").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

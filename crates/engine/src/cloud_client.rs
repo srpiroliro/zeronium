@@ -24,7 +24,7 @@ use crate::http_error::describe_http_error;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub(crate) const UNAVAILABLE: &str =
-    "Cloud needs a signed-in Zeron account with sync on. Sign in from Settings → Account.";
+    "Zeron Cloud is disabled in zeronium. Pair remote devices directly in Settings → Devices.";
 
 fn http() -> reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
@@ -2322,7 +2322,7 @@ mod tests {
                 .put_api_key(VaultProvider::AnthropicKey, "sk-1", vec![])
                 .await
                 .unwrap_err();
-            assert!(error.to_string().contains("sign"), "{error}");
+            assert!(error.to_string().contains("disabled"), "{error}");
             assert!(client.github_start(vec![]).await.is_err());
         }
         assert_eq!(edge.requests().len(), calls);

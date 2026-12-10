@@ -8,6 +8,7 @@ async fn the_restart_hook_reaches_the_live_engine_and_holds_none_after() {
         edge_url: "http://127.0.0.1:1".into(),
         edge_token: None,
         ipc_port: 0,
+        peer_port: 0,
         default_harness: HarnessId::Mock,
         org_id: None,
         workos_client_id: Some("client_test".into()),

@@ -15,4 +15,4 @@ Keeping comparison notes here lets future sessions jump directly to validated ar
 
 ## Index
 
-*(No comparisons recorded yet — add entries here as investigations are completed.)*
+- [Direct Multi-Route P2P Remote Connectivity (`remote-p2p-architecture.md`)](./remote-p2p-architecture.md) — Audit of Zeron Cloud/Edge removal seams, source-verified analysis of `t3code@e036e0ae` multi-route/Tailscale & performance bottlenecks, multi-source transport comparison (`quinn` mTLS QUIC + TCP/TLS fallback vs. WS/Serve/`iroh`/`tsnet`/SSH), and chosen `crates/peer` architecture.

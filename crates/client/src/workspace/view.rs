@@ -293,7 +293,7 @@ pub(crate) fn is_cloud_device(device_id: &str) -> bool {
 }
 
 fn is_execution_host(device: &Device) -> bool {
-    !matches!(device.platform.as_str(), "ios" | "android" | "ipados")
+    !matches!(device.platform.as_str(), "ios" | "ipados")
 }
 
 pub(crate) fn device_online(

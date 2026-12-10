@@ -9,6 +9,7 @@ publish.workspace = true
 zeron-launch.workspace = true
 alacritty_terminal.workspace = true
 zeron-preview.workspace = true
+zeron-peer.workspace = true
 zeron-proto.workspace = true
 zeron-theme.workspace = true
 zeron-doc.workspace = true
@@ -72,3 +73,4 @@ tokio-tungstenite.workspace = true
 tar = "0.4"
 flate2 = "1"
 zeron-sync = { workspace = true, features = ["mock-server"] }
+zeron-client.workspace = true

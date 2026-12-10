@@ -1,0 +1,508 @@
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
+use ring::rand::{SecureRandom, SystemRandom};
+use serde::{Deserialize, Serialize};
+
+use crate::identity::{decode_public_key, format_fingerprint};
+use crate::routes::{DEFAULT_PEER_PORT, PeerRoute};
+
+const PEERS_FILE: &str = "peers.json";
+pub const DEFAULT_PAIRING_TTL: Duration = Duration::from_secs(10 * 60);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrustedPeer {
+    pub device_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub platform: String,
+    pub public_key_b64: String,
+    #[serde(default)]
+    pub routes: Vec<PeerRoute>,
+    pub paired_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen_ms: Option<i64>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl TrustedPeer {
+    pub fn public_key(&self) -> anyhow::Result<[u8; 32]> {
+        decode_public_key(&self.public_key_b64)
+    }
+
+    pub fn fingerprint(&self) -> String {
+        self.public_key()
+            .map(|k| format_fingerprint(&k))
+            .unwrap_or_else(|_| "INVALID".into())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedPeers {
+    version: u32,
+    peers: Vec<TrustedPeer>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PairingGrant {
+    pub id: String,
+    pub secret: String,
+    pub label: Option<String>,
+    pub created_at_ms: i64,
+    pub expires_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingBundle {
+    pub device_id: String,
+    pub name: String,
+    pub public_key_b64: String,
+    pub fingerprint: String,
+    pub secret: String,
+    pub routes: Vec<PeerRoute>,
+    pub expires_at_ms: i64,
+    pub uri: String,
+}
+
+impl PairingBundle {
+    pub fn build(
+        device_id: String,
+        name: String,
+        public_key: [u8; 32],
+        public_key_b64: String,
+        secret: String,
+        routes: Vec<PeerRoute>,
+        expires_at_ms: i64,
+    ) -> Self {
+        let fingerprint = format_fingerprint(&public_key);
+        let route_str = routes
+            .iter()
+            .map(|r| r.socket_host_port())
+            .collect::<Vec<_>>()
+            .join(",");
+        let uri = format!(
+            "zeron://pair?v=1&d={}&k={}&s={}&n={}&r={}&e={}",
+            pct_encode(&device_id),
+            pct_encode(&public_key_b64),
+            pct_encode(&secret),
+            pct_encode(&name),
+            pct_encode(&route_str),
+            expires_at_ms,
+        );
+        Self {
+            device_id,
+            name,
+            public_key_b64,
+            fingerprint,
+            secret,
+            routes,
+            expires_at_ms,
+            uri,
+        }
+    }
+
+    pub fn parse_uri(raw: &str) -> anyhow::Result<Self> {
+        let trimmed = raw.trim();
+        let query = trimmed
+            .strip_prefix("zeron://pair?")
+            .or_else(|| trimmed.strip_prefix("zeronium://pair?"))
+            .ok_or_else(|| anyhow::anyhow!("pairing URI must start with `zeron://pair?`"))?;
+
+        let mut device_id = None;
+        let mut public_key_b64 = None;
+        let mut secret = None;
+        let mut name = None;
+        let mut routes_raw = None;
+        let mut expires_at_ms = 0i64;
+
+        for pair in query.split('&') {
+            if pair.is_empty() {
+                continue;
+            }
+            let Some((k, v)) = pair.split_once('=') else {
+                continue;
+            };
+            let decoded = pct_decode(v)?;
+            match k {
+                "d" => device_id = Some(decoded),
+                "k" => public_key_b64 = Some(decoded),
+                "s" => secret = Some(decoded),
+                "n" => name = Some(decoded),
+                "r" => routes_raw = Some(decoded),
+                "e" => expires_at_ms = decoded.parse().unwrap_or(0),
+                _ => {}
+            }
+        }
+
+        let device_id = device_id
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("pairing URI missing device id (`d`)"))?;
+        let public_key_b64 = public_key_b64
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("pairing URI missing public key (`k`)"))?;
+        let pubkey = decode_public_key(&public_key_b64)?;
+        let secret = secret
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("pairing URI missing secret (`s`)"))?;
+        let name = name.unwrap_or_else(|| device_id.clone());
+        let mut routes = Vec::new();
+        if let Some(raw_list) = routes_raw {
+            for item in raw_list.split(',') {
+                let item = item.trim();
+                if item.is_empty() {
+                    continue;
+                }
+                if let Ok(route) = PeerRoute::from_addr_str(item, DEFAULT_PEER_PORT, false) {
+                    routes.push(route);
+                }
+            }
+        }
+        anyhow::ensure!(!routes.is_empty(), "pairing URI contains no valid routes (`r`)");
+
+        Ok(Self {
+            device_id,
+            name,
+            public_key_b64,
+            fingerprint: format_fingerprint(&pubkey),
+            secret,
+            routes,
+            expires_at_ms,
+            uri: trimmed.to_string(),
+        })
+    }
+}
+
+#[derive(Debug)]
+struct StoreState {
+    peers: HashMap<String, TrustedPeer>,
+    by_pubkey: HashMap<[u8; 32], String>,
+    grants: HashMap<String, PairingGrant>,
+}
+
+#[derive(Debug)]
+pub struct PeerStore {
+    path: PathBuf,
+    state: Mutex<StoreState>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+impl PeerStore {
+    pub fn open(data_dir: &Path) -> anyhow::Result<Self> {
+        std::fs::create_dir_all(data_dir)?;
+        let path = data_dir.join(PEERS_FILE);
+        let mut peers = HashMap::new();
+        let mut by_pubkey = HashMap::new();
+
+        if let Ok(raw) = std::fs::read(&path)
+            && let Ok(saved) = serde_json::from_slice::<PersistedPeers>(&raw)
+        {
+            for peer in saved.peers {
+                if let Ok(pk) = peer.public_key() {
+                    by_pubkey.insert(pk, peer.device_id.clone());
+                    peers.insert(peer.device_id.clone(), peer);
+                }
+            }
+        }
+
+        Ok(Self {
+            path,
+            state: Mutex::new(StoreState {
+                peers,
+                by_pubkey,
+                grants: HashMap::new(),
+            }),
+        })
+    }
+
+    pub fn list(&self) -> Vec<TrustedPeer> {
+        let mut peers: Vec<_> = lock(&self.state).peers.values().cloned().collect();
+        peers.sort_by(|a, b| a.name.cmp(&b.name).then(a.device_id.cmp(&b.device_id)));
+        peers
+    }
+
+    pub fn get(&self, device_id: &str) -> Option<TrustedPeer> {
+        lock(&self.state).peers.get(device_id).cloned()
+    }
+
+    pub fn find_by_pubkey(&self, pubkey: &[u8; 32]) -> Option<TrustedPeer> {
+        let state = lock(&self.state);
+        let id = state.by_pubkey.get(pubkey)?;
+        state.peers.get(id).filter(|p| p.enabled).cloned()
+    }
+
+    pub fn upsert_peer(&self, peer: TrustedPeer) -> anyhow::Result<TrustedPeer> {
+        let pk = peer.public_key()?;
+        let mut state = lock(&self.state);
+        if let Some(old) = state.peers.get(&peer.device_id)
+            && let Ok(old_pk) = old.public_key()
+        {
+            state.by_pubkey.remove(&old_pk);
+        }
+        state.by_pubkey.insert(pk, peer.device_id.clone());
+        state.peers.insert(peer.device_id.clone(), peer.clone());
+        self.persist_locked(&state)?;
+        Ok(peer)
+    }
+
+    pub fn remove_peer(&self, device_id: &str) -> anyhow::Result<bool> {
+        let mut state = lock(&self.state);
+        let Some(removed) = state.peers.remove(device_id) else {
+            return Ok(false);
+        };
+        if let Ok(pk) = removed.public_key() {
+            state.by_pubkey.remove(&pk);
+        }
+        self.persist_locked(&state)?;
+        Ok(true)
+    }
+
+    pub fn add_route(&self, device_id: &str, route: PeerRoute) -> anyhow::Result<Option<TrustedPeer>> {
+        let mut state = lock(&self.state);
+        let Some(peer) = state.peers.get_mut(device_id) else {
+            return Ok(None);
+        };
+        if let Some(existing) = peer.routes.iter_mut().find(|r| r.id == route.id) {
+            existing.kind = route.kind;
+            if !route.learned {
+                existing.learned = false;
+            }
+        } else {
+            peer.routes.push(route);
+            sort_routes(&mut peer.routes);
+        }
+        let updated = peer.clone();
+        self.persist_locked(&state)?;
+        Ok(Some(updated))
+    }
+
+    pub fn remove_route(&self, device_id: &str, route_id: &str) -> anyhow::Result<Option<TrustedPeer>> {
+        let mut state = lock(&self.state);
+        let Some(peer) = state.peers.get_mut(device_id) else {
+            return Ok(None);
+        };
+        let before = peer.routes.len();
+        peer.routes.retain(|r| r.id != route_id);
+        if peer.routes.len() == before {
+            return Ok(Some(peer.clone()));
+        }
+        let updated = peer.clone();
+        self.persist_locked(&state)?;
+        Ok(Some(updated))
+    }
+
+    /// Merge dynamically advertised routes from a connected peer while preserving all
+    /// manually configured (non-learned) routes and removing stale learned ones.
+    /// Incrementally record a newly discovered route (e.g. from mDNS) without wiping
+    /// previously learned routes (such as Tailscale MagicDNS). Returns `true` if added.
+    pub fn add_learned_route(&self, device_id: &str, mut route: PeerRoute) -> anyhow::Result<bool> {
+        let mut state = lock(&self.state);
+        let Some(peer) = state.peers.get_mut(device_id) else {
+            return Ok(false);
+        };
+        if peer.routes.iter().any(|r| r.id == route.id) {
+            return Ok(false);
+        }
+        route.learned = true;
+        peer.routes.push(route);
+        sort_routes(&mut peer.routes);
+        self.persist_locked(&state)?;
+        Ok(true)
+    }
+
+    pub fn merge_learned_routes(
+        &self,
+        device_id: &str,
+        advertised: &[PeerRoute],
+        name: Option<&str>,
+        platform: Option<&str>,
+    ) -> anyhow::Result<Option<TrustedPeer>> {
+        let mut state = lock(&self.state);
+        let Some(peer) = state.peers.get_mut(device_id) else {
+            return Ok(None);
+        };
+        let mut changed = false;
+        if let Some(n) = name.filter(|s| !s.is_empty())
+            && peer.name != n
+        {
+            peer.name = n.to_string();
+            changed = true;
+        }
+        if let Some(p) = platform.filter(|s| !s.is_empty())
+            && peer.platform != p
+        {
+            peer.platform = p.to_string();
+            changed = true;
+        }
+
+        let mut next: Vec<PeerRoute> = peer
+            .routes
+            .iter()
+            .filter(|r| !r.learned)
+            .cloned()
+            .collect();
+        for adv in advertised {
+            if let Some(existing) = next.iter_mut().find(|r| r.id == adv.id) {
+                if existing.kind != adv.kind {
+                    existing.kind = adv.kind;
+                }
+            } else {
+                let mut r = adv.clone();
+                r.learned = true;
+                next.push(r);
+            }
+        }
+        sort_routes(&mut next);
+        if next != peer.routes {
+            peer.routes = next;
+            changed = true;
+        }
+        let updated = peer.clone();
+        if changed {
+            self.persist_locked(&state)?;
+        }
+        Ok(Some(updated))
+    }
+
+    pub fn note_seen(&self, device_id: &str, route_id: &str, rtt_ms: Option<u32>) {
+        let mut state = lock(&self.state);
+        let Some(peer) = state.peers.get_mut(device_id) else {
+            return;
+        };
+        let ts = now_ms();
+        let should_persist = peer.last_seen_ms.is_none_or(|prev| ts - prev > 30_000);
+        peer.last_seen_ms = Some(ts);
+        if let Some(rtt) = rtt_ms
+            && let Some(route) = peer.routes.iter_mut().find(|r| r.id == route_id)
+        {
+            route.last_rtt_ms = Some(rtt);
+        }
+        if should_persist {
+            let _ = self.persist_locked(&state);
+        }
+    }
+
+    pub fn create_grant(&self, ttl: Duration, label: Option<String>) -> anyhow::Result<PairingGrant> {
+        let mut secret_bytes = [0u8; 24];
+        SystemRandom::new()
+            .fill(&mut secret_bytes)
+            .map_err(|_| anyhow::anyhow!("random secret generation failed"))?;
+        let secret = B64URL.encode(secret_bytes);
+        let created = now_ms();
+        let grant = PairingGrant {
+            id: uuid::Uuid::new_v4().to_string(),
+            secret,
+            label,
+            created_at_ms: created,
+            expires_at_ms: created + ttl.as_millis() as i64,
+        };
+        let mut state = lock(&self.state);
+        prune_expired_grants(&mut state.grants, created);
+        state.grants.insert(grant.id.clone(), grant.clone());
+        Ok(grant)
+    }
+
+    pub fn revoke_grant(&self, id: &str) -> bool {
+        lock(&self.state).grants.remove(id).is_some()
+    }
+
+    /// Atomically validate and consume a single-use pairing secret.
+    pub fn consume_grant(&self, secret: &str) -> Option<PairingGrant> {
+        let now = now_ms();
+        let mut state = lock(&self.state);
+        prune_expired_grants(&mut state.grants, now);
+        let found_id = state
+            .grants
+            .iter()
+            .find(|(_, g)| constant_time_eq(g.secret.as_bytes(), secret.as_bytes()))
+            .map(|(id, _)| id.clone())?;
+        state.grants.remove(&found_id)
+    }
+
+    fn persist_locked(&self, state: &StoreState) -> anyhow::Result<()> {
+        let mut peers: Vec<_> = state.peers.values().cloned().collect();
+        peers.sort_by(|a, b| a.device_id.cmp(&b.device_id));
+        let bytes = serde_json::to_vec_pretty(&PersistedPeers { version: 1, peers })?;
+        let tmp = self.path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, &self.path)?;
+        Ok(())
+    }
+}
+
+fn sort_routes(routes: &mut [PeerRoute]) {
+    routes.sort_by_key(|r| (r.kind.priority_rank(), r.learned, r.id.clone()));
+}
+
+fn prune_expired_grants(grants: &mut HashMap<String, PairingGrant>, now_ms: i64) {
+    grants.retain(|_, g| g.expires_at_ms > now_ms);
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn pct_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b':' | b',' | b'[' | b']') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn pct_decode(s: &str) -> anyhow::Result<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3])?;
+            let val = u8::from_str_radix(hex, 16)?;
+            out.push(val);
+            i += 3;
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    Ok(String::from_utf8(out)?)
+}

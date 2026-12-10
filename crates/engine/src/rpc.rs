@@ -698,6 +698,51 @@ struct FetchToolBlobParams {
     blob_ref: String,
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreatePairingParams {
+    #[serde(default)]
+    ttl_secs: Option<u64>,
+    #[serde(default)]
+    label: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RevokePairingParams {
+    grant_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RedeemPairingParams {
+    uri: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PeerDeviceParams {
+    device_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddPeerRouteParams {
+    device_id: String,
+    addr: String,
+    #[serde(default)]
+    port: Option<u16>,
+    #[serde(default)]
+    kind: Option<zeron_peer::RouteKind>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemovePeerRouteParams {
+    device_id: String,
+    route_id: String,
+}
+
 struct CloudHost {
     device_id: String,
     cwd: Option<String>,
@@ -820,6 +865,7 @@ pub struct EngineRpc {
     agent_accounts: AgentAccounts,
     auth: Option<Auth>,
     links: Option<std::sync::Arc<LinkCache>>,
+    peer_node: Option<zeron_peer::PeerNode>,
     updater: Option<zeron_update::Updater>,
     harness_updates: Option<crate::harness_updates::HarnessUpdateCoordinator>,
     local_import: Option<crate::local_import::LocalImporter>,
@@ -883,6 +929,7 @@ impl EngineRpc {
             agent_accounts,
             auth: None,
             links: None,
+            peer_node: None,
             updater: None,
             harness_updates: None,
             local_import: None,
@@ -933,6 +980,17 @@ impl EngineRpc {
     pub fn with_links(mut self, links: std::sync::Arc<LinkCache>) -> Self {
         self.links = Some(links);
         self
+    }
+
+    pub fn with_peer_node(mut self, peer_node: zeron_peer::PeerNode) -> Self {
+        self.peer_node = Some(peer_node);
+        self
+    }
+
+    fn peer_node(&self) -> Result<&zeron_peer::PeerNode, RpcError> {
+        self.peer_node
+            .as_ref()
+            .ok_or_else(|| RpcError::Failed("direct peer transport is not active".into()))
     }
 
     pub fn with_updater(mut self, updater: zeron_update::Updater) -> Self {
@@ -1347,12 +1405,6 @@ impl EngineRpc {
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
-    }
-
-    fn updater(&self) -> Result<&zeron_update::Updater, RpcError> {
-        self.updater
-            .as_ref()
-            .ok_or_else(|| RpcError::Failed("updates unavailable".into()))
     }
 
     fn harness_updates(
@@ -4392,10 +4444,22 @@ impl RpcService for EngineRpc {
                     move |cx| rx.poll_recv(cx),
                 ))))
             }
-            methods::UPDATE_STATUS => Ok(RpcReply::Stream(watch_stream(self.updater()?.watch()))),
+            methods::UPDATE_STATUS => match self.updater.as_ref() {
+                Some(updater) => Ok(RpcReply::Stream(watch_stream(updater.watch()))),
+                None => {
+                    let idle = serde_json::json!({ "state": "idle", "disabled": true });
+                    Ok(RpcReply::Stream(Box::pin(futures::stream::once(async move {
+                        idle
+                    }))))
+                }
+            },
             methods::APPLY_UPDATE => {
-                let applied = self
-                    .updater()?
+                let updater = self.updater.as_ref().ok_or_else(|| {
+                    RpcError::Failed(
+                        "Automatic updates from zeron.sh are disabled in zeronium.".into(),
+                    )
+                })?;
+                let applied = updater
                     .apply()
                     .await
                     .map_err(|e| RpcError::Failed(format!("{e:#}")))?;
@@ -6070,6 +6134,91 @@ impl RpcService for EngineRpc {
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "text": text }))
+            }
+            methods::PEER_INFO => {
+                let node = self.peer_node()?.clone();
+                node.refresh_local_routes().await;
+                RpcReply::value(&node.local_info())
+            }
+            methods::CREATE_PAIRING => {
+                let p: CreatePairingParams = if params.is_null() {
+                    Default::default()
+                } else {
+                    parse_params(params)?
+                };
+                let node = self.peer_node()?.clone();
+                let ttl = p.ttl_secs.map(Duration::from_secs);
+                let bundle = node
+                    .create_pairing(ttl, p.label)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&bundle)
+            }
+            methods::REVOKE_PAIRING => {
+                let p: RevokePairingParams = parse_params(params)?;
+                let revoked = self.peer_node()?.revoke_pairing(&p.grant_id);
+                RpcReply::value(&serde_json::json!({ "revoked": revoked }))
+            }
+            methods::REDEEM_PAIRING => {
+                let p: RedeemPairingParams = parse_params(params)?;
+                let bundle = zeron_peer::PairingBundle::parse_uri(&p.uri)
+                    .map_err(|e| RpcError::BadParams(format!("invalid pairing URI: {e}")))?;
+                let node = self.peer_node()?.clone();
+                let peer = node
+                    .redeem_pairing(&bundle)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "peer": peer }))
+            }
+            methods::LIST_PEERS => {
+                let peers = self.peer_node()?.snapshots();
+                RpcReply::value(&peers)
+            }
+            methods::WATCH_PEERS => {
+                let rx = self.peer_node()?.watch_snapshots();
+                Ok(RpcReply::Stream(watch_stream(rx)))
+            }
+            methods::ADD_PEER_ROUTE => {
+                let p: AddPeerRouteParams = parse_params(params)?;
+                let default_port = p.port.unwrap_or(zeron_peer::DEFAULT_PEER_PORT);
+                let mut route = zeron_peer::PeerRoute::from_addr_str(&p.addr, default_port, false)
+                    .map_err(|e| RpcError::BadParams(e.to_string()))?;
+                if let Some(kind) = p.kind {
+                    route = zeron_peer::PeerRoute::new(kind, route.addr, route.port, false);
+                }
+                let updated = self
+                    .peer_node()?
+                    .add_peer_route(&p.device_id, route)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let peer = updated.ok_or_else(|| {
+                    RpcError::Failed(format!("peer `{}` not found", p.device_id))
+                })?;
+                RpcReply::value(&serde_json::json!({ "peer": peer }))
+            }
+            methods::REMOVE_PEER_ROUTE => {
+                let p: RemovePeerRouteParams = parse_params(params)?;
+                let updated = self
+                    .peer_node()?
+                    .remove_peer_route(&p.device_id, &p.route_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let peer = updated.ok_or_else(|| {
+                    RpcError::Failed(format!("peer `{}` not found", p.device_id))
+                })?;
+                RpcReply::value(&serde_json::json!({ "peer": peer }))
+            }
+            methods::REMOVE_PEER => {
+                let p: PeerDeviceParams = parse_params(params)?;
+                let removed = self
+                    .peer_node()?
+                    .remove_peer(&p.device_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                self.workspace.note_peer_offline(&p.device_id);
+                RpcReply::value(&serde_json::json!({ "removed": removed }))
+            }
+            methods::RETRY_PEER => {
+                let p: PeerDeviceParams = parse_params(params)?;
+                self.peer_node()?.retry_peer(&p.device_id);
+                RpcReply::value(&serde_json::json!({ "ok": true }))
             }
             other => Err(RpcError::UnknownMethod(other.to_string())),
         }

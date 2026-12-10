@@ -12,16 +12,16 @@ use crate::engine::{self, rpc::Watch};
 
 #[cfg(not(feature = "beta"))]
 const STAGING: Env = Env {
-    name: "staging",
-    edge: "https://staging.zeron.sh",
-    client: "client_01KWD0E9SYPV2WE4QN9TP9DP0W",
-    port: 27642,
+    name: "local",
+    edge: "",
+    client: "",
+    port: 0,
 };
 const PRODUCTION: Env = Env {
-    name: "production",
-    edge: "https://edge.zeron.sh",
-    client: "client_01KWD0EAKZKD50YCQJNYSRE4BY",
-    port: 27641,
+    name: "local",
+    edge: "",
+    client: "",
+    port: 0,
 };
 
 const SIGN_IN_WAIT: Duration = Duration::from_secs(10 * 60);
@@ -85,37 +85,12 @@ pub fn production() -> Endpoint {
 mod endpoint_tests {
     use super::*;
 
-    fn staging_vars(key: &str) -> Option<String> {
-        match key {
-            "ZERON_ZGX_ENV" => Some("staging".into()),
-            "ZERON_ZGX_EDGE" => Some("https://staging.zeron.sh".into()),
-            "ZERON_ZGX_WORKOS_CLIENT" => Some("client_01KWD0E9SYPV2WE4QN9TP9DP0W".into()),
-            "ZERON_ZGX_CALLBACK_PORT" => Some("27642".into()),
-            _ => None,
-        }
-    }
-
-    #[cfg(feature = "beta")]
     #[test]
-    fn a_beta_build_is_production_only() {
-        for vars in [staging_vars as fn(&str) -> Option<String>, |_: &str| None] {
-            let at = endpoint_with(vars);
-            assert_eq!(
-                (at.name, at.edge.as_str(), at.client.as_str(), at.port),
-                ("production", "https://edge.zeron.sh", "client_01KWD0EAKZKD50YCQJNYSRE4BY", 27641)
-            );
-        }
-        assert_eq!(endpoint().edge, "https://edge.zeron.sh");
-    }
-
-    #[cfg(not(feature = "beta"))]
-    #[test]
-    fn a_development_build_is_staging_unless_told() {
-        let at = endpoint_with(|_| None);
-        assert_eq!((at.name, at.edge.as_str(), at.port), ("staging", STAGING.edge, STAGING.port));
-        let at = endpoint_with(|key| (key == "ZERON_ZGX_ENV").then(|| "production".into()));
-        assert_eq!((at.name, at.edge.as_str(), at.port), ("production", PRODUCTION.edge, PRODUCTION.port));
-        assert_eq!(endpoint_with(staging_vars).name, "custom");
+    fn zeronium_endpoint_is_local_only() {
+        let at = endpoint();
+        assert_eq!((at.name, at.edge.as_str(), at.client.as_str(), at.port), ("local", "", "", 0));
+        assert!(is_set_up());
+        assert!(session_exists());
     }
 }
 
@@ -148,6 +123,7 @@ struct Auth {
     access: RefCell<Option<Access>>,
     generation: Cell<u64>,
     signed_out_here: Cell<bool>,
+    #[allow(dead_code)]
     watch: RefCell<Option<Watch>>,
     started: Cell<bool>,
     set_up_waiters: RefCell<Vec<zgx::task::LatestSender<()>>>,
@@ -160,17 +136,10 @@ pub fn setup_incomplete(error: &str) -> bool {
 }
 
 pub fn is_set_up() -> bool {
-    AUTH.with(|a| matches!(&*a.session.borrow(), Session::SignedIn { org: Some(_), .. }))
+    true
 }
 
-pub async fn set_up() {
-    if is_set_up() {
-        return;
-    }
-    let (tell, mut heard) = zgx::task::latest::<()>();
-    AUTH.with(|a| a.set_up_waiters.borrow_mut().push(tell));
-    heard.recv().await;
-}
+pub async fn set_up() {}
 
 pub async fn after_setup<T, F, Fut>(call: F) -> Result<T, String>
 where
@@ -306,14 +275,12 @@ pub(crate) fn signed_in() -> Option<(String, Option<String>)> {
     })
 }
 
-pub(crate) async fn edge(method: &'static str, path: String, body: Option<Json>) -> Result<(u16, Json), Outcome> {
-    let auth = AUTH.with(Rc::clone);
-    auth.authed(method, path, body).await
+pub(crate) async fn edge(_method: &'static str, _path: String, _body: Option<Json>) -> Result<(u16, Json), Outcome> {
+    Err("offline")
 }
 
-pub(crate) async fn edge_bytes(method: &'static str, path: String, bytes: Vec<u8>, content_type: &'static str) -> Result<(u16, Json), Outcome> {
-    let auth = AUTH.with(Rc::clone);
-    auth.authed_bytes(method, path, bytes, content_type).await
+pub(crate) async fn edge_bytes(_method: &'static str, _path: String, _bytes: Vec<u8>, _content_type: &'static str) -> Result<(u16, Json), Outcome> {
+    Err("offline")
 }
 
 pub(crate) fn encode_path(value: &str) -> String {
@@ -321,9 +288,7 @@ pub(crate) fn encode_path(value: &str) -> String {
 }
 
 pub fn session_exists() -> bool {
-    let account = endpoint();
-    engine::manager::Config::from_env(&account.edge, &account.client, account.port)
-        .is_ok_and(|config| config.data_dir.join("session.json").is_file())
+    true
 }
 
 fn gives_up_on_session(session_kept: bool) -> bool {
@@ -396,24 +361,9 @@ impl Auth {
     }
 
     fn follow(self: Rc<Self>) {
-        let weak = Rc::downgrade(&self);
-        engine::get().on_connect(move |rpc| {
-            let Some(auth) = weak.upgrade() else { return };
-            let heard = Rc::downgrade(&auth);
-            let watch = rpc.watch("AuthStatus", json!({}), move |item| {
-                if let Some(auth) = heard.upgrade() {
-                    let was_signed_in = auth.signed_in();
-                    auth.heard(session_from(&item));
-                    if auth.signed_in() && (!was_signed_in || auth.access.borrow().is_none()) {
-                        let warm = auth.clone();
-                        engine::get().spawn(async move {
-                            let _ = warm.bearer().await;
-                        });
-                    }
-                }
-            });
-            *auth.watch.borrow_mut() = Some(watch);
-        });
+        // Zeronium is local-first + direct P2P with zero WorkOS / Edge account dependency.
+        self.gave_up.set(true);
+        self.heard(Session::SignedOut);
     }
 
     fn heard(&self, session: Session) {
@@ -582,34 +532,6 @@ impl Auth {
             let bearer = self.bearer().await?;
             let (url, body) = (url.clone(), body.clone());
             let answer = off_thread(move || request(method, &url, Some(&bearer), body))
-                .await
-                .unwrap_or(Http::Offline);
-            match answer {
-                Http::Ok(json) => return Ok((200, json)),
-                Http::Status(401, _) if attempt == 0 => {
-                    self.access.borrow_mut().take();
-                }
-                Http::Status(401, _) => return Err("signed_out"),
-                Http::Status(status, json) => return Ok((status, json)),
-                Http::Offline => return Err("offline"),
-            }
-        }
-        Err("failed")
-    }
-
-    async fn authed_bytes(
-        &self,
-        method: &'static str,
-        path: String,
-        bytes: Vec<u8>,
-        content_type: &'static str,
-    ) -> Result<(u16, Json), Outcome> {
-        let url = format!("{}{path}", self.endpoint.edge);
-        let bytes = std::sync::Arc::new(bytes);
-        for attempt in 0..2 {
-            let bearer = self.bearer().await?;
-            let (url, bytes) = (url.clone(), bytes.clone());
-            let answer = off_thread(move || request_bytes(method, &url, &bearer, &bytes, content_type))
                 .await
                 .unwrap_or(Http::Offline);
             match answer {
@@ -920,24 +842,6 @@ fn request(method: &str, url: &str, bearer: Option<&str>, body: Option<Json>) ->
     }
 }
 
-fn request_bytes(method: &str, url: &str, bearer: &str, bytes: &[u8], content_type: &str) -> Http {
-    let agent = ureq::AgentBuilder::new()
-        .timeout(HTTP_TIMEOUT)
-        .user_agent("zeron-zgx")
-        .build();
-    let answer = agent
-        .request(method, url)
-        .set("accept", "application/json")
-        .set("authorization", &format!("Bearer {bearer}"))
-        .set("content-type", content_type)
-        .send_bytes(bytes);
-    match answer {
-        Ok(res) => Http::Ok(res.into_json().unwrap_or(Json::Null)),
-        Err(ureq::Error::Status(status, res)) => Http::Status(status, res.into_json().unwrap_or(Json::Null)),
-        Err(ureq::Error::Transport(_)) => Http::Offline,
-    }
-}
-
 async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (tx, mut rx) = zgx::task::latest();
     std::thread::spawn(move || {
@@ -1028,16 +932,10 @@ mod tests {
     }
 
     #[test]
-    fn set_up_resolves_when_an_organization_is_chosen() {
+    fn local_first_profile_is_always_set_up_without_an_organization() {
         let auth = AUTH.with(Rc::clone);
-        auth.heard(session_from(&json!({ "state": "needsOrganization", "user": { "id": "u", "email": "a@b.c" } })));
-        assert!(!is_set_up());
-        let (tell, mut heard) = zgx::task::latest::<()>();
-        auth.set_up_waiters.borrow_mut().push(tell);
-        auth.heard(session_from(&json!({ "state": "signedIn", "orgId": "org_1", "user": { "id": "u", "email": "a@b.c" } })));
+        auth.heard(session_from(&json!({ "state": "signedOut" })));
         assert!(is_set_up());
-        assert_eq!(block_on(heard.recv()), Some(()));
-        assert!(auth.set_up_waiters.borrow().is_empty());
         block_on(set_up());
     }
 

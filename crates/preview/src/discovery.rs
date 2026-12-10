@@ -532,16 +532,17 @@ fn linux_started_at(stat_fields: &[&str], boot: u64, ticks: u64) -> u64 {
 }
 
 #[cfg(target_os = "linux")]
-pub fn same_process(pid: u32, started_at: u64) -> bool {
-    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-        return false;
-    };
-    let Some((_, tail)) = stat.rsplit_once(") ") else {
-        return false;
-    };
+pub fn process_started_at(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, tail) = stat.rsplit_once(") ")?;
     let fields: Vec<_> = tail.split_whitespace().collect();
     let (boot, ticks) = linux_clock();
-    linux_started_at(&fields, boot, ticks) == started_at
+    Some(linux_started_at(&fields, boot, ticks))
+}
+
+#[cfg(target_os = "linux")]
+pub fn same_process(pid: u32, started_at: u64) -> bool {
+    process_started_at(pid).is_some_and(|at| at == started_at)
 }
 
 #[cfg(target_os = "linux")]
@@ -743,6 +744,11 @@ fn parse_lstart(parts: &[&str]) -> u64 {
         .and_then(|d| chrono::Local.from_local_datetime(&d).earliest())
         .map(|d| d.timestamp_millis().max(0) as u64)
         .unwrap_or(0)
+}
+
+#[cfg(target_os = "macos")]
+pub fn process_started_at(pid: u32) -> Option<u64> {
+    libproc::started_at(pid)
 }
 
 #[cfg(target_os = "macos")]
@@ -1254,6 +1260,10 @@ pub fn owned(_origins: &mut Origins, _accept: &dyn Fn(&str) -> bool) -> Option<O
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn owned_listeners(_origins: &mut Origins, _owned: &Owned) -> Option<Vec<Listener>> {
     Some(Vec::new())
+}
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn process_started_at(_pid: u32) -> Option<u64> {
+    None
 }
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn same_process(_pid: u32, _started_at: u64) -> bool {

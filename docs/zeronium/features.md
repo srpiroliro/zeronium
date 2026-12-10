@@ -32,9 +32,9 @@ Use this catalog to:
 
 | Feature | Status | Implementation / Paths | Comparison Notes |
 | --- | --- | --- | --- |
-| Local-first Loro CRDT session & registry docs | `Inherited` | `crates/doc/`, `crates/sync/` (`DocsStore` in SQLite) | Per-chat session doc (transcript + durable command queue) and workspace registry doc (spaces, chats index, devices, diff summaries) persisted locally in SQLite. |
-| Local vs. Synced workspace profile isolation | `Inherited` | `crates/engine/src/profile.rs` | `WorkspaceScope` captured once at startup; local profile never opens online transports. |
-| Centralized Cloudflare DO sync (`ChatRoom`, `RegistryRoom`, `DeviceRoom`) | `Deprecated / Removing` | `edge/`, `crates/sync/`, `crates/rpc/src/device_room.rs` | Inherited upstream relay model; being replaced by direct P2P LAN/Tailscale sync (`DIV-002`, `DIV-003`). |
+| Local-first Loro CRDT session & registry docs | `Custom (Implemented)` | `crates/doc/`, `crates/sync/` (`DocsStore` in SQLite), `crates/engine/src/peer_mesh.rs` | Per-chat session doc (transcript + durable command queue) and workspace registry doc (spaces, chats index, devices, diff summaries) persisted locally in SQLite and synced peer-to-peer via HLC row digests + Loro VV binary deltas. |
+| Single local workspace profile | `Custom (Implemented)` | `crates/engine/src/profile.rs`, `crates/engine/src/lib.rs` | Clean single `{data_dir}/profiles/local/` profile on boot; zero WorkOS or synced org profile gating (`DIV-002`). |
+| Centralized Cloudflare DO sync (`ChatRoom`, `RegistryRoom`, `DeviceRoom`) | `Removed` | Deleted `edge/`; replaced by `crates/peer/`, `crates/rpc/src/peer_link.rs`, `crates/engine/src/peer_mesh.rs` | Replaced by direct multi-route mTLS QUIC + TLS/TCP peer-to-peer transport (`DIV-002`, `DIV-003`). |
 
 ---
 
@@ -43,9 +43,9 @@ Use this catalog to:
 | Feature | Status | Implementation / Paths | Comparison Notes |
 | --- | --- | --- | --- |
 | Headless daemon mode (`zeron headless`) | `Inherited` | `apps/zeron/`, `crates/cli/`, `crates/engine/` | Pure Rust engine runs detached without a desktop window; desktop app connects over localhost WebSocket IPC. |
-| Direct P2P LAN & Tailscale remote transport | `Planned` | `crates/rpc/`, `crates/sync/`, `crates/engine/src/doc_host.rs`, `registry.rs`, `remote_terminals.rs` | Replaces centralized DO relay with one uniform P2P transport covering both LAN (IP/mDNS) and Tailscale (Tailscale IP/MagicDNS/Serve) (`DIV-003`). Key area for cross-ADE prior-art comparison. |
-| Remote pairing & device onboarding | `Planned` | TBD (transport + CLI + ZGX settings) | Zero-account device pairing flow (links, QR, trust/auth over LAN or Tailscale) without central login (`DIV-002`, `DIV-003`). |
-| Direct P2P remote terminal link | `Inherited` | `crates/term-link/`, `crates/engine/src/remote_terminals.rs` | Opportunistic direct WebRTC P2P terminal transport with numbered/acknowledged input; currently falls back to `DeviceRoom` relay (to be adapted to P2P transport). |
+| Direct P2P LAN & Tailscale remote transport | `Custom (Implemented)` | `crates/peer/` (incl. `mdns.rs`), `crates/rpc/src/peer_link.rs`, `crates/engine/src/peer_mesh.rs`, `crates/engine/src/doc_host.rs`, `crates/engine/src/workspace_host.rs`, `crates/preview/`, `crates/client/src/live/peer.rs` | Unified direct mTLS QUIC (`quinn` + Ed25519 certs, 1200B Tailscale MTU clamping) + TLS 1.3 over TCP fallback (`TcpMux`) covering LAN IP, active RFC 6762 DNS-SD mDNS (`_zeronium._udp.local.`) with fingerprint-verified LAN route healing, Tailscale IP/MagicDNS, and manual routes with parallel Happy-Eyeballs dialing, live RTT probing, and make-before-break route promotion (`DIV-003`). |
+| Remote pairing & device onboarding | `Custom (Implemented)` | `crates/peer/src/store.rs`, `crates/engine/src/rpc.rs`, `apps/zeron/src/peer_cli.rs`, `apps/zgx/src/peers.rs`, `apps/zgx/ui/screens/settings/devices.luau`, `crates/mobile/src/client_ffi/mod.rs`, `apps/ios/` | Zero-account single-use `zeron://pair?v=1&...` pairing URIs + scannable QR code SVGs with pinned Ed25519 TLS verification, accessible via CLI (`zeron pair` / `zeron peer ...`), ZGX Settings → Devices (with per-route removal & nearby LAN mDNS display), and native iOS deep links & Settings (`DIV-002`, `DIV-003`). |
+| Direct P2P remote terminal link | `Custom (Implemented)` | `crates/term-link/src/remote.rs`, `crates/preview/src/service.rs`, `crates/engine/src/peer_mesh.rs` | Streams interactive PTYs directly over `StreamKind::Terminal` on the mTLS QUIC/TCP peer connection with zero-gap `after_seq` reconnection (no WebRTC signaling or `DeviceRoom` relay). |
 | Remote workspace file browsing & diff sync | `Inherited` | `crates/engine/src/workspace_files.rs`, `diff_sync.rs` | Owning engine enforces path containment, symlink, and write-conflict checks for remote peer requests. |
 
 ---
@@ -70,7 +70,7 @@ Use this catalog to:
 | Fast workspace search | `Inherited` | `crates/engine/src/workspace_search.rs` | Workspace file/content search (`fff-search`). |
 | Session-scoped PTY terminals | `Inherited` | `crates/term/`, `crates/engine/src/terminals/`, `apps/zgx/src/terminal.rs` | `portable-pty` with 1 MB replay buffer, detach ≠ close; Ghostty rendering on macOS, built-in zgx renderer on Linux/Windows. |
 | Embedded companion browser | `Inherited` | `apps/zgx/` (`ui.webview`) | Native webviews (WKWebView on macOS, WebView2 on Windows, WebKitGTK 4.1 on Linux). |
-| Local dev-server discovery & previews | `Inherited` | `crates/preview/`, `crates/preview-label/` | Local dev-server discovery and proxying; upstream `PreviewRoom` Cloudflare tunnel portion is deprecated (`DIV-002`). |
+| Local & remote dev-server previews | `Custom (Implemented)` | `crates/preview/`, `crates/preview-label/`, `crates/engine/src/peer_mesh.rs` | Local dev-server discovery and proxying; remote previews replicate over `Ctrl::PreviewCatalog` and tunnel directly over `StreamKind::Preview` mTLS QUIC/TCP (`DIV-002`, `DIV-003`). |
 | Voice dictation & audio stack | `Inherited` | `crates/voice/`, `crates/voice-session/`, `crates/voice-media/`, `crates/audio/` | Optional on-device Parakeet v3 speech-to-text dictation and WebRTC AEC3 audio stack. |
 | Desktop notifications & deep links | `Inherited` | `crates/notify/`, `crates/engine/src/desktop_notify.rs`, `apps/zgx/src/links.rs` | Engine-owned notifications (`zeron://notification/...`) that work even when the desktop window is closed. |
 
@@ -80,7 +80,8 @@ Use this catalog to:
 
 | Feature | Status | Implementation / Paths | Comparison Notes |
 | --- | --- | --- | --- |
-| Shared Rust mobile core + native iOS / Android apps | `Inherited` | `crates/client/`, `crates/mobile/`, `apps/ios/`, `apps/android/` | UniFFI Rust core handles sync, markdown, text layout, virtualization, and terminal emulation; Swift/UIKit and Kotlin/Compose paint. Transport to be adapted from edge DOs to direct P2P (`DIV-003`). |
+| Shared Rust mobile core + native iOS app | `Custom (Implemented)` | `crates/client/src/live/peer.rs`, `crates/mobile/src/client_ffi/`, `apps/ios/CoreFFI/`, `apps/ios/Zeron/` | UniFFI Rust core & regenerated Swift bindings boot native iOS directly into `Credentials::Peer` mTLS QUIC/TCP (`ClientPeerMesh` + `LinkCache::from_peer_node` + direct `term-link` PTYs + `StreamKind::Blob` + `StreamKind::Preview`) with `zeron://pair` deep links and Settings pairing/route UI (`DIV-003`). |
+| Android app (`apps/android`) | `Removed` | Deleted `apps/android/`, `scripts/android/`, `.github/workflows/android.yml`, `crates/mobile/uniffi.toml` | `zeronium` targets iOS and desktop/server only (`DIV-006`). |
 
 ---
 
@@ -88,8 +89,8 @@ Use this catalog to:
 
 | Feature | Status | Implementation / Paths | Comparison Notes |
 | --- | --- | --- | --- |
-| Centralized WorkOS login, Zeron Cloud sandboxes, `edge/vault`, SaaS web apps | `Deprecated / Removing` | `edge/`, `apps/admin-web/`, `apps/card-web/`, `apps/landing/`, `apps/www-redirect/`, `**/cloud*`, `**/auth*` | Being removed/bypassed so `zeronium` has zero centralized account or cloud dependencies (`DIV-002`). |
-| Upstream `zeron.sh` auto-updater & telemetry | `Deprecated / Removing` | `crates/update/`, `apps/zgx/src/engine_update.rs`, `apps/zgx/src/errors.rs` | Must not auto-replace `zeronium` with upstream `zeron.sh` binaries or report telemetry to `admin.zeron.sh` (`DIV-005`). |
+| Centralized WorkOS login, Zeron Cloud sandboxes, `edge/vault`, SaaS web apps | `Removed` | Deleted `edge/`, `apps/admin-web/`, `apps/card-web/`, `apps/landing/`, `apps/www-redirect/`, `infra/ci-cache/`; disabled in `crates/cli/src/env.rs`, `crates/engine/src/lib.rs`, `crates/engine/src/hosted_models.rs`, `apps/zgx/src/{auth,cloud}.rs`, `apps/zgx/ui/account/cloud.luau` | Removed/disabled so `zeronium` has zero centralized account, WorkOS, or Cloudflare Edge dependencies (`DIV-002`). |
+| Upstream `zeron.sh` auto-updater & telemetry | `Removed` | `crates/proto/src/workspace.rs`, `crates/cli/src/update_cli.rs`, `crates/engine/src/lib.rs`, `apps/zeron/src/crash.rs`, `crates/client/src/crash.rs`, `apps/zgx/src/{about,errors}.rs` | Disabled upstream `zeron.sh` auto-updates, compatibility feed polling, crash uploads, and error telemetry (`DIV-005`). |
 
 ---
 

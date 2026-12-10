@@ -6477,6 +6477,7 @@ version = "0.1.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100"
 dependencies = [
+ "log",
  "pin-project-lite",
  "tracing-attributes",
  "tracing-core",
@@ -8445,6 +8446,7 @@ dependencies = [
  "tracing",
  "uuid",
  "zeron-doc",
+ "zeron-peer",
  "zeron-preview",
  "zeron-proto",
  "zeron-rpc",
@@ -8514,11 +8516,13 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "windows-sys 0.61.2",
+ "zeron-client",
  "zeron-doc",
  "zeron-harness",
  "zeron-launch",
  "zeron-mcp",
  "zeron-notify",
+ "zeron-peer",
  "zeron-plugin-guard",
  "zeron-preview",
  "zeron-proto",
@@ -8658,6 +8662,38 @@ name = "zeron-orb"
 version = "0.3.29"
 
 [[package]]
+name = "zeron-peer"
+version = "0.3.29"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "futures",
+ "gethostname",
+ "libc",
+ "quinn",
+ "rcgen",
+ "ring",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "sha2",
+ "socket2",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "x509-parser 0.18.1",
+ "zeron-proto",
+]
+
+[[package]]
 name = "zeron-plugin-guard"
 version = "0.3.29"
 dependencies = [
@@ -8691,6 +8727,7 @@ dependencies = [
  "uuid",
  "webrtc",
  "windows-sys 0.61.2",
+ "zeron-peer",
  "zeron-preview-label",
  "zeron-proto",
 ]
@@ -8727,6 +8764,7 @@ dependencies = [
  "tracing",
  "uuid",
  "zeron-doc",
+ "zeron-peer",
  "zeron-proto",
  "zeron-sync",
 ]

@@ -152,6 +152,7 @@ pub(crate) struct SessionCore {
     pub(crate) chat_id: String,
     client: Weak<ClientInner>,
     room: Mutex<Option<Arc<crate::live::room::Room>>>,
+    peer_mesh: Mutex<Option<Arc<crate::live::peer::ClientPeerMesh>>>,
     initial_cursor: u64,
     journaled: std::sync::atomic::AtomicI64,
     attached_at_ms: std::sync::atomic::AtomicI64,
@@ -193,6 +194,7 @@ impl SessionCore {
             chat_id: chat_id.to_owned(),
             client: Arc::downgrade(client),
             room: Mutex::new(None),
+            peer_mesh: Mutex::new(None),
             initial_cursor: cursor,
             journaled: std::sync::atomic::AtomicI64::new(0),
             attached_at_ms: std::sync::atomic::AtomicI64::new(0),
@@ -265,10 +267,56 @@ impl SessionCore {
     pub(crate) fn close_room(&self) {
         let room = lock(&self.room).take();
         drop(room);
+        if let Some(mesh) = lock(&self.peer_mesh).take() {
+            mesh.unregister_doc(&self.chat_id);
+        }
     }
 
     pub(crate) fn ensure_room(self: &Arc<Self>, client: &Arc<ClientInner>) {
         let Some(live) = client.live() else { return };
+        if let Some(mesh) = live.peer_mesh() {
+            if lock(&self.peer_mesh).is_some() {
+                return;
+            }
+            let Some(chat) = client.workspace.chat(&self.chat_id) else {
+                return;
+            };
+            let core = Arc::downgrade(self);
+            let on_applied: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                if let Some(core) = core.upgrade() {
+                    lock(&core.state).hydrated = true;
+                    core.schedule_refresh();
+                }
+            });
+            let weak_client = Arc::downgrade(client);
+            let status_core = Arc::downgrade(self);
+            let on_status: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                if let Some(client) = weak_client.upgrade() {
+                    client.recompute_connectivity();
+                    if let Some(core) = status_core.upgrade() {
+                        core.recompute_composer(&client);
+                    }
+                }
+            });
+            let persister = crate::live::room::Persister::new(
+                &self.doc,
+                live.store.clone(),
+                &self.chat_id,
+                self.initial_cursor,
+            );
+            persister.start(self.tasks.child_token());
+            lock(&self.state).hydrated = true;
+            *lock(&self.peer_mesh) = Some(mesh.clone());
+            mesh.register_doc(
+                chat.device_id,
+                self.chat_id.clone(),
+                self.doc.clone(),
+                persister,
+                on_applied,
+                on_status,
+            );
+            return;
+        }
         if lock(&self.room).is_some() {
             return;
         }

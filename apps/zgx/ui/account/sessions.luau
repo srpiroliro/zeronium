@@ -207,7 +207,7 @@ end
 function M.computers(devices: { Device }?, computers_only: boolean?): { Device }
 	local out: { Device } = {}
 	for _, d in devices or {} do
-		local phone = d.platform == "ios" or d.platform == "android"
+		local phone = d.platform == "ios"
 		if not d.cloud and d.platform ~= "cloud" and not (computers_only and phone) then
 			table.insert(out, if d.here then 1 else #out + 1, d)
 		end

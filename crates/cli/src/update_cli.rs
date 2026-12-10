@@ -1,7 +1,16 @@
 use anyhow::bail;
 use zeron_update::{InstallKind, Offer};
 
-pub async fn update(edge_url: &str, check_only: bool) -> anyhow::Result<()> {
+pub async fn update(_edge_url: &str, _check_only: bool) -> anyhow::Result<()> {
+    println!(
+        "zeronium {}: automatic updates from zeron.sh are disabled. Update by pulling/building zeronium directly.",
+        zeron_update::app_version()
+    );
+    Ok(())
+}
+
+#[allow(dead_code)]
+async fn _legacy_update(edge_url: &str, check_only: bool) -> anyhow::Result<()> {
     zeron_update::channel::set_data_dir(&super::paths::data_dir());
     let manifest = zeron_update::fetch_latest(edge_url).await?;
     let current = zeron_update::app_version();

@@ -105,7 +105,7 @@ local function device_icon(d: sessions.Device?): Icon.Name
 		return "laptop"
 	elseif d.platform == "linux" then
 		return "remote-server"
-	elseif d.platform == "ios" or d.platform == "android" then
+	elseif d.platform == "ios" then
 		return "smartphone"
 	end
 	return "monitor"

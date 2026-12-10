@@ -72,7 +72,10 @@ impl Direct for zeron_preview::PreviewService {
         self.peer_ready(device).await
     }
     async fn open(&self, device: &str, service: &str) -> anyhow::Result<BoxIo> {
-        Ok(Box::new(self.open_peer_stream(device, service).await?))
+        self.open_peer_io(device, service).await
+    }
+    async fn changed(&self) {
+        self.peer_changed().await
     }
 }
 
@@ -510,30 +513,111 @@ impl Pump {
             source = match ended {
                 Ended::Done => break,
                 Ended::Upgrade(link) => Source::Direct(link),
-                Ended::Lost => {
-                    let (target, terminal_id) = &self.key;
-                    match relay_subscribe(
-                        self.relay.as_ref(),
-                        target,
-                        terminal_id,
-                        self.last_seq,
-                        self.host_replies,
-                    )
-                    .await
-                    {
-                        Ok(stream) => {
-                            self.hub.replay(&self.key, &self.relay);
-                            Source::Relay(stream)
-                        }
-                        Err(error) => {
-                            tracing::debug!(%error, "terminal relay resume failed");
-                            break;
-                        }
-                    }
-                }
+                Ended::Lost => match self.recover_after_loss().await {
+                    Some(next) => next,
+                    None => break,
+                },
             };
         }
         self.hub.detach_writer(&self.key, self.id);
+    }
+
+    async fn recover_after_loss(&mut self) -> Option<Source> {
+        let (target, terminal_id) = (self.key.0.clone(), self.key.1.clone());
+        if self.out.is_closed() {
+            return None;
+        }
+        // If direct transport is already ready (e.g., route switched / promoted), re-attach directly.
+        if let Some(direct) = &self.direct
+            && direct.ready(&target).await
+            && let Ok(Ok(link)) = tokio::time::timeout(
+                DIRECT_ATTACH_BUDGET,
+                attach_direct(
+                    direct.as_ref(),
+                    &target,
+                    &terminal_id,
+                    self.last_seq,
+                    &self.hub.client,
+                ),
+            )
+            .await
+        {
+            return Some(Source::Direct(link));
+        }
+        match relay_subscribe(
+            self.relay.as_ref(),
+            &target,
+            &terminal_id,
+            self.last_seq,
+            self.host_replies,
+        )
+        .await
+        {
+            Ok(stream) => {
+                self.hub.replay(&self.key, &self.relay);
+                return Some(Source::Relay(stream));
+            }
+            Err(RpcError::Transport(_) | RpcError::Closed) => {
+                // Transient peer disconnect (e.g., network change / route failover):
+                // keep the subscription alive and re-attach as soon as the direct peer comes back.
+                let direct = self.direct.clone()?;
+                let mut wait = Duration::from_millis(250);
+                loop {
+                    if self.out.is_closed() {
+                        return None;
+                    }
+                    if direct.ready(&target).await {
+                        match tokio::time::timeout(
+                            DIRECT_ATTACH_BUDGET,
+                            attach_direct(
+                                direct.as_ref(),
+                                &target,
+                                &terminal_id,
+                                self.last_seq,
+                                &self.hub.client,
+                            ),
+                        )
+                        .await
+                        {
+                            Ok(Ok(link)) => return Some(Source::Direct(link)),
+                            Ok(Err(err)) => {
+                                tracing::debug!(%err, "direct terminal re-attach failed after peer reconnect");
+                                match relay_subscribe(
+                                    self.relay.as_ref(),
+                                    &target,
+                                    &terminal_id,
+                                    self.last_seq,
+                                    self.host_replies,
+                                )
+                                .await
+                                {
+                                    Ok(stream) => {
+                                        self.hub.replay(&self.key, &self.relay);
+                                        return Some(Source::Relay(stream));
+                                    }
+                                    Err(RpcError::Transport(_) | RpcError::Closed) => {}
+                                    Err(_) => return None,
+                                }
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                    tokio::select! {
+                        _ = self.out.closed() => return None,
+                        _ = direct.changed() => {
+                            wait = Duration::from_millis(250);
+                        }
+                        _ = tokio::time::sleep(wait) => {
+                            wait = (wait * 2).min(Duration::from_secs(2));
+                        }
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::debug!(%error, "terminal relay resume failed");
+                None
+            }
+        }
     }
 
     fn deliver(&mut self, event: &TerminalEvent, value: serde_json::Value) -> bool {
@@ -558,6 +642,7 @@ impl Pump {
             mut acks,
         } = link;
         self.hub.attach_writer(&self.key, self.id, outgoing);
+        self.hub.replay(&self.key, &self.relay);
         self.path.send_replace(TerminalPath::Direct);
         let ended = loop {
             tokio::select! {
@@ -600,7 +685,16 @@ impl Pump {
         loop {
             tokio::select! {
                 item = stream.next() => {
-                    let Some(value) = item else { return Ended::Done };
+                    let Some(value) = item else {
+                        return if self.direct.is_some()
+                            && !self.out.is_closed()
+                            && !lock(&self.hub.ended).contains(&self.key)
+                        {
+                            Ended::Lost
+                        } else {
+                            Ended::Done
+                        };
+                    };
                     let Ok(event) = serde_json::from_value::<TerminalEvent>(value.clone()) else {
                         continue;
                     };

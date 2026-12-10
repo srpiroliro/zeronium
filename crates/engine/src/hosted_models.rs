@@ -8,6 +8,7 @@ use std::{
 use zeron_proto::{HarnessId, Model, ModelOption, ModelOptionChoice, ReasoningLevel};
 
 pub const SCHEMA: u32 = 1;
+#[cfg(test)]
 pub const PATH: &str = "/models/v1.json";
 pub const MAX_BYTES: usize = 64 * 1024;
 const MAX_HARNESSES: usize = 16;
@@ -19,7 +20,6 @@ const MAX_DESCRIPTION: usize = 200;
 pub const TTL: Duration = Duration::from_secs(6 * 60 * 60);
 const RETRY: Duration = Duration::from_secs(30 * 60);
 const TIMEOUT: Duration = Duration::from_secs(10);
-const DEFAULT_EDGE: &str = "https://edge.zeron.sh";
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -315,6 +315,7 @@ fn now() -> u64 {
         .as_secs()
 }
 
+#[cfg(test)]
 pub fn list_url(edge: &str) -> Option<String> {
     let url = reqwest::Url::parse(edge.trim()).ok()?;
     let host = url.host_str()?;
@@ -340,15 +341,8 @@ pub struct HostedModels {
 
 impl HostedModels {
     pub fn for_engine(data_dir: &Path) -> Arc<Self> {
-        let edge = std::env::var("ZERON_EDGE_URL")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .unwrap_or_else(|| DEFAULT_EDGE.into());
-        let url = list_url(&edge);
-        if url.is_none() {
-            tracing::info!(%edge, "Hosted model list off: edge is not HTTPS on zeron.sh");
-        }
-        Self::new(data_dir, url, false)
+        // Zeronium does not poll upstream edge.zeron.sh/models/v1.json (DIV-002 / DIV-005).
+        Self::new(data_dir, None, false)
     }
 
     pub fn shared(data_dir: &Path) -> Arc<Self> {

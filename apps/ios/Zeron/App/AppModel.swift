@@ -161,8 +161,8 @@ final class AppModel {
         }
         if args.contains("-demo") || args.contains("-route") && Credentials.stored() == nil {
             start(.demo(options: Self.demoOptions()))
-        } else if let stored = Credentials.stored() {
-            start(stored)
+        } else {
+            start(.peer)
         }
     }
 
@@ -184,6 +184,7 @@ final class AppModel {
     private static func claimCoreDir(for credentials: Credentials) {
         let owner: String
         switch credentials {
+        case .peer: owner = "peer"
         case let .workOs(userId, orgId, _), let .dev(userId, orgId): owner = "\(userId)/\(orgId)"
         case .demo: return
         }
@@ -237,10 +238,7 @@ final class AppModel {
     }
 
     static var edgeURL: String {
-        #if DEBUG
-        if let edge = Endpoints.debugOverride("-edge", key: "debugEdgeURL") { return edge }
-        #endif
-        return Endpoints.edgeURL.absoluteString
+        ""
     }
 
     static var deviceId: String {
@@ -702,15 +700,103 @@ final class AppModel {
 
     var accountName: String {
         if isDemo { return "Demo" }
-        guard client != nil else { return "Signed out" }
-        let p = AccountProfile.load()
-        return p.name ?? p.email ?? "Signed in"
+        guard client != nil else { return "Offline" }
+        return UIDevice.current.name
     }
 
     var accountDetail: String {
         if isDemo { return "Offline demo workspace" }
-        let p = AccountProfile.load()
-        return [p.name != nil ? p.email : nil, p.orgName].compactMap { $0 }.joined(separator: " · ").nonEmpty ?? "Zeron account"
+        return "Direct Peer-to-Peer · No account"
+    }
+
+    struct PeerRouteInfo: Decodable, Hashable {
+        let id: String
+        let kind: String
+        let addr: String
+        let port: UInt16
+        let learned: Bool?
+    }
+
+    struct PeerStatusInfo: Decodable, Hashable {
+        let state: String
+        let routeId: String?
+        let routeKind: String?
+        let transport: String?
+        let addr: String?
+        let rttMs: UInt32?
+        let lastError: String?
+
+        var isOnline: Bool { state == "online" }
+
+        var summary: String {
+            if state == "online" {
+                let kindLabel: String = switch routeKind {
+                case "lanIp": "LAN"
+                case "mdns": "mDNS"
+                case "tailscaleMagicDns": "Tailscale"
+                case "tailscaleIp": "Tailscale IP"
+                default: "Direct"
+                }
+                let proto = transport == "tcpTls" ? "TCP/TLS" : "QUIC"
+                let rtt = rttMs.map { " · \($0)ms" } ?? ""
+                return "Online · \(kindLabel) \(proto)\(rtt)"
+            }
+            if state == "reconnecting" { return "Reconnecting" }
+            if state == "connecting" { return "Connecting" }
+            return "Offline"
+        }
+    }
+
+    struct PeerSnapshotInfo: Decodable, Hashable {
+        let deviceId: String
+        let name: String
+        let platform: String
+        let fingerprint: String
+        let routes: [PeerRouteInfo]
+        let enabled: Bool
+        let status: PeerStatusInfo
+    }
+
+    func pairedPeers() -> [PeerSnapshotInfo] {
+        guard let client, !isDemo,
+              let json = try? client.listPeersJson(),
+              let data = json.data(using: .utf8),
+              let list = try? JSONDecoder().decode([PeerSnapshotInfo].self, from: data)
+        else { return [] }
+        return list
+    }
+
+    func redeemPairing(uri: String) async throws {
+        guard let client else { throw CoreError.Internal(message: "Client not ready") }
+        _ = try await client.redeemPairingJson(uri: uri)
+        await MainActor.run {
+            refreshWorkspace()
+            observers.values.forEach { $0() }
+        }
+    }
+
+    func addPeerRoute(deviceId: String, addr: String, port: UInt16? = nil) throws {
+        guard let client else { return }
+        _ = try client.addPeerRouteJson(deviceId: deviceId, addr: addr, port: port)
+        observers.values.forEach { $0() }
+    }
+
+    func removePeerRoute(deviceId: String, routeId: String) throws {
+        guard let client else { return }
+        _ = try client.removePeerRouteJson(deviceId: deviceId, routeId: routeId)
+        observers.values.forEach { $0() }
+    }
+
+    func removePeer(deviceId: String) throws {
+        guard let client else { return }
+        _ = try client.removePeer(deviceId: deviceId)
+        refreshWorkspace()
+        observers.values.forEach { $0() }
+    }
+
+    func retryPeer(deviceId: String) {
+        client?.retryPeer(deviceId: deviceId)
+        observers.values.forEach { $0() }
     }
 
     private func backfillProfile() {
@@ -884,6 +970,8 @@ extension Credentials {
               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: String]
         else { return nil }
         switch dict["kind"] {
+        case "peer":
+            return .peer
         case "workos":
             guard let u = dict["userId"], let o = dict["orgId"], let a = dict["access"], let r = dict["refresh"] else { return nil }
             return .workOs(userId: u, orgId: o, tokens: AuthTokens(accessToken: a, refreshToken: r))
@@ -898,6 +986,8 @@ extension Credentials {
     static func store(_ c: Credentials) {
         var dict: [String: String] = [:]
         switch c {
+        case .peer:
+            dict = ["kind": "peer"]
         case let .workOs(userId, orgId, tokens):
             dict = ["kind": "workos", "userId": userId, "orgId": orgId, "access": tokens.accessToken, "refresh": tokens.refreshToken]
         case let .dev(userId, orgId):

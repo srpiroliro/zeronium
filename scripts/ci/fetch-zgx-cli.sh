@@ -21,22 +21,25 @@ esac
 
 dest="${ZGX_CLI_ROOT:-$HOME/zgx-cli}"
 mkdir -p "$dest"
-cache_base="${CI_CACHE_URL:-https://ci-cache.zeron.sh}"
+cache_base="${CI_CACHE_URL:-}"
 artifact="zgx-cli-${os}-${arch}-${rev}.tar.gz"
-url="${cache_base}/tools/${artifact}"
+if [ -n "$cache_base" ]; then
+  url="${cache_base}/tools/${artifact}"
 
-tmp="${RUNNER_TEMP:-/tmp}/${artifact}.download"
-rm -f "$tmp"
-if curl --proto '=https' --tlsv1.2 -fsSL --retry 2 --max-time 60 -o "$tmp" "$url" \
-  && tar -xzf "$tmp" -C "$dest" \
-  && [ -x "$dest/bin/zgx" ]; then
+  tmp="${RUNNER_TEMP:-/tmp}/${artifact}.download"
   rm -f "$tmp"
-  echo "Restored prebuilt zgx CLI from ${url}"
-  exit 0
+  if curl --proto '=https' --tlsv1.2 -fsSL --retry 2 --max-time 60 -o "$tmp" "$url" \
+    && tar -xzf "$tmp" -C "$dest" \
+    && [ -x "$dest/bin/zgx" ]; then
+    rm -f "$tmp"
+    echo "Restored prebuilt zgx CLI from ${url}"
+    exit 0
+  fi
+  rm -f "$tmp"
+  echo "No prebuilt zgx CLI at ${url}; building from git rev ${rev}..."
+else
+  echo "Building zgx CLI from git rev ${rev}..."
 fi
-rm -f "$tmp"
-
-echo "No prebuilt zgx CLI at ${url}; building from git rev ${rev}..."
 rm -rf "$dest/bin"
 target_dir="${RUNNER_TEMP:-/tmp}/zgx-cli-target"
 CARGO_TARGET_DIR="$target_dir" cargo install --locked \

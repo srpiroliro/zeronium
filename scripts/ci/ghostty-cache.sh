@@ -14,7 +14,13 @@ else
 fi
 
 cache_dir="$HOME/Library/Caches/zgx-ghostty"
-cache_base="${CI_CACHE_URL:-https://ci-cache.zeron.sh}"
+cache_base="${CI_CACHE_URL:-}"
+if [ -z "$cache_base" ]; then
+  if [ "$mode" = "restore" ] && [ -n "${GITHUB_OUTPUT:-}" ]; then
+    echo "hit=false" >> "$GITHUB_OUTPUT"
+  fi
+  exit 0
+fi
 artifact="zgx-ghostty-${hash}.tar.gz"
 url="${cache_base}/blobs/${artifact}"
 marker="${RUNNER_TEMP:-/tmp}/zgx-ghostty-r2-hit"

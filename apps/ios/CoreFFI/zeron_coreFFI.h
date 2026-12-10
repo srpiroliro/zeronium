@@ -458,6 +458,11 @@ void uniffi_zeron_mobile_fn_free_coreclient(uint64_t handle, RustCallStatus *_No
 uint64_t uniffi_zeron_mobile_fn_constructor_coreclient_new(RustBuffer config, RustBuffer credentials, uint64_t listener, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_ADD_PEER_ROUTE_JSON
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_ADD_PEER_ROUTE_JSON
+RustBuffer uniffi_zeron_mobile_fn_method_coreclient_add_peer_route_json(uint64_t ptr, RustBuffer device_id, RustBuffer addr, RustBuffer port, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_ARCHIVE_SESSION
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_ARCHIVE_SESSION
 void uniffi_zeron_mobile_fn_method_coreclient_archive_session(uint64_t ptr, RustBuffer chat_id, RustCallStatus *_Nonnull out_status
@@ -491,6 +496,11 @@ uint64_t uniffi_zeron_mobile_fn_method_coreclient_cloud_models(uint64_t ptr, Rus
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CONNECTIVITY
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CONNECTIVITY
 RustBuffer uniffi_zeron_mobile_fn_method_coreclient_connectivity(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CREATE_PAIRING_JSON
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CREATE_PAIRING_JSON
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_create_pairing_json(uint64_t ptr, RustBuffer ttl_secs, RustBuffer label
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_CREATE_PROJECT
@@ -543,6 +553,11 @@ RustBuffer uniffi_zeron_mobile_fn_method_coreclient_devices(uint64_t ptr, RustCa
 RustBuffer uniffi_zeron_mobile_fn_method_coreclient_execution_devices(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_FETCH_PEER_BLOB
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_FETCH_PEER_BLOB
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_fetch_peer_blob(uint64_t ptr, RustBuffer device_id, RustBuffer blob_ref
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_FRONT_PAGE
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_FRONT_PAGE
 RustBuffer uniffi_zeron_mobile_fn_method_coreclient_front_page(uint64_t ptr, RustCallStatus *_Nonnull out_status
@@ -568,9 +583,19 @@ uint64_t uniffi_zeron_mobile_fn_method_coreclient_list_harnesses(uint64_t ptr, R
 uint64_t uniffi_zeron_mobile_fn_method_coreclient_list_models(uint64_t ptr, RustBuffer device_id, RustBuffer harness
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_LIST_PEERS_JSON
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_LIST_PEERS_JSON
+RustBuffer uniffi_zeron_mobile_fn_method_coreclient_list_peers_json(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_LIST_REFS
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_LIST_REFS
 uint64_t uniffi_zeron_mobile_fn_method_coreclient_list_refs(uint64_t ptr, RustBuffer device_id, RustBuffer repo_path
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_LIST_REMOTE_PREVIEWS_JSON
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_LIST_REMOTE_PREVIEWS_JSON
+RustBuffer uniffi_zeron_mobile_fn_method_coreclient_list_remote_previews_json(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_MARK_SEEN
@@ -611,6 +636,11 @@ uint64_t uniffi_zeron_mobile_fn_method_coreclient_open_session(uint64_t ptr, Rus
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_ORG_ID
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_ORG_ID
 RustBuffer uniffi_zeron_mobile_fn_method_coreclient_org_id(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_PEER_INFO_JSON
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_PEER_INFO_JSON
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_peer_info_json(uint64_t ptr
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_PIN_SESSION
@@ -658,9 +688,24 @@ RustBuffer uniffi_zeron_mobile_fn_method_coreclient_pull_requests(uint64_t ptr, 
 uint64_t uniffi_zeron_mobile_fn_method_coreclient_read_attachment(uint64_t ptr, RustBuffer device_id, RustBuffer path
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_REDEEM_PAIRING_JSON
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_REDEEM_PAIRING_JSON
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_redeem_pairing_json(uint64_t ptr, RustBuffer uri
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_REGISTER_PUSH_TARGET
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_REGISTER_PUSH_TARGET
 uint64_t uniffi_zeron_mobile_fn_method_coreclient_register_push_target(uint64_t ptr, RustBuffer token, RustBuffer environment, RustBuffer prefs
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_REMOVE_PEER
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_REMOVE_PEER
+int8_t uniffi_zeron_mobile_fn_method_coreclient_remove_peer(uint64_t ptr, RustBuffer device_id, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_REMOVE_PEER_ROUTE_JSON
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_REMOVE_PEER_ROUTE_JSON
+RustBuffer uniffi_zeron_mobile_fn_method_coreclient_remove_peer_route_json(uint64_t ptr, RustBuffer device_id, RustBuffer route_id, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_RENAME_PROJECT
@@ -676,6 +721,11 @@ void uniffi_zeron_mobile_fn_method_coreclient_rename_section(uint64_t ptr, RustB
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_RENAME_SESSION
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_RENAME_SESSION
 void uniffi_zeron_mobile_fn_method_coreclient_rename_session(uint64_t ptr, RustBuffer chat_id, RustBuffer title, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_RETRY_PEER
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_RETRY_PEER
+void uniffi_zeron_mobile_fn_method_coreclient_retry_peer(uint64_t ptr, RustBuffer device_id, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_SEARCH
@@ -2232,6 +2282,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_clientlistener_on_event(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_ADD_PEER_ROUTE_JSON
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_ADD_PEER_ROUTE_JSON
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_add_peer_route_json(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_ARCHIVE_SESSION
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_ARCHIVE_SESSION
 uint16_t uniffi_zeron_mobile_checksum_method_coreclient_archive_session(void
@@ -2271,6 +2327,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_coreclient_cloud_models(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CONNECTIVITY
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CONNECTIVITY
 uint16_t uniffi_zeron_mobile_checksum_method_coreclient_connectivity(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CREATE_PAIRING_JSON
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_CREATE_PAIRING_JSON
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_create_pairing_json(void
     
 );
 #endif
@@ -2334,6 +2396,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_coreclient_execution_devices(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_FETCH_PEER_BLOB
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_FETCH_PEER_BLOB
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_fetch_peer_blob(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_FRONT_PAGE
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_FRONT_PAGE
 uint16_t uniffi_zeron_mobile_checksum_method_coreclient_front_page(void
@@ -2364,9 +2432,21 @@ uint16_t uniffi_zeron_mobile_checksum_method_coreclient_list_models(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_LIST_PEERS_JSON
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_LIST_PEERS_JSON
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_list_peers_json(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_LIST_REFS
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_LIST_REFS
 uint16_t uniffi_zeron_mobile_checksum_method_coreclient_list_refs(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_LIST_REMOTE_PREVIEWS_JSON
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_LIST_REMOTE_PREVIEWS_JSON
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_list_remote_previews_json(void
     
 );
 #endif
@@ -2415,6 +2495,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_coreclient_open_session(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_ORG_ID
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_ORG_ID
 uint16_t uniffi_zeron_mobile_checksum_method_coreclient_org_id(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_PEER_INFO_JSON
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_PEER_INFO_JSON
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_peer_info_json(void
     
 );
 #endif
@@ -2472,9 +2558,27 @@ uint16_t uniffi_zeron_mobile_checksum_method_coreclient_read_attachment(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_REDEEM_PAIRING_JSON
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_REDEEM_PAIRING_JSON
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_redeem_pairing_json(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_REGISTER_PUSH_TARGET
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_REGISTER_PUSH_TARGET
 uint16_t uniffi_zeron_mobile_checksum_method_coreclient_register_push_target(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_REMOVE_PEER
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_REMOVE_PEER
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_remove_peer(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_REMOVE_PEER_ROUTE_JSON
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_REMOVE_PEER_ROUTE_JSON
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_remove_peer_route_json(void
     
 );
 #endif
@@ -2493,6 +2597,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_coreclient_rename_section(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_RENAME_SESSION
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_RENAME_SESSION
 uint16_t uniffi_zeron_mobile_checksum_method_coreclient_rename_session(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_RETRY_PEER
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_RETRY_PEER
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_retry_peer(void
     
 );
 #endif

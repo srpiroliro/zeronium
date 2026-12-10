@@ -11,7 +11,6 @@ use std::sync::Arc;
 
 use zeron_client as zc;
 
-pub use cloud::*;
 pub use session::*;
 pub use types::*;
 
@@ -493,6 +492,75 @@ impl CoreClient {
 
     pub fn on_background_idle(&self) {
         self.client.on_background_idle();
+    }
+
+    pub async fn peer_info_json(&self) -> CoreResult<String> {
+        let client = self.client.clone();
+        on_runtime(async move {
+            let info = client.peer_info().await?;
+            serde_json::to_string(&info).map_err(|e| zc::ClientError::Internal(e.to_string()))
+        })
+        .await
+    }
+
+    pub async fn create_pairing_json(
+        &self,
+        ttl_secs: Option<u64>,
+        label: Option<String>,
+    ) -> CoreResult<String> {
+        let client = self.client.clone();
+        on_runtime(async move {
+            let bundle = client.create_pairing(ttl_secs, label).await?;
+            serde_json::to_string(&bundle).map_err(|e| zc::ClientError::Internal(e.to_string()))
+        })
+        .await
+    }
+
+    pub async fn redeem_pairing_json(&self, uri: String) -> CoreResult<String> {
+        let client = self.client.clone();
+        on_runtime(async move {
+            let peer = client.redeem_pairing(&uri).await?;
+            serde_json::to_string(&peer).map_err(|e| zc::ClientError::Internal(e.to_string()))
+        })
+        .await
+    }
+
+    pub fn list_peers_json(&self) -> CoreResult<String> {
+        serde_json::to_string(&self.client.list_peers())
+            .map_err(|e| CoreError::Internal { message: e.to_string() })
+    }
+
+    pub fn add_peer_route_json(
+        &self,
+        device_id: String,
+        addr: String,
+        port: Option<u16>,
+    ) -> CoreResult<String> {
+        let peer = self.client.add_peer_route(&device_id, &addr, port)?;
+        serde_json::to_string(&peer).map_err(|e| CoreError::Internal { message: e.to_string() })
+    }
+
+    pub fn remove_peer_route_json(&self, device_id: String, route_id: String) -> CoreResult<String> {
+        let peer = self.client.remove_peer_route(&device_id, &route_id)?;
+        serde_json::to_string(&peer).map_err(|e| CoreError::Internal { message: e.to_string() })
+    }
+
+    pub fn remove_peer(&self, device_id: String) -> CoreResult<bool> {
+        Ok(self.client.remove_peer(&device_id)?)
+    }
+
+    pub fn retry_peer(&self, device_id: String) {
+        self.client.retry_peer(&device_id);
+    }
+
+    pub fn list_remote_previews_json(&self) -> CoreResult<String> {
+        serde_json::to_string(&self.client.remote_previews())
+            .map_err(|e| CoreError::Internal { message: e.to_string() })
+    }
+
+    pub async fn fetch_peer_blob(&self, device_id: String, blob_ref: String) -> CoreResult<Vec<u8>> {
+        let client = self.client.clone();
+        on_runtime(async move { client.fetch_peer_blob(&device_id, &blob_ref).await }).await
     }
 }
 

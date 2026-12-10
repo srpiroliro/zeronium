@@ -28,6 +28,7 @@ mod images;
 mod intro_handoff;
 mod links;
 mod pasted;
+mod peers;
 mod math;
 mod mcp;
 mod menu_bar;
@@ -257,13 +258,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     if matches!(screen, Screen::Intro) && !asked_for_intro {
-        let session = auth::session_exists();
-        match opening(session, session && finished_setup_before(), welcomed(), onboarded()) {
-            Opening::Intro => {}
-            Opening::Welcome => WELCOME.store(true, std::sync::atomic::Ordering::Relaxed),
-            Opening::Setup => screen = Screen::Onboarding,
-            Opening::Main => screen = Screen::Main,
-        }
+        // Zeronium launches directly into the local-first workspace without WorkOS sign-in.
+        screen = Screen::Main;
     }
 
     compile_ahead(&screen);
@@ -484,24 +480,13 @@ fn onboarded_marker() -> Option<PathBuf> {
     zgx_script::app_data_dir(APP_ID).map(|dir| dir.join("onboarded"))
 }
 
-fn onboarded() -> bool {
-    onboarded_marker().is_some_and(|path| path.is_file()) || (cfg!(feature = "beta") && finished_in_zeron_app())
-}
-
 static WELCOME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn welcomed_marker() -> Option<PathBuf> {
     zgx_script::app_data_dir(APP_ID).map(|dir| dir.join("welcomed"))
 }
 
-fn welcomed() -> bool {
-    welcomed_marker().is_some_and(|path| path.is_file())
-}
-
-fn finished_setup_before() -> bool {
-    onboarded_marker().is_some_and(|path| path.is_file()) || finished_in_zeron_app()
-}
-
+#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 enum Opening {
     Intro,
@@ -510,6 +495,7 @@ enum Opening {
     Main,
 }
 
+#[cfg(test)]
 fn opening(session: bool, finished_before: bool, welcomed: bool, onboarded: bool) -> Opening {
     if session && welcome_due(finished_before, welcomed) {
         Opening::Welcome
@@ -522,15 +508,9 @@ fn opening(session: bool, finished_before: bool, welcomed: bool, onboarded: bool
     }
 }
 
+#[cfg(test)]
 fn welcome_due(finished_before: bool, welcomed: bool) -> bool {
     finished_before && !welcomed
-}
-
-fn finished_in_zeron_app() -> bool {
-    engine::data_dir()
-        .and_then(|dir| std::fs::read(dir.join("ui-settings.json")).ok())
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .is_some_and(|settings| settings["onboardingCompleted"].as_bool() == Some(true))
 }
 
 const LOAD_BUDGET: Duration = Duration::from_secs(30);
@@ -677,6 +657,7 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         github::install(cx, &host);
         cloud::install(cx, &host);
         sessions::install(cx, &host);
+        peers::install(cx, &host);
         updates::install(&host);
         projects::install(&host);
         files::install(cx, &host);

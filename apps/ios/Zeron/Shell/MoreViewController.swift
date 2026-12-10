@@ -184,24 +184,27 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
 
     private func reload() {
         var s = NSDiffableDataSourceSnapshot<String, Row>()
-        s.appendSections(["Account"])
+        s.appendSections(["This Device"])
         s.appendItems([
-            Row(id: "account", title: app.accountName, subtitle: app.accountDetail, symbol: "person.crop.circle", accessory: .none),
+            Row(id: "account", title: app.accountName, subtitle: app.accountDetail, symbol: "iphone", accessory: .none),
         ])
         s.appendSections(["Agents"])
-        var agents = [Row(id: "providers", title: "Providers", subtitle: "Agents and their accounts on each device", symbol: "cpu")]
-        let demoCloud = app.isDemo && ProcessInfo.processInfo.arguments.contains("-cloud")
-        if (!app.isDemo && app.cloud.available) || demoCloud {
-            let cloud = app.cloud
-            let github = cloud.githubAccount.map { "GitHub @\($0)" } ?? "Connect GitHub"
-            agents.append(Row(id: "cloud", title: "Cloud", subtitle: cloud.problem?.title ?? github, symbol: "cloud"))
-            let credits = cloud.credits.map { "\(CloudUI.credits($0)) credits" }
-            let plan = cloud.billing?.plan.map { "\($0.name) plan" }
-            agents.append(Row(id: "billing", title: "Billing", subtitle: [plan, credits].compactMap { $0 }.joined(separator: " · ").nonEmpty ?? "Plans and credits", symbol: "creditcard"))
-        }
+        let agents = [Row(id: "providers", title: "Providers", subtitle: "Agents and their accounts on each device", symbol: "cpu")]
         s.appendItems(agents)
-        s.appendSections(["Devices"])
-        s.appendItems(app.hostOptions.map { Row(id: "device:\($0.id)", title: $0.name, subtitle: $0.online ? "Online" : "Offline", symbol: "desktopcomputer", accessory: .dot($0.online)) })
+        s.appendSections(["Direct Peer Devices"])
+        var peerRows: [Row] = [
+            Row(id: "peer:pair", title: "Pair a Device…", subtitle: "Paste a zeron://pair?v=1&… URI from your desktop or server", symbol: "qrcode.viewfinder", tint: Palette.accent, accessory: .disclosure),
+        ]
+        let paired = app.pairedPeers()
+        if !paired.isEmpty {
+            peerRows += paired.map { peer in
+                let sym = peer.platform == "linux" ? "server.rack" : "desktopcomputer"
+                return Row(id: "peer:\(peer.deviceId)", title: peer.name, subtitle: "\(peer.status.summary) · fp \(peer.fingerprint)", symbol: sym, accessory: .dot(peer.status.isOnline))
+            }
+        } else {
+            peerRows += app.hostOptions.map { Row(id: "device:\($0.id)", title: $0.name, subtitle: $0.online ? "Online" : "Offline", symbol: "desktopcomputer", accessory: .dot($0.online)) }
+        }
+        s.appendItems(peerRows)
         if app.voice.available {
             s.appendSections(["Voice"])
             s.appendItems([Row(id: "voice", title: "Voice", subtitle: app.voice.selectedStyle.map { "Codex voice · \($0.capitalized)" } ?? "Codex voice device and style", symbol: "waveform")])
@@ -237,8 +240,10 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
             Row(id: "groupByProject", title: "Group by Project", subtitle: app.activityOn ? "Not while Activity is on" : "Sessions outside your sections, under their project", symbol: "square.stack.3d.up", accessory: .toggle(app.groupByProject), disabled: app.activityOn),
             Row(id: "archived", title: "Archived Sessions", symbol: "archivebox"),
         ])
-        s.appendSections([" "])
-        s.appendItems([Row(id: "signout", title: "Sign Out", symbol: "rectangle.portrait.and.arrow.right", accessory: .none, destructive: true)])
+        if app.isDemo {
+            s.appendSections([" "])
+            s.appendItems([Row(id: "signout", title: "Leave Demo", symbol: "rectangle.portrait.and.arrow.right", accessory: .none, destructive: true)])
+        }
         dataSource.apply(s, animatingDifferences: false)
     }
 
@@ -299,6 +304,11 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
             present(sheet, animated: true)
         case "wallpaper:remove":
             WallpaperStore.remove()
+        case "peer:pair":
+            presentPairDevicePrompt()
+        case let id where id.hasPrefix("peer:"):
+            let deviceId = String(id.dropFirst("peer:".count))
+            presentPeerActions(deviceId: deviceId, sourceView: collectionView.cellForItem(at: path))
         case "archived":
             navigationController?.pushViewController(FolderViewController(app: app, folder: FolderRowVM(id: "archived", name: "Archived", count: 0, symbol: "archivebox")), animated: true)
         case "signout":
@@ -310,5 +320,90 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
         default:
             break
         }
+    }
+
+    private func presentPairDevicePrompt() {
+        let alert = UIAlertController(
+            title: "Pair a Device",
+            message: "Paste a zeron://pair?v=1&… URI from your Mac or Linux host (Settings → Devices or `zeron pair`).",
+            preferredStyle: .alert
+        )
+        alert.addTextField { tf in
+            tf.placeholder = "zeron://pair?v=1&..."
+            tf.autocapitalizationType = .none
+            tf.autocorrectionType = .no
+            if let clip = UIPasteboard.general.string, clip.hasPrefix("zeron://pair") {
+                tf.text = clip
+            }
+        }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Pair & Connect", style: .default) { [weak self] _ in
+            guard let self, let uri = alert.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines), !uri.isEmpty else { return }
+            Task { @MainActor in
+                do {
+                    try await self.app.redeemPairing(uri: uri)
+                    self.reload()
+                } catch {
+                    let err = UIAlertController(title: "Pairing Failed", message: error.localizedDescription, preferredStyle: .alert)
+                    err.addAction(UIAlertAction(title: "OK", style: .default))
+                    self.present(err, animated: true)
+                }
+            }
+        })
+        present(alert, animated: true)
+    }
+
+    private func presentPeerActions(deviceId: String, sourceView: UIView?) {
+        guard let peer = app.pairedPeers().first(where: { $0.deviceId == deviceId }) else { return }
+        let routeDesc = peer.routes.isEmpty
+            ? "No routes configured"
+            : peer.routes.map { "\($0.addr):\($0.port) (\($0.kind))" }.joined(separator: "\n")
+        let sheet = UIAlertController(title: peer.name, message: "\(peer.status.summary)\n\nRoutes:\n\(routeDesc)", preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: "Retry Connection", style: .default) { [weak self] _ in
+            self?.app.retryPeer(deviceId: deviceId)
+            self?.reload()
+        })
+        sheet.addAction(UIAlertAction(title: "Add Route…", style: .default) { [weak self] _ in
+            self?.presentAddRoutePrompt(deviceId: deviceId, peerName: peer.name)
+        })
+        for route in peer.routes where route.learned != true {
+            sheet.addAction(UIAlertAction(title: "Remove \(route.addr):\(route.port)", style: .destructive) { [weak self] _ in
+                try? self?.app.removePeerRoute(deviceId: deviceId, routeId: route.id)
+                self?.reload()
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "Unpair Device", style: .destructive) { [weak self] _ in
+            try? self?.app.removePeer(deviceId: deviceId)
+            self?.reload()
+        })
+        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        sheet.popoverPresentationController?.sourceView = sourceView
+        present(sheet, animated: true)
+    }
+
+    private func presentAddRoutePrompt(deviceId: String, peerName: String) {
+        let alert = UIAlertController(
+            title: "Add Route for \(peerName)",
+            message: "Enter a LAN IP, Tailscale IP, MagicDNS domain, or host:port.",
+            preferredStyle: .alert
+        )
+        alert.addTextField { tf in
+            tf.placeholder = "192.168.1.42 or host.ts.net"
+            tf.autocapitalizationType = .none
+            tf.autocorrectionType = .no
+        }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Add", style: .default) { [weak self] _ in
+            guard let self, let addr = alert.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines), !addr.isEmpty else { return }
+            do {
+                try self.app.addPeerRoute(deviceId: deviceId, addr: addr)
+                self.reload()
+            } catch {
+                let err = UIAlertController(title: "Could not add route", message: error.localizedDescription, preferredStyle: .alert)
+                err.addAction(UIAlertAction(title: "OK", style: .default))
+                self.present(err, animated: true)
+            }
+        })
+        present(alert, animated: true)
     }
 }

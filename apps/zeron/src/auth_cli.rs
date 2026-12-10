@@ -1,5 +1,3 @@
-use std::io::IsTerminal;
-
 use zeron_engine::{AuthState, Engine, EngineConfig, InstanceLock, WorkspaceScope};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -66,90 +64,23 @@ fn account_status(scope: WorkspaceScope, auth: &AuthState) -> AccountStatus {
     }
 }
 
-pub async fn login(config: EngineConfig) -> anyhow::Result<()> {
-    std::fs::create_dir_all(&config.data_dir)?;
-    let _lock = engine_lock(&config, "sign in")?;
-    let auth = Engine::build_auth(&config).await;
-    if let Some(runner) = auth.runner_identity() {
-        println!(
-            "This is a Cloud device ({}) — it authenticates with its enrolled key; there is nothing to sign in to.",
-            runner.device_id()
-        );
-        return Ok(());
-    }
-    if !auth.workos_enabled() {
-        println!("Auth is in dev mode (no WorkOS client id) — there is nothing to sign in to.");
-        return Ok(());
-    }
-    if let AuthState::SignedIn { user, org_id } = auth.state() {
-        println!(
-            "Already signed in as {}{}.",
-            user.email,
-            org_id
-                .map(|org| format!(" (workspace {org})"))
-                .unwrap_or_default()
-        );
-        println!("Run `zeron logout` first to switch accounts.");
-        println!("The next engine start will use the synced workspace.");
-        return Ok(());
-    }
-    if !std::io::stdin().is_terminal() {
-        anyhow::bail!("zeron login needs an interactive terminal");
-    }
-    zeron_engine::terminal_sign_in(&auth).await?;
-    match auth.state() {
-        AuthState::SignedIn { user, org_id } => {
-            println!(
-                "\nSigned in as {}{}.",
-                user.email,
-                org_id
-                    .map(|org| format!(" (workspace {org})"))
-                    .unwrap_or_default()
-            );
-            println!(
-                "Sync is ready. Start or restart Zeron to open the synced workspace; existing local sessions will stay local."
-            );
-        }
-        _ => println!("Sign-in did not complete."),
-    }
+pub async fn login(_config: EngineConfig) -> anyhow::Result<()> {
+    println!("Zeronium is local-first with direct peer-to-peer sync — no central account or login is required.");
+    println!("To connect devices directly over LAN or Tailscale, run `zeron pair` on one device and `zeron peer add <uri>` on the other.");
     Ok(())
 }
 
 pub async fn logout(config: EngineConfig) -> anyhow::Result<()> {
-    std::fs::create_dir_all(&config.data_dir)?;
-    let _lock = engine_lock(&config, "sign out")?;
-    let auth = Engine::build_auth(&config).await;
-    if let Some(runner) = auth.runner_identity() {
+    let session = config.data_dir.join("session.json");
+    if session.exists() {
+        let _ = std::fs::remove_file(&session);
         println!(
-            "This is a Cloud device ({}) — it has no session to sign out of. Delete it from Settings → Cloud on another device instead.",
-            runner.device_id()
+            "Zeronium does not use a central account session; removed legacy {}.",
+            session.display()
         );
-        return Ok(());
+    } else {
+        println!("Zeronium does not use a central account session.");
     }
-    if !auth.workos_enabled() {
-        auth.sign_out();
-        println!("Auth is in dev mode — cleared any stale saved session.");
-        println!("The next engine start will remain in development mode.");
-        return Ok(());
-    }
-    match auth.state() {
-        AuthState::SignedOut => {
-            auth.sign_out();
-            println!("No valid saved session; cleared any stale session file.");
-        }
-        state => {
-            let email = state
-                .user()
-                .map(|u| u.email.clone())
-                .unwrap_or_else(|| "<unknown>".into());
-            auth.sign_out();
-            println!(
-                "Signed out {email} — removed {}.",
-                config.data_dir.join("session.json").display()
-            );
-        }
-    }
-    println!("The next engine start will use the local-only workspace.");
     Ok(())
 }
 
@@ -161,15 +92,6 @@ pub async fn status(config: EngineConfig) -> anyhow::Result<()> {
         .unwrap_or(next_scope);
     let account = account_status(scope, &auth.state());
     println!("Data dir: {}", config.data_dir.display());
-    println!("Edge:     {}", config.edge_url);
-    if let Some(runner) = auth.runner_identity() {
-        println!(
-            "Runner:   Cloud device {} (org {}, user {})",
-            runner.device_id(),
-            runner.org_id(),
-            runner.user_id()
-        );
-    }
     println!("Mode:     {}", account.mode);
     println!("Auth:     {}", account.auth);
     match InstanceLock::holder(&config.data_dir) {
@@ -206,6 +128,7 @@ async fn live_engine_scope(ipc_port: u16, data_dir: &std::path::Path) -> Option<
         .map(|info| info.workspace_scope)
 }
 
+#[cfg(test)]
 fn engine_lock(config: &EngineConfig, verb: &str) -> anyhow::Result<InstanceLock> {
     InstanceLock::acquire(&config.data_dir).map_err(|err| {
         anyhow::anyhow!(
@@ -226,6 +149,7 @@ mod tests {
             edge_url: "http://127.0.0.1:1".into(),
             edge_token: None,
             ipc_port: 0,
+            peer_port: 0,
             default_harness: HarnessId::Mock,
             org_id: None,
             workos_client_id: Some("client_test".into()),
@@ -281,7 +205,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn logout_makes_the_next_engine_start_local() {
+    async fn legacy_session_file_still_starts_local_and_logout_clears_it() {
         let dir = tempfile::tempdir().unwrap();
         let config = config(dir.path());
         let session = dir.path().join("session.json");
@@ -290,10 +214,12 @@ mod tests {
             r#"{"refreshToken":"refresh-1","user":{"id":"user-1","email":"user@example.com"},"orgId":"org-1"}"#,
         )
         .unwrap();
+        // Zeronium is local-first with zero cloud accounts: even if a legacy
+        // session.json exists on disk, the engine always boots in Local scope.
         let before = Engine::build_auth(&config).await;
         assert_eq!(
             Engine::initial_workspace_scope(&before),
-            WorkspaceScope::Synced
+            WorkspaceScope::Local
         );
 
         logout(config.clone()).await.unwrap();

@@ -153,15 +153,15 @@ class MisbehaviourTests(unittest.TestCase):
 
     def test_a_run_that_never_takes_its_turn_is_ignored(self):
         fake = waiter(1, 1, **admit.MAX_RESERVATION)
-        snap = lambda: Snapshot([waiter(1, 1, **admit.MAX_RESERVATION), waiter(2, 2, linux=6)], [])  # noqa: E731
+        snap = lambda: Snapshot([waiter(1, 1, **admit.MAX_RESERVATION), waiter(2, 2, linux=8)], [])  # noqa: E731
         since = {}
         s = snap()
         admit.mark_unresponsive(2, s, self.BIG, since, now=1000)
-        self.assertFalse(decide(2, need(linux=6), s, self.BIG).admit)
+        self.assertFalse(decide(2, need(linux=8), s, self.BIG).admit)
         s = snap()
         admit.mark_unresponsive(2, s, self.BIG, since, now=1000 + admit.UNRESPONSIVE_GRACE + 1)
         self.assertTrue(s.waiters[0].ignored)
-        self.assertTrue(decide(2, need(linux=6), s, self.BIG).admit)
+        self.assertTrue(decide(2, need(linux=8), s, self.BIG).admit)
         self.assertEqual(fake.need, s.waiters[0].need)
 
     def test_a_run_that_cannot_start_yet_is_not_ignored(self):

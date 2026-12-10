@@ -74,43 +74,8 @@ struct Desktop {
 
 impl Desktop {
     fn start() -> Option<Rc<Self>> {
-        let install = zeron_update::detect_install();
-        if !install.supports_desktop_update() {
-            return None;
-        }
-        let data_dir = engine::data_dir()?;
-        zeron_update::set_app_version(APP_VERSION);
-        zeron_update::channel::set_data_dir(&data_dir);
-        if zeron_update::Channel::of_version(APP_VERSION) == Channel::Beta {
-            match zeron_update::channel::claim_for_beta_build(&data_dir, APP_VERSION) {
-                Ok(true) => eprintln!("zeron-zgx: updates: this computer now gets beta updates"),
-                Ok(false) => {}
-                Err(error) => eprintln!("zeron-zgx: updates: couldn't claim the beta channel: {error}"),
-            }
-        } else {
-            match zeron_update::channel::release_claim_for_stable_build(&data_dir) {
-                Ok(true) => eprintln!("zeron-zgx: updates: this computer now gets stable updates"),
-                Ok(false) => {}
-                Err(error) => eprintln!("zeron-zgx: updates: couldn't leave the beta channel: {error}"),
-            }
-        }
-        let edge = crate::auth::endpoint().edge;
-        let checker = {
-            let _runtime = tokio().enter();
-            Updater::spawn_desktop(edge.clone())
-        };
-        let blocker = install.desktop_update_blocker();
-        Some(Rc::new(Self {
-            install,
-            blocker,
-            automatic: zeron_update::desktop_auto_update_enabled(),
-            edge,
-            data_dir,
-            checker,
-            status: RefCell::default(),
-            flow: RefCell::new(Flow::Idle),
-            note: RefCell::default(),
-        }))
+        // Zeronium disables upstream zeron.sh auto-updates so builds are never overwritten (DIV-005).
+        None
     }
 
     fn self_updating(&self) -> bool {

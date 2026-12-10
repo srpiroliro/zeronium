@@ -789,15 +789,15 @@ local M = {}
 M.user = user
 M.account = {
 	on_user = function()
-		route.settings("profile")
+		route.settings("devices")
 	end,
 	user_open = function(): boolean
 		local c = route.current:get()
-		return c.name == "settings" and c.page == "profile"
+		return c.name == "settings" and c.page == "devices"
 	end,
 	on_settings = function()
 		local c = route.current:peek()
-		if c.name == "settings" and c.page ~= "profile" then
+		if c.name == "settings" and c.page ~= "devices" then
 			route.leave_settings()
 		else
 			route.settings(if c.name == "settings" then "general" else nil)
@@ -805,7 +805,7 @@ M.account = {
 	end,
 	settings_open = function(): boolean
 		local c = route.current:get()
-		return c.name == "settings" and c.page ~= "profile"
+		return c.name == "settings" and c.page ~= "devices"
 	end,
 }
 

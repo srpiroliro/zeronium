@@ -61,6 +61,7 @@ pub mod mcp_servers;
 mod hosted_models;
 mod model_catalogs;
 pub mod model_publish;
+pub mod peer_mesh;
 mod plugin_agents;
 pub mod plugins;
 pub mod profile;
@@ -160,6 +161,7 @@ pub struct EngineConfig {
     pub edge_url: String,
     pub edge_token: Option<String>,
     pub ipc_port: u16,
+    pub peer_port: u16,
     pub default_harness: HarnessId,
     pub org_id: Option<String>,
     pub workos_client_id: Option<String>,
@@ -191,6 +193,8 @@ pub struct EngineCore {
     workspace_scope: WorkspaceScope,
     auth: std::sync::Mutex<Option<Auth>>,
     links: std::sync::Mutex<Option<Arc<zeron_rpc::LinkCache>>>,
+    peer_node: std::sync::Mutex<Option<zeron_peer::PeerNode>>,
+    peer_mesh: std::sync::Mutex<Option<peer_mesh::PeerMesh>>,
     updater: std::sync::Mutex<Option<zeron_update::Updater>>,
     updater_wake: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     cloud: std::sync::Mutex<Option<runner::CloudRunner>>,
@@ -476,6 +480,8 @@ impl EngineCore {
             workspace_scope: profile.scope(),
             auth: std::sync::Mutex::new(None),
             links: std::sync::Mutex::new(None),
+            peer_node: std::sync::Mutex::new(None),
+            peer_mesh: std::sync::Mutex::new(None),
             updater: std::sync::Mutex::new(None),
             updater_wake: std::sync::Mutex::new(None),
             cloud: std::sync::Mutex::new(None),
@@ -539,6 +545,34 @@ impl EngineCore {
 
     pub fn links(&self) -> Option<Arc<zeron_rpc::LinkCache>> {
         self.links
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn set_peer_node(&self, node: zeron_peer::PeerNode) {
+        *self
+            .peer_node
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(node);
+    }
+
+    pub fn peer_node(&self) -> Option<zeron_peer::PeerNode> {
+        self.peer_node
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn set_peer_mesh(&self, mesh: peer_mesh::PeerMesh) {
+        *self
+            .peer_mesh
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(mesh);
+    }
+
+    pub fn peer_mesh(&self) -> Option<peer_mesh::PeerMesh> {
+        self.peer_mesh
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
@@ -631,6 +665,9 @@ impl EngineCore {
         if let Some(links) = self.links() {
             rpc = rpc.with_links(links);
         }
+        if let Some(peer_node) = self.peer_node() {
+            rpc = rpc.with_peer_node(peer_node);
+        }
         if let Some(updater) = self.updater() {
             rpc = rpc.with_updater(updater);
         }
@@ -676,6 +713,18 @@ impl EngineCore {
     }
 
     pub async fn shutdown(&self) {
+        if let Some(mesh) = self
+            .peer_mesh
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            mesh.shutdown();
+        }
+        self.peer_node
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         self.cloud
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -858,61 +907,16 @@ impl Engine {
         Auth::new(auth_config)
     }
 
-    pub fn initial_workspace_scope(auth: &Auth) -> WorkspaceScope {
-        if auth.is_runner() {
-            WorkspaceScope::Synced
-        } else if !auth.workos_enabled() {
-            WorkspaceScope::Development
-        } else if auth.loaded_workos_session() && !auth.keeps_chats_local() {
-            WorkspaceScope::Synced
-        } else {
-            WorkspaceScope::Local
-        }
+    pub fn initial_workspace_scope(_auth: &Auth) -> WorkspaceScope {
+        WorkspaceScope::Local
     }
 
     pub fn resolve_profile(
         config: &EngineConfig,
-        auth: &Auth,
-        scope: WorkspaceScope,
+        _auth: &Auth,
+        _scope: WorkspaceScope,
     ) -> Result<Option<EngineProfile>, EngineError> {
-        match scope {
-            WorkspaceScope::Local => EngineProfile::local(&config.data_dir).map(Some),
-            WorkspaceScope::Development => {
-                let dev_token_org = config
-                    .edge_token
-                    .as_deref()
-                    .and_then(|token| token.split_once('@'))
-                    .map(|(_, org)| org.to_string())
-                    .filter(|org| !org.is_empty());
-                let org_id = dev_token_org
-                    .or(config.org_id.clone())
-                    .unwrap_or_else(|| env_or("ZERON_ORG_ID", DEFAULT_ORG_ID));
-                let user_id = auth
-                    .user_id()
-                    .unwrap_or_else(|| env_or("ZERON_USER_ID", DEFAULT_USER_ID));
-                Ok(Some(EngineProfile::development(
-                    &config.data_dir,
-                    &org_id,
-                    &user_id,
-                )))
-            }
-            WorkspaceScope::Synced => {
-                let state = auth.state();
-                let Some(user) = state.user() else {
-                    return Err(EngineError::Other(
-                        "captured synced session no longer exposes its user identity".into(),
-                    ));
-                };
-                let Some(org_id) = state.org_id() else {
-                    return Ok(None);
-                };
-                Ok(Some(EngineProfile::synced(
-                    &config.data_dir,
-                    org_id,
-                    &user.id,
-                )))
-            }
-        }
+        EngineProfile::local(&config.data_dir).map(Some)
     }
 
     pub fn engine_info(
@@ -941,7 +945,7 @@ impl Engine {
         auth: Auth,
         profile: EngineProfile,
     ) -> anyhow::Result<EngineRuntime> {
-        Self::assemble_runtime_inner(config, auth, profile, None).await
+        Self::assemble_runtime_inner(config, auth, profile, None, None, None).await
     }
 
     pub async fn assemble_runtime_with_lock(
@@ -950,7 +954,25 @@ impl Engine {
         profile: EngineProfile,
         lock: InstanceLock,
     ) -> anyhow::Result<EngineRuntime> {
-        Self::assemble_runtime_inner(config, auth, profile, Some(lock)).await
+        Self::assemble_runtime_inner(config, auth, profile, Some(lock), None, None).await
+    }
+
+    pub async fn assemble_runtime_with_peer_config(
+        config: &EngineConfig,
+        auth: Auth,
+        profile: EngineProfile,
+        registry: Arc<HarnessRegistry>,
+        peer_config: zeron_peer::PeerNodeConfig,
+    ) -> anyhow::Result<EngineRuntime> {
+        Self::assemble_runtime_inner(
+            config,
+            auth,
+            profile,
+            None,
+            Some(registry),
+            Some(peer_config),
+        )
+        .await
     }
 
     async fn assemble_runtime_inner(
@@ -958,35 +980,15 @@ impl Engine {
         auth: Auth,
         profile: EngineProfile,
         lock: Option<InstanceLock>,
+        registry_override: Option<Arc<HarnessRegistry>>,
+        peer_config_override: Option<zeron_peer::PeerNodeConfig>,
     ) -> anyhow::Result<EngineRuntime> {
-        let edge_enabled = match profile.scope() {
-            WorkspaceScope::Local => false,
-            WorkspaceScope::Synced => {
-                let auth_probe = auth.clone();
-                tokio::spawn(async move {
-                    let _ = auth_probe.access_token().await;
-                });
-                true
-            }
-            WorkspaceScope::Development => config
-                .edge_token
-                .as_deref()
-                .is_some_and(|token| !token.trim().is_empty()),
-        };
-        if edge_enabled {
-            zeron_sync::net_path::spawn_path_monitor();
-        }
-        let device_id = load_or_create_device_id(profile.device_root())?;
-        let edge = edge_enabled.then(|| {
-            EdgeConfig::new(config.edge_url.clone(), Arc::new(auth.clone())).with_device(device_id)
-        });
+        // Zeronium operates strictly local-first + direct P2P with zero Zeron Cloud/Edge relays.
+        zeron_sync::net_path::spawn_path_monitor();
+        let edge: Option<EdgeConfig> = None;
 
-        let preview_org = profile.org_id().to_string();
         let device_root = profile.device_root().to_path_buf();
-        let registry = Arc::new(default_registry());
-        if auth.runner_identity().is_some() {
-            registry.expect_run_environment();
-        }
+        let registry = registry_override.unwrap_or_else(|| Arc::new(default_registry()));
         let core = match lock {
             Some(lock) => EngineCore::assemble_with_profile_locked(
                 profile,
@@ -1006,69 +1008,8 @@ impl Engine {
         core.registry
             .set_commit_credit(Arc::new(commit_credit::CommitCredit::open(
                 &config.data_dir,
-                runner::is_cloud_platform(),
+                false,
             )));
-        if let Some(identity) = auth.runner_identity() {
-            if runner::is_cloud_platform()
-                && let Some((dir, (major, minor, patch))) = zeron_harness::newest_node_dir()
-            {
-                tracing::info!(dir = %dir.display(), version = %format!("{major}.{minor}.{patch}"),
-                    "agents run on the machine's newest Node");
-                zeron_harness::prefer_node_dir(dir);
-            }
-            let tokens: Arc<dyn zeron_rpc::TokenSource> = Arc::new(auth.clone());
-            wake_trace::report_to(identity.edge_url(), tokens.clone());
-            let broker = credentials::CredentialBroker::new(
-                credentials::BrokerConfig::detect(&device_root),
-                identity.clone(),
-                tokens.clone(),
-            );
-            core.registry.set_run_environment(Arc::new(broker.clone()));
-            broker.start();
-            let publisher = model_publish::ModelPublisher::new(
-                &core.registry,
-                Arc::new(model_publish::EdgeSink::new(
-                    identity.edge_url(),
-                    tokens.clone(),
-                )),
-            );
-            core.registry
-                .set_catalog_publisher(Arc::new(publisher.clone()));
-            publisher.prime();
-            let sessions = core.sessions.clone();
-            let commands = core.commands.clone();
-            let activity = runner::RelayActivity::default();
-            let heartbeat = runner::spawn_heartbeat(
-                identity.edge_url(),
-                tokens,
-                Arc::new(move || {
-                    let mut counts = sessions.run_counts();
-                    counts.background += commands.running();
-                    counts
-                }),
-                Arc::new(cloud_disk::machine_usage),
-                activity.clone(),
-                runner::HEARTBEAT_INTERVAL,
-                runner::HEARTBEAT_BUSY_INTERVAL,
-            );
-            if runner::session().is_some()
-                && let Err(err) = core.doc_host.enqueue_wakeup("*")
-            {
-                tracing::warn!(error = %err, "runner: couldn't schedule the hosted chats' reconcile");
-            }
-            if let Some(session) = runner::session()
-                && session.repo.is_some()
-            {
-                runner::begin_setup();
-                let broker = broker.clone();
-                tokio::spawn(async move {
-                    if let Err(err) = runner::prepare_checkout(session, Some(&broker)).await {
-                        tracing::error!(error = %err, "runner: session checkout failed");
-                    }
-                });
-            }
-            core.set_cloud(runner::CloudRunner::new(broker, activity, heartbeat));
-        }
         let preview_chats = core.workspace.watch_chats();
         let preview_device = core.device_id.clone();
         let preview_terminals = core.terminals.clone();
@@ -1114,124 +1055,82 @@ impl Engine {
                 }
             });
         }
-        let preview_signaling = edge_enabled.then(|| zeron_preview::signaling::Config {
-            edge_url: config.edge_url.clone(),
-            org_id: preview_org,
-            tokens: Arc::new(auth.clone()),
-        });
         tokio::task::yield_now().await;
-        core.previews.start(projects, preview_signaling).await?;
-        let quiescent = core.update_quiescence(runner::is_cloud_platform());
-        core.harness_updates.set_compatibility_feed(format!(
-            "{}/releases/harness-compatibility.json",
-            config.edge_url.trim_end_matches('/')
-        ));
-        zeron_update::channel::set_data_dir(&config.data_dir);
-        let updater = zeron_update::Updater::spawn(config.edge_url.clone(), Some(quiescent));
-        updater.follow_wakes(zeron_sync::wake::subscribe());
-        let version_change_docs = core.doc_host.downgrade();
-        let version_change_registry = core.workspace.downgrade();
-        zeron_update::set_before_restart(move || {
-            let (Some(version_change_docs), Some(version_change_registry)) =
-                (version_change_docs.upgrade(), version_change_registry.upgrade())
-            else {
-                return;
-            };
-            version_change_docs.store().stop_snapshot_deltas();
-            version_change_registry.flush();
-            version_change_docs.prepare_for_version_change();
-        });
-        if let Some(mut token_changes) = edge
-            .as_ref()
-            .filter(|_| !runner::is_cloud_platform())
-            .and_then(EdgeConfig::token_changes)
-        {
-            let updater_for_tokens = updater.clone();
-            let wake = tokio::spawn(async move {
-                while token_changes.changed().await.is_ok() {
-                    updater_for_tokens.check_now();
-                }
-            });
-            core.set_updater_wake(wake);
-        }
-        core.set_updater(updater);
-        tracing::info!(device_id = %core.device_id, "engine core assembled");
-        if !runner::is_cloud_platform() {
-            zeron_harness::acp::prewarm_managed_adapters();
-        }
+        core.previews.start(projects, None).await?;
 
-        let host_relay = edge.as_ref().map(|edge| {
-            let mut link_config =
-                zeron_rpc::LinkCacheConfig::new(edge.url.clone(), Arc::new(auth.clone()));
-            let workspace_for_liveness = core.workspace.clone();
-            link_config.liveness = Some(Arc::new(move |device_id: &str| {
-                workspace_for_liveness.peer_liveness(device_id)
-            }));
-            let (proof_dir, proof_device) = (config.data_dir.clone(), core.device_id.clone());
-            link_config.caller_proof = Some(Arc::new(move |target: &str, conn_id: &str, ts: i64| {
-                let (key, signature) =
-                    plugins::signing::device_link_proof(&proof_dir, target, conn_id, ts)?;
-                Some(zeron_rpc::CallerProof { device: proof_device.clone(), key, signature })
-            }));
-            let links = zeron_rpc::LinkCache::new(link_config);
-            let links_for_presence = links.clone();
-            core.workspace
-                .set_peer_alive_hook(Arc::new(move |device_id: &str| {
-                    links_for_presence.reset_cooldown(device_id);
-                }));
-            core.set_links(links);
-            core.start_host_relay(&edge.url)
+        // Direct P2P transport node (mTLS QUIC + TLS/TCP fallback, multi-route LAN + Tailscale).
+        let peer_cfg = peer_config_override.unwrap_or_else(|| {
+            let mut cfg = zeron_peer::PeerNodeConfig::new(
+                device_root.clone(),
+                core.device_id.clone(),
+                local_device_name(&core.device_id),
+                runner::device_platform(),
+            );
+            cfg.port = config.peer_port;
+            cfg
         });
+        let peer_node = match zeron_peer::PeerNode::start(peer_cfg.clone()).await {
+            Ok(node) => node,
+            Err(err) if peer_cfg.port != 0 => {
+                tracing::warn!(
+                    port = peer_cfg.port,
+                    error = %err,
+                    "preferred peer port unavailable; falling back to ephemeral port"
+                );
+                let mut fallback = peer_cfg;
+                fallback.port = 0;
+                zeron_peer::PeerNode::start(fallback).await?
+            }
+            Err(err) => return Err(err),
+        };
+        let links = zeron_rpc::LinkCache::from_peer_node(peer_node.clone());
+        let links_for_presence = links.clone();
+        core.workspace
+            .set_peer_alive_hook(Arc::new(move |device_id: &str| {
+                links_for_presence.reset_cooldown(device_id);
+            }));
+        core.set_links(links);
+        core.set_peer_node(peer_node.clone());
+        let rpc_service: Arc<dyn RpcService> = core.rpc_service();
+        let mesh = peer_mesh::PeerMesh::start(
+            peer_node,
+            core.workspace.clone(),
+            core.doc_host.clone(),
+            core.previews.clone(),
+            core.terminals.clone(),
+            rpc_service,
+        );
+        core.set_peer_mesh(mesh);
+
+        tracing::info!(
+            device_id = %core.device_id,
+            peer_port = core.peer_node().map(|n| n.port()).unwrap_or(0),
+            "engine core assembled (direct P2P mode)"
+        );
+        zeron_harness::acp::prewarm_managed_adapters();
 
         let notifier = desktop_notify::enabled()
             .then(|| desktop_notify::spawn(&core, config.data_dir.clone()));
         Ok(EngineRuntime {
             core,
-            host_relay: std::sync::Mutex::new(host_relay),
+            host_relay: std::sync::Mutex::new(None),
             notifier: std::sync::Mutex::new(notifier),
         })
     }
 
     pub async fn run(self) -> anyhow::Result<()> {
-        let mut config = self.config;
+        let config = self.config;
         tracing::info!(data_dir = %config.data_dir.display(), "engine starting");
         sessions::expect_ipc_port(true);
 
         std::fs::create_dir_all(&config.data_dir)?;
-        update_trial::boot(&config.data_dir)?;
-        if let Some(identity) = runner::bootstrap(&config.data_dir, &config.edge_url).await? {
-            wake_trace::enable(&config.data_dir);
-            if identity.edge_url() != config.edge_url.trim_end_matches('/') {
-                tracing::info!(edge = %identity.edge_url(), "runner: using the edge this device enrolled with");
-                config.edge_url = identity.edge_url().to_string();
-            }
-            tracing::info!(device = %identity.device_id(), org = %identity.org_id(),
-                platform = %runner::device_platform(), "runner: Cloud device mode");
-            let session = runner::CloudSession::resolve(&config.data_dir);
-            if let Some(session) = &session {
-                tracing::info!(chat = %session.chat_id, account = %session.account,
-                    "runner: Cloud session machine");
-            }
-            runner::set_session(session);
-            wake_update::arm();
-        }
         let auth = Self::build_auth(&config).await;
         let mut auth_state = auth.watch_state();
         let workspace_scope = Self::initial_workspace_scope(&auth);
-        let mut profile = Self::resolve_profile(&config, &auth, workspace_scope)?;
-        let _refresh_loop = auth.spawn_refresh_loop();
-
-        if workspace_scope == WorkspaceScope::Synced && profile.is_none() {
-            terminal_sign_in(&auth).await?;
-            profile = Self::resolve_profile(&config, &auth, workspace_scope)?;
-        }
-        let profile = profile
-            .ok_or_else(|| EngineError::Other("synced workspace profile is not ready".into()))?;
+        let profile = Self::resolve_profile(&config, &auth, workspace_scope)?
+            .ok_or_else(|| EngineError::Other("local workspace profile is not ready".into()))?;
 
         let runtime = Self::assemble_runtime(&config, auth, profile).await?;
-        if let Some(updater) = runtime.core().updater() {
-            updater.restart_when_superseded();
-        }
 
         let (stop_tx, mut stop_rx) = tokio::sync::mpsc::unbounded_channel();
         let service: Arc<dyn RpcService> = Arc::new(HeadlessRpc {

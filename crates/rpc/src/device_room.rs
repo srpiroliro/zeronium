@@ -816,6 +816,7 @@ struct DialState {
 
 pub struct LinkCache {
     config: LinkCacheConfig,
+    peer_pool: Option<Arc<crate::PeerRpcPool>>,
     revoked: AtomicBool,
     links: Mutex<HashMap<String, Arc<DeviceLink>>>,
     linked: Arc<tokio::sync::Notify>,
@@ -830,9 +831,25 @@ impl Drop for LinkCache {
 }
 
 impl LinkCache {
+    /// Create a direct P2P `LinkCache` backed by `zeron_peer::PeerNode` (zero centralized relay).
+    pub fn from_peer_node(node: zeron_peer::PeerNode) -> Arc<Self> {
+        let pool = crate::PeerRpcPool::new(node);
+        let dummy = LinkCacheConfig::new(String::new(), Arc::new(StaticToken(String::new())));
+        Arc::new(Self {
+            config: dummy,
+            peer_pool: Some(pool),
+            revoked: AtomicBool::new(false),
+            links: Mutex::new(HashMap::new()),
+            linked: Arc::new(tokio::sync::Notify::new()),
+            dial_state: Mutex::new(HashMap::new()),
+            dial_locks: Mutex::new(HashMap::new()),
+        })
+    }
+
     pub fn new(config: LinkCacheConfig) -> Arc<Self> {
         let cache = Arc::new(Self {
             config,
+            peer_pool: None,
             revoked: AtomicBool::new(false),
             links: Mutex::new(HashMap::new()),
             linked: Arc::new(tokio::sync::Notify::new()),
@@ -895,6 +912,9 @@ impl LinkCache {
     }
 
     pub async fn client(self: &Arc<Self>, device_id: &str) -> Result<Arc<RpcClient>, RpcError> {
+        if let Some(pool) = &self.peer_pool {
+            return pool.client(device_id).await;
+        }
         if self.revoked.load(Ordering::Acquire) {
             return Err(RpcError::Transport("not signed in".into()));
         }
@@ -974,21 +994,37 @@ impl LinkCache {
     }
 
     pub fn invalidate(&self, device_id: &str) {
+        if let Some(pool) = &self.peer_pool {
+            pool.invalidate(device_id);
+            return;
+        }
         lock(&self.links).remove(device_id);
     }
 
     pub fn disconnect_all(&self) {
+        if let Some(pool) = &self.peer_pool {
+            pool.disconnect_all();
+            return;
+        }
         self.revoked.store(true, Ordering::Release);
         lock(&self.links).clear();
         lock(&self.dial_state).clear();
     }
 
     pub fn close_all(&self) {
+        if let Some(pool) = &self.peer_pool {
+            pool.disconnect_all();
+            return;
+        }
         lock(&self.links).clear();
         lock(&self.dial_state).clear();
     }
 
     pub fn reset_cooldown(&self, device_id: &str) {
+        if let Some(pool) = &self.peer_pool {
+            pool.reset_cooldown(device_id);
+            return;
+        }
         if lock(&self.dial_state).remove(device_id).is_some() {
             tracing::info!(device = %device_id, "peer: cooldown cleared (peer is alive)");
         }

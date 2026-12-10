@@ -6,6 +6,7 @@ pub mod crash;
 pub mod engine_commands;
 pub mod ipc_cli;
 pub mod mcp_cli;
+pub mod peer_cli;
 pub mod plugin_cli;
 
 pub use engine_commands::run_engine_command;
@@ -26,6 +27,7 @@ pub fn engine_config_from_env() -> zeron_engine::EngineConfig {
         data_dir: paths::data_dir(),
         edge_url: edge_url_from_env(),
         ipc_port: zeron_cli::ipc_port_from_env(),
+        peer_port: zeron_cli::peer_port_from_env(),
         default_harness: harness_from_env(),
         org_id: std::env::var("ZERON_ORG_ID").ok(),
         workos_client_id: workos_client_id_from_env(&edge_token),

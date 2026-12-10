@@ -1,0 +1,792 @@
+//! Direct P2P transport layer for `zeron-client` (mobile / remote client core).
+//!
+//! Speaks the exact same wire protocols as `zeron-engine`'s `PeerMesh`:
+//! - `StreamKind::Rpc`      -> `zeron_rpc::LinkCache::from_peer_node`
+//! - `StreamKind::Registry` -> pairwise HLC `RegistryDoc` sync (`RegistrySyncMsg`)
+//! - `StreamKind::Doc`      -> bidirectional Loro `SessionDoc` VV delta sync
+//! - `StreamKind::Terminal` -> `zeron_term_link::remote::Direct` over direct QUIC/TLS
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use tokio::io::AsyncWriteExt;
+use tokio::sync::{Notify, watch};
+use tokio_util::sync::CancellationToken;
+use zeron_doc::SessionDoc;
+use zeron_peer::stream::{FrameReader, read_frame, write_frame};
+use zeron_peer::{PeerEvent, PeerNode, PeerNodeConfig, PeerStream, StreamKind};
+use zeron_preview::mux::BoxIo;
+use zeron_term_link::remote::Direct;
+
+use crate::client::ClientInner;
+use crate::live::room::Persister;
+use crate::{lock, now_ms};
+
+const PRESENCE_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
+const REGISTRY_FALLBACK_DELAY: Duration = Duration::from_millis(350);
+
+const DOC_FRAME_VV: u8 = 0x01;
+const DOC_FRAME_DELTA: u8 = 0x02;
+const BLOB_STATUS_OK: u8 = 0x00;
+const BLOB_STATUS_ERR: u8 = 0x01;
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "camelCase")]
+enum RegistrySyncMsg {
+    Digest { clocks: HashMap<String, String> },
+    Ops { ops: Vec<zeron_doc::RowOp> },
+}
+
+fn row_op_key(op: &zeron_doc::RowOp) -> String {
+    format!("{}\0{}", op.kind, op.id)
+}
+
+fn row_op_max_clock(op: &zeron_doc::RowOp) -> String {
+    let mut best = op.hlc.as_str();
+    if let Some(clocks) = &op.clocks {
+        for c in clocks.values() {
+            if c.as_str() > best {
+                best = c.as_str();
+            }
+        }
+    }
+    best.to_string()
+}
+
+fn merge_peer_clock(known: &mut HashMap<String, String>, key: String, clock: String) {
+    match known.get_mut(&key) {
+        Some(existing) if clock > *existing => *existing = clock,
+        Some(_) => {}
+        None => {
+            known.insert(key, clock);
+        }
+    }
+}
+
+fn record_ops_in_known(known: &mut HashMap<String, String>, ops: &[zeron_doc::RowOp]) {
+    for op in ops {
+        merge_peer_clock(known, row_op_key(op), row_op_max_clock(op));
+    }
+}
+
+/// Adapts `PeerNode` to `zeron_term_link::remote::Direct` so mobile terminals open
+/// `StreamKind::Terminal` directly over mTLS QUIC / TLS-TCP without any signaling server.
+pub(crate) struct DirectPeerTerminal {
+    node: PeerNode,
+    changed: Arc<Notify>,
+}
+
+impl DirectPeerTerminal {
+    pub(crate) fn new(node: PeerNode, changed: Arc<Notify>) -> Self {
+        Self { node, changed }
+    }
+}
+
+#[async_trait::async_trait]
+impl Direct for DirectPeerTerminal {
+    async fn ready(&self, device: &str) -> bool {
+        self.node.is_online(device)
+    }
+
+    async fn open(&self, device: &str, service: &str) -> anyhow::Result<BoxIo> {
+        let (kind, tag) = if let Some(term_id) = service.strip_prefix("terminal/") {
+            (StreamKind::Terminal, term_id)
+        } else {
+            (StreamKind::Preview, service)
+        };
+        let stream = self.node.open_stream(device, kind, tag).await?;
+        Ok(Box::new(stream))
+    }
+
+    async fn changed(&self) {
+        self.changed.notified().await;
+    }
+}
+
+struct RegisteredDoc {
+    host_device: String,
+    doc: Arc<SessionDoc>,
+    persister: Arc<Persister>,
+    on_applied: Arc<dyn Fn() + Send + Sync>,
+    on_status: Arc<dyn Fn() + Send + Sync>,
+}
+
+pub(crate) struct ClientPeerMesh {
+    node: PeerNode,
+    weak_inner: Weak<ClientInner>,
+    stop: CancellationToken,
+    stream_gen: AtomicU64,
+    registry_changed: watch::Sender<u64>,
+    terminal_changed: Arc<Notify>,
+    online_peers: Mutex<HashMap<String, i64>>,
+    remote_previews: Mutex<HashMap<String, Vec<zeron_proto::PreviewService>>>,
+    registry_streams: Mutex<HashMap<String, (u64, CancellationToken)>>,
+    doc_streams: Mutex<HashMap<(String, String), (u64, CancellationToken)>>,
+    registered_docs: Mutex<HashMap<String, RegisteredDoc>>,
+}
+
+impl ClientPeerMesh {
+    pub(crate) fn start(inner: &Arc<ClientInner>) -> anyhow::Result<Arc<Self>> {
+        let mut cfg = PeerNodeConfig::new(
+            inner.config.data_dir.clone(),
+            inner.config.device_id.clone(),
+            inner.config.device_name.clone(),
+            inner.config.platform.clone(),
+        );
+        // Mobile clients use an ephemeral listening port to avoid conflicts and OS restrictions.
+        cfg.port = 0;
+
+        // Start PeerNode on the client's dedicated background runtime so Client::new
+        // works safely both from synchronous FFI threads and from inside a Tokio runtime.
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        crate::runtime::shared().spawn(async move {
+            let _ = tx.send(PeerNode::start(cfg).await);
+        });
+        let node = rx
+            .recv()
+            .map_err(|_| anyhow::anyhow!("peer node startup task dropped"))??;
+        let (registry_changed, _) = watch::channel(0u64);
+        let mesh = Arc::new(Self {
+            node: node.clone(),
+            weak_inner: Arc::downgrade(inner),
+            stop: inner.cancel.child_token(),
+            stream_gen: AtomicU64::new(1),
+            registry_changed,
+            terminal_changed: Arc::new(Notify::new()),
+            online_peers: Mutex::new(HashMap::new()),
+            remote_previews: Mutex::new(HashMap::new()),
+            registry_streams: Mutex::new(HashMap::new()),
+            doc_streams: Mutex::new(HashMap::new()),
+            registered_docs: Mutex::new(HashMap::new()),
+        });
+
+        // Dispatch incoming streams (Registry / Doc) from remote peers.
+        {
+            let mesh_in = mesh.clone();
+            node.set_stream_handler(Arc::new(move |peer_id, kind, tag, stream| {
+                let mesh_in = mesh_in.clone();
+                Box::pin(async move {
+                    mesh_in.dispatch_incoming(peer_id, kind, tag, stream);
+                })
+            }));
+        }
+
+        // Event loop: peer online/offline, route switching, wake doc.
+        {
+            let mesh_ev = mesh.clone();
+            crate::runtime::shared().spawn(async move {
+                mesh_ev.run_event_loop().await;
+            });
+        }
+
+        // Periodic presence heartbeat for connected peers.
+        {
+            let mesh_hb = mesh.clone();
+            let stop = mesh.stop.child_token();
+            crate::runtime::shared().spawn(async move {
+                let mut tick = tokio::time::interval(PRESENCE_REFRESH_INTERVAL);
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    tokio::select! {
+                        _ = stop.cancelled() => break,
+                        _ = tick.tick() => {
+                            mesh_hb.refresh_presence();
+                        }
+                    }
+                }
+            });
+        }
+
+        Ok(mesh)
+    }
+
+    pub(crate) fn node(&self) -> &PeerNode {
+        &self.node
+    }
+
+    pub(crate) fn direct_terminal(&self) -> Arc<dyn Direct> {
+        Arc::new(DirectPeerTerminal::new(
+            self.node.clone(),
+            self.terminal_changed.clone(),
+        ))
+    }
+
+    pub(crate) fn presence(&self) -> HashMap<String, i64> {
+        lock(&self.online_peers).clone()
+    }
+
+    pub(crate) fn notify_registry_written(&self) {
+        self.registry_changed.send_modify(|v| *v = v.wrapping_add(1));
+    }
+
+    pub(crate) fn kick(&self) {
+        self.node.notify_network_changed();
+    }
+
+    pub(crate) fn warm_peer(&self, device_id: &str) {
+        if !self.node.is_online(device_id) {
+            self.node.retry_peer(device_id);
+        }
+    }
+
+    pub(crate) fn remote_previews(&self) -> HashMap<String, Vec<zeron_proto::PreviewService>> {
+        lock(&self.remote_previews).clone()
+    }
+
+    pub(crate) async fn fetch_blob(&self, device_id: &str, blob_ref: &str) -> Result<Vec<u8>, String> {
+        let mut stream = self
+            .node
+            .open_stream(device_id, StreamKind::Blob, blob_ref)
+            .await
+            .map_err(|e| e.to_string())?;
+        let frame = read_frame(&mut stream)
+            .await
+            .map_err(|e| format!("blob read failed: {e}"))?;
+        if frame.is_empty() {
+            return Err("empty blob response".into());
+        }
+        match frame[0] {
+            BLOB_STATUS_OK => Ok(frame[1..].to_vec()),
+            BLOB_STATUS_ERR => Err(String::from_utf8_lossy(&frame[1..]).into_owned()),
+            other => Err(format!("unknown blob status byte: {other}")),
+        }
+    }
+
+    pub(crate) async fn open_preview_stream(
+        &self,
+        device_id: &str,
+        service: &str,
+    ) -> anyhow::Result<PeerStream> {
+        self.node
+            .open_stream(device_id, StreamKind::Preview, service)
+            .await
+            .map_err(|e| anyhow::anyhow!(e.to_string()))
+    }
+
+    pub(crate) fn shutdown(&self) {
+        self.stop.cancel();
+        for (_, (_, tok)) in lock(&self.registry_streams).drain() {
+            tok.cancel();
+        }
+        for (_, (_, tok)) in lock(&self.doc_streams).drain() {
+            tok.cancel();
+        }
+        self.node.shutdown();
+    }
+
+    pub(crate) fn register_doc(
+        self: &Arc<Self>,
+        host_device: String,
+        chat_id: String,
+        doc: Arc<SessionDoc>,
+        persister: Arc<Persister>,
+        on_applied: Arc<dyn Fn() + Send + Sync>,
+        on_status: Arc<dyn Fn() + Send + Sync>,
+    ) {
+        {
+            let mut map = lock(&self.registered_docs);
+            map.insert(
+                chat_id.clone(),
+                RegisteredDoc {
+                    host_device: host_device.clone(),
+                    doc,
+                    persister,
+                    on_applied,
+                    on_status,
+                },
+            );
+        }
+        self.ensure_doc_sync(&host_device, &chat_id);
+    }
+
+    pub(crate) fn unregister_doc(&self, chat_id: &str) {
+        lock(&self.registered_docs).remove(chat_id);
+        let mut streams = lock(&self.doc_streams);
+        let keys: Vec<(String, String)> = streams
+            .keys()
+            .filter(|(_, c)| c == chat_id)
+            .cloned()
+            .collect();
+        for key in keys {
+            if let Some((_, tok)) = streams.remove(&key) {
+                tok.cancel();
+            }
+        }
+    }
+
+    pub(crate) fn ensure_doc_sync(self: &Arc<Self>, host_device: &str, chat_id: &str) {
+        if !self.node.is_online(host_device) {
+            return;
+        }
+        let key = (host_device.to_owned(), chat_id.to_owned());
+        let (my_gen, token) = {
+            let mut map = lock(&self.doc_streams);
+            if map.get(&key).is_some_and(|(_, t)| !t.is_cancelled()) {
+                return;
+            }
+            let id = self.stream_gen.fetch_add(1, Ordering::Relaxed);
+            let tok = self.stop.child_token();
+            map.insert(key.clone(), (id, tok.clone()));
+            (id, tok)
+        };
+
+        let mesh = self.clone();
+        let peer_id = host_device.to_owned();
+        let chat = chat_id.to_owned();
+        crate::runtime::shared().spawn(async move {
+            let stream = tokio::select! {
+                _ = token.cancelled() => None,
+                res = mesh.node.open_stream(&peer_id, StreamKind::Doc, &chat) => res.ok(),
+            };
+            if let Some(stream) = stream {
+                mesh.run_doc_stream(peer_id.clone(), chat.clone(), stream, token.clone())
+                    .await;
+            }
+            let mut map = lock(&mesh.doc_streams);
+            if map
+                .get(&(peer_id.clone(), chat.clone()))
+                .is_some_and(|(g, _)| *g == my_gen)
+            {
+                map.remove(&(peer_id, chat));
+            }
+        });
+    }
+
+    fn dispatch_incoming(
+        self: &Arc<Self>,
+        peer_id: String,
+        kind: StreamKind,
+        tag: String,
+        stream: PeerStream,
+    ) {
+        match kind {
+            StreamKind::Registry => {
+                self.accept_registry_stream(peer_id, stream);
+            }
+            StreamKind::Doc => {
+                let key = (peer_id.clone(), tag.clone());
+                let my_gen = self.stream_gen.fetch_add(1, Ordering::Relaxed);
+                let token = self.stop.child_token();
+                {
+                    let mut map = lock(&self.doc_streams);
+                    if let Some((_, prev)) = map.insert(key.clone(), (my_gen, token.clone())) {
+                        prev.cancel();
+                    }
+                }
+                let mesh = self.clone();
+                crate::runtime::shared().spawn(async move {
+                    mesh.run_doc_stream(peer_id, tag, stream, token).await;
+                    let mut map = lock(&mesh.doc_streams);
+                    if map.get(&key).is_some_and(|(g, _)| *g == my_gen) {
+                        map.remove(&key);
+                    }
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn accept_registry_stream(self: &Arc<Self>, peer_id: String, stream: PeerStream) {
+        let my_gen = self.stream_gen.fetch_add(1, Ordering::Relaxed);
+        let token = self.stop.child_token();
+        {
+            let mut map = lock(&self.registry_streams);
+            if let Some((_, prev)) = map.insert(peer_id.clone(), (my_gen, token.clone())) {
+                prev.cancel();
+            }
+        }
+        let mesh = self.clone();
+        crate::runtime::shared().spawn(async move {
+            mesh.run_registry_stream(peer_id.clone(), stream, token).await;
+            let mut map = lock(&mesh.registry_streams);
+            if map.get(&peer_id).is_some_and(|(g, _)| *g == my_gen) {
+                map.remove(&peer_id);
+            }
+        });
+    }
+
+    fn start_outbound_registry_stream(self: &Arc<Self>, peer_id: String) {
+        let my_gen = self.stream_gen.fetch_add(1, Ordering::Relaxed);
+        let token = self.stop.child_token();
+        {
+            let mut map = lock(&self.registry_streams);
+            if let Some((_, prev)) = map.insert(peer_id.clone(), (my_gen, token.clone())) {
+                prev.cancel();
+            }
+        }
+        let mesh = self.clone();
+        crate::runtime::shared().spawn(async move {
+            let stream = tokio::select! {
+                _ = token.cancelled() => None,
+                res = mesh.node.open_stream(&peer_id, StreamKind::Registry, "registry1") => res.ok(),
+            };
+            if let Some(stream) = stream {
+                mesh.run_registry_stream(peer_id.clone(), stream, token).await;
+            }
+            let mut map = lock(&mesh.registry_streams);
+            if map.get(&peer_id).is_some_and(|(g, _)| *g == my_gen) {
+                map.remove(&peer_id);
+            }
+        });
+    }
+
+    fn cancel_peer_streams(&self, peer_id: &str) {
+        if let Some((_, tok)) = lock(&self.registry_streams).remove(peer_id) {
+            tok.cancel();
+        }
+        let mut docs = lock(&self.doc_streams);
+        let keys: Vec<(String, String)> = docs
+            .keys()
+            .filter(|(p, _)| p == peer_id)
+            .cloned()
+            .collect();
+        for key in keys {
+            if let Some((_, tok)) = docs.remove(&key) {
+                tok.cancel();
+            }
+        }
+    }
+
+    fn refresh_presence(&self) {
+        let now = now_ms();
+        let snapshot = {
+            let mut map = lock(&self.online_peers);
+            for ts in map.values_mut() {
+                *ts = now;
+            }
+            map.clone()
+        };
+        if let Some(inner) = self.weak_inner.upgrade() {
+            inner.workspace.replace_presence(snapshot);
+            inner.recompute_workspace();
+        }
+    }
+
+    fn on_peer_connected(self: &Arc<Self>, device_id: &str) {
+        let now = now_ms();
+        let snapshot = {
+            let mut map = lock(&self.online_peers);
+            map.insert(device_id.to_owned(), now);
+            map.clone()
+        };
+        self.terminal_changed.notify_waiters();
+        if let Some(inner) = self.weak_inner.upgrade() {
+            inner.workspace.replace_presence(snapshot);
+            if let Some(live) = inner.live() {
+                live.relay.peer_alive(device_id);
+            }
+            inner.recompute_workspace();
+            inner.recompute_connectivity();
+        }
+        if self.node.device_id() < device_id {
+            self.start_outbound_registry_stream(device_id.to_owned());
+        } else {
+            let mesh = self.clone();
+            let peer_id = device_id.to_owned();
+            crate::runtime::shared().spawn(async move {
+                tokio::select! {
+                    _ = mesh.stop.cancelled() => return,
+                    _ = tokio::time::sleep(REGISTRY_FALLBACK_DELAY) => {}
+                }
+                let has_stream = lock(&mesh.registry_streams)
+                    .get(&peer_id)
+                    .is_some_and(|(_, t)| !t.is_cancelled());
+                if !has_stream && mesh.node.is_online(&peer_id) {
+                    mesh.start_outbound_registry_stream(peer_id);
+                }
+            });
+        }
+        let chats: Vec<String> = lock(&self.registered_docs)
+            .iter()
+            .filter(|(_, d)| d.host_device == device_id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for chat_id in chats {
+            self.ensure_doc_sync(device_id, &chat_id);
+        }
+    }
+
+    async fn run_event_loop(self: Arc<Self>) {
+        let mut events = self.node.subscribe_events();
+        for peer in self.node.snapshots() {
+            if peer.status.is_online() {
+                self.on_peer_connected(&peer.device_id);
+            }
+        }
+        loop {
+            tokio::select! {
+                _ = self.stop.cancelled() => break,
+                ev = events.recv() => match ev {
+                    Ok(PeerEvent::PeerOnline { device_id, .. }) => {
+                        self.on_peer_connected(&device_id);
+                    }
+                    Ok(PeerEvent::RouteSwitched { device_id, .. }) => {
+                        self.cancel_peer_streams(&device_id);
+                        self.on_peer_connected(&device_id);
+                    }
+                    Ok(PeerEvent::PeerOffline { device_id, .. }) => {
+                        self.cancel_peer_streams(&device_id);
+                        lock(&self.remote_previews).remove(&device_id);
+                        let snapshot = {
+                            let mut map = lock(&self.online_peers);
+                            map.remove(&device_id);
+                            map.clone()
+                        };
+                        self.terminal_changed.notify_waiters();
+                        if let Some(inner) = self.weak_inner.upgrade() {
+                            inner.workspace.replace_presence(snapshot);
+                            inner.recompute_workspace();
+                            inner.recompute_connectivity();
+                        }
+                    }
+                    Ok(PeerEvent::WakeDoc { device_id, chat_id }) => {
+                        self.ensure_doc_sync(&device_id, &chat_id);
+                    }
+                    Ok(PeerEvent::PreviewCatalog { device_id, services }) => {
+                        lock(&self.remote_previews).insert(device_id, services);
+                    }
+                    Ok(PeerEvent::RoutesLearned { .. }) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        for peer in self.node.snapshots() {
+                            if peer.status.is_online() {
+                                self.on_peer_connected(&peer.device_id);
+                            }
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }
+    }
+
+    async fn run_registry_stream(
+        &self,
+        peer_id: String,
+        stream: PeerStream,
+        stop: CancellationToken,
+    ) {
+        let Some(inner) = self.weak_inner.upgrade() else {
+            return;
+        };
+        let (mut rx, mut tx) = tokio::io::split(stream);
+        let mut local_changed = self.registry_changed.subscribe();
+        let _ = *local_changed.borrow_and_update();
+
+        let digest = RegistrySyncMsg::Digest {
+            clocks: inner.workspace.mutate(|doc| doc.peer_clock_digest()),
+        };
+        let Ok(encoded) = serde_json::to_vec(&digest) else {
+            return;
+        };
+        if write_frame(&mut tx, &encoded).await.is_err() {
+            return;
+        }
+        drop(inner);
+
+        let mut peer_known: HashMap<String, String> = HashMap::new();
+        let mut got_digest = false;
+        let mut frames = FrameReader::new();
+
+        loop {
+            tokio::select! {
+                _ = stop.cancelled() => break,
+                frame = frames.read_frame(&mut rx) => match frame {
+                    Ok(bytes) => {
+                        let Ok(msg) = serde_json::from_slice::<RegistrySyncMsg>(&bytes) else {
+                            break;
+                        };
+                        let Some(inner) = self.weak_inner.upgrade() else { break };
+                        match msg {
+                            RegistrySyncMsg::Digest { clocks } => {
+                                for (k, v) in clocks {
+                                    merge_peer_clock(&mut peer_known, k, v);
+                                }
+                                got_digest = true;
+                                let ops = inner.workspace.mutate(|doc| doc.export_rows_newer_than(&peer_known));
+                                if !ops.is_empty() {
+                                    record_ops_in_known(&mut peer_known, &ops);
+                                    if let Ok(buf) = serde_json::to_vec(&RegistrySyncMsg::Ops { ops }) {
+                                        if write_frame(&mut tx, &buf).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            RegistrySyncMsg::Ops { ops } => {
+                                record_ops_in_known(&mut peer_known, &ops);
+                                let changed = inner.workspace.mutate(|doc| doc.apply_peer_ops(&ops));
+                                if changed {
+                                    if let Some(live) = inner.live() {
+                                        live.mark_registry_dirty();
+                                    }
+                                    inner.registry_changed();
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        tracing::debug!(peer = %peer_id, error = %err, "client registry sync ended");
+                        break;
+                    }
+                },
+                changed = local_changed.changed(), if got_digest => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    let _ = *local_changed.borrow_and_update();
+                    let Some(inner) = self.weak_inner.upgrade() else { break };
+                    let ops = inner.workspace.mutate(|doc| doc.export_rows_newer_than(&peer_known));
+                    if !ops.is_empty() {
+                        record_ops_in_known(&mut peer_known, &ops);
+                        if let Ok(buf) = serde_json::to_vec(&RegistrySyncMsg::Ops { ops }) {
+                            if write_frame(&mut tx, &buf).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let _ = tx.shutdown().await;
+    }
+
+    async fn run_doc_stream(
+        &self,
+        peer_id: String,
+        chat_id: String,
+        stream: PeerStream,
+        stop: CancellationToken,
+    ) {
+        let reg = {
+            let map = lock(&self.registered_docs);
+            map.get(&chat_id).map(|d| {
+                (
+                    d.doc.clone(),
+                    d.persister.clone(),
+                    d.on_applied.clone(),
+                    d.on_status.clone(),
+                )
+            })
+        };
+        let Some((doc, persister, on_applied, on_status)) = reg else {
+            return;
+        };
+
+        let (changes_tx, mut changes_rx) = watch::channel(0u64);
+        let _sub = doc.doc().subscribe_root(Arc::new(move |_| {
+            changes_tx.send_modify(|v| *v = v.wrapping_add(1));
+        }));
+
+        let (mut rx, mut tx) = tokio::io::split(stream);
+        let initial_vv = doc.doc().oplog_vv().encode();
+        let mut vv_frame = Vec::with_capacity(1 + initial_vv.len());
+        vv_frame.push(DOC_FRAME_VV);
+        vv_frame.extend_from_slice(&initial_vv);
+        if write_frame(&mut tx, &vv_frame).await.is_err() {
+            return;
+        }
+        on_status();
+
+        let mut peer_vv: Option<loro::VersionVector> = None;
+
+        async fn push_if_ahead<W: tokio::io::AsyncWrite + Unpin>(
+            doc: &SessionDoc,
+            peer_vv: &mut Option<loro::VersionVector>,
+            tx: &mut W,
+        ) -> std::io::Result<()> {
+            let Some(pvv) = peer_vv.as_mut() else {
+                return Ok(());
+            };
+            let current = doc.doc().oplog_vv();
+            if pvv.includes_vv(&current) {
+                return Ok(());
+            }
+            let delta = if pvv.is_empty() {
+                doc.doc().export(loro::ExportMode::Snapshot)
+            } else {
+                doc.doc().export(loro::ExportMode::updates(pvv))
+            };
+            let Ok(delta) = delta else {
+                return Ok(());
+            };
+            let current_bytes = current.encode();
+            let mut frame = Vec::with_capacity(5 + current_bytes.len() + delta.len());
+            frame.push(DOC_FRAME_DELTA);
+            frame.extend_from_slice(&(current_bytes.len() as u32).to_be_bytes());
+            frame.extend_from_slice(&current_bytes);
+            frame.extend_from_slice(&delta);
+            write_frame(tx, &frame).await?;
+            pvv.merge(&current);
+            Ok(())
+        }
+
+        let mut frames = FrameReader::new();
+
+        loop {
+            tokio::select! {
+                _ = stop.cancelled() => break,
+                frame = frames.read_frame(&mut rx) => match frame {
+                    Ok(bytes) if !bytes.is_empty() => match bytes[0] {
+                        DOC_FRAME_VV => {
+                            let Ok(vv) = loro::VersionVector::decode(&bytes[1..]) else {
+                                break;
+                            };
+                            match peer_vv.as_mut() {
+                                Some(existing) => existing.merge(&vv),
+                                None => peer_vv = Some(vv),
+                            }
+                            if push_if_ahead(&doc, &mut peer_vv, &mut tx).await.is_err() {
+                                break;
+                            }
+                            on_applied();
+                        }
+                        DOC_FRAME_DELTA => {
+                            if bytes.len() < 5 {
+                                break;
+                            }
+                            let vv_len = u32::from_be_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]) as usize;
+                            if bytes.len() < 5 + vv_len {
+                                break;
+                            }
+                            let Ok(sender_vv) = loro::VersionVector::decode(&bytes[5..5 + vv_len]) else {
+                                break;
+                            };
+                            match peer_vv.as_mut() {
+                                Some(existing) => existing.merge(&sender_vv),
+                                None => peer_vv = Some(sender_vv),
+                            }
+                            let delta = &bytes[5 + vv_len..];
+                            if !delta.is_empty() && doc.doc().import(delta).is_ok() {
+                                persister.dirty(false);
+                                on_applied();
+                            }
+                            if push_if_ahead(&doc, &mut peer_vv, &mut tx).await.is_err() {
+                                break;
+                            }
+                        }
+                        _ => break,
+                    },
+                    Ok(_) => {}
+                    Err(err) => {
+                        tracing::debug!(peer = %peer_id, chat = %chat_id, error = %err, "client doc sync ended");
+                        break;
+                    }
+                },
+                changed = changes_rx.changed(), if peer_vv.is_some() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    let _ = *changes_rx.borrow_and_update();
+                    if push_if_ahead(&doc, &mut peer_vv, &mut tx).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = tx.shutdown().await;
+        on_status();
+    }
+}

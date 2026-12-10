@@ -8,6 +8,7 @@ mod caller;
 mod client;
 pub mod device_room;
 pub mod ipc_auth;
+pub mod peer_link;
 mod server;
 mod ws;
 
@@ -19,6 +20,7 @@ pub use device_room::{
     NudgeHandler, PeerLiveness, PeerLivenessProbe, StaticToken, TokenError, TokenSource,
     decode_device_frame, device_room_ws_url, encode_device_frame, is_liveness_probe,
 };
+pub use peer_link::{PeerRpcPool, serve_peer_rpc_stream};
 pub use server::{agent_service, serve_connection, serve_ws_listener, serve_ws_listener_scoped};
 
 pub mod methods {
@@ -306,6 +308,17 @@ pub mod methods {
     pub const CANCEL_MCP_AUTH: &str = "CancelMcpAuth";
     pub const DISCONNECT_MCP_AUTH: &str = "DisconnectMcpAuth";
     pub const REFRESH_MCP_SERVERS: &str = "RefreshMcpServers";
+
+    pub const PEER_INFO: &str = "PeerInfo";
+    pub const CREATE_PAIRING: &str = "CreatePairing";
+    pub const REVOKE_PAIRING: &str = "RevokePairing";
+    pub const REDEEM_PAIRING: &str = "RedeemPairing";
+    pub const LIST_PEERS: &str = "ListPeers";
+    pub const WATCH_PEERS: &str = "WatchPeers";
+    pub const ADD_PEER_ROUTE: &str = "AddPeerRoute";
+    pub const REMOVE_PEER_ROUTE: &str = "RemovePeerRoute";
+    pub const REMOVE_PEER: &str = "RemovePeer";
+    pub const RETRY_PEER: &str = "RetryPeer";
 }
 
 pub fn local_only(method: &str) -> bool {
@@ -313,6 +326,16 @@ pub fn local_only(method: &str) -> bool {
         method,
         methods::ACCESS_TOKEN
             | methods::STEP_UP
+            | methods::PEER_INFO
+            | methods::CREATE_PAIRING
+            | methods::REVOKE_PAIRING
+            | methods::REDEEM_PAIRING
+            | methods::LIST_PEERS
+            | methods::WATCH_PEERS
+            | methods::ADD_PEER_ROUTE
+            | methods::REMOVE_PEER_ROUTE
+            | methods::REMOVE_PEER
+            | methods::RETRY_PEER
             | methods::GET_BACKGROUND_SETTINGS
             | methods::SET_BACKGROUND_SETTINGS
             | methods::QUIT_CHECK

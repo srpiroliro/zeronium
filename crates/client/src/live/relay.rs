@@ -107,6 +107,19 @@ impl Relay {
         }
     }
 
+    pub(crate) fn from_peer_node(node: zeron_peer::PeerNode) -> Self {
+        let links = {
+            let _runtime = crate::runtime::handle().enter();
+            LinkCache::from_peer_node(node)
+        };
+        Self {
+            links,
+            watches: Mutex::new(HashMap::new()),
+            alive: tokio::sync::watch::Sender::new(0),
+            unsupported: Mutex::new(HashSet::new()),
+        }
+    }
+
     pub(crate) fn release(&self) {
         self.stop_watches();
         self.links.close_all();

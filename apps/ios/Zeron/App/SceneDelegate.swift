@@ -51,6 +51,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         }
         window.makeKeyAndVisible()
         if !args.contains("-lab") { shellShown() }
+        handleIncomingPairURLs(connectionOptions.urlContexts)
 
         #if DEBUG
         if args.contains("-voice-preview") {
@@ -161,10 +162,33 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+        if handleIncomingPairURLs(URLContexts) { return }
         guard URLContexts.contains(where: { $0.url.scheme == "zeron" && $0.url.host == "voice" }),
               app.voice.live, let root = window?.rootViewController
         else { return }
         root.presentVoiceStage(app: app, source: nil)
+    }
+
+    @discardableResult
+    private func handleIncomingPairURLs(_ contexts: Set<UIOpenURLContext>) -> Bool {
+        guard let pairURL = contexts.first(where: { $0.url.scheme == "zeron" && $0.url.host == "pair" })?.url else {
+            return false
+        }
+        let uri = pairURL.absoluteString
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await self.app.redeemPairing(uri: uri)
+                let alert = UIAlertController(title: "Device Paired", message: "Direct peer connection established.", preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "OK", style: .default))
+                self.window?.rootViewController?.present(alert, animated: true)
+            } catch {
+                let alert = UIAlertController(title: "Pairing Failed", message: error.localizedDescription, preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "OK", style: .default))
+                self.window?.rootViewController?.present(alert, animated: true)
+            }
+        }
+        return true
     }
 
     func sceneDidEnterBackground(_ scene: UIScene) {

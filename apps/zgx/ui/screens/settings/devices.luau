@@ -6,6 +6,7 @@ local locale = require("@ds/locale")
 local toast = require("@ds/toast")
 local status = require("@ds/status")
 local sessions = require("@account/sessions")
+local peers = require("@account/peers")
 local search = require("@app/screens/settings/search")
 local rename = require("@app/screens/settings/rename_row")
 
@@ -25,7 +26,6 @@ local PLATFORMS: { [string]: string } = {
 	linux = "Linux",
 	windows = "Windows",
 	ios = "iOS",
-	android = "Android",
 }
 
 function M.describe(d: sessions.Device, now: number): string
@@ -52,7 +52,236 @@ local removing = ui.state("settings_device_removing", "")
 local removing_name = ui.state("settings_device_removing_name", "")
 local removing_open = ui.state("settings_device_removing_open", false)
 local removing_busy = ui.state("settings_device_removing_busy", false)
+local function trimmed(s: string): string
+	return string.match(s, "^%s*(.-)%s*$") or ""
+end
+
 local pending = ui.state("settings_device_pending_names", {} :: { [string]: string })
+local pairing_uri = ui.state("settings_peer_pairing_uri", "")
+local pairing_qr_svg = ui.state("settings_peer_pairing_qr_svg", "")
+local pairing_busy = ui.state("settings_peer_pairing_busy", false)
+local connect_uri = ui.state("settings_peer_connect_uri", "")
+local connect_busy = ui.state("settings_peer_connect_busy", false)
+local route_drafts = ui.state("settings_peer_route_drafts", {} :: { [string]: string })
+
+local function err_message(err: any): string
+	if type(err) == "string" then
+		return err
+	elseif (type(err) == "table" or type(err) == "userdata") and err.message then
+		return tostring(err.message)
+	end
+	return "Operation failed"
+end
+
+local function generate_pairing()
+	if pairing_busy:peek() then
+		return
+	end
+	pairing_busy:set(true)
+	peers.create_pairing(600, nil):after(function(bundle: any)
+		ui.batch(function()
+			pairing_busy:set(false)
+			if bundle and bundle.uri then
+				pairing_uri:set(tostring(bundle.uri))
+				pairing_qr_svg:set(if bundle.qrSvg then tostring(bundle.qrSvg) else "")
+				pcall(ui.clipboard.write, tostring(bundle.uri))
+				toast.show { title = "Pairing URI copied", body = "Scan the QR code or paste the URI on the other device within 10 minutes.", tone = "success" }
+			end
+		end)
+	end, function(err: any)
+		pairing_busy:set(false)
+		toast.show { title = "Could not create pairing URI", body = err_message(err), tone = "danger" }
+	end)
+end
+
+local function connect_peer()
+	local uri = trimmed(connect_uri:peek())
+	if uri == "" or connect_busy:peek() then
+		return
+	end
+	connect_busy:set(true)
+	peers.redeem_pairing(uri):after(function(reply: any)
+		ui.batch(function()
+			connect_busy:set(false)
+			connect_uri:set("")
+		end)
+		local name = if reply and reply.peer and reply.peer.name then tostring(reply.peer.name) else "Remote device"
+		toast.show { title = `Paired with {name}`, body = "Direct peer connection established.", tone = "success" }
+	end, function(err: any)
+		connect_busy:set(false)
+		toast.show { title = "Pairing failed", body = err_message(err), tone = "danger" }
+	end)
+end
+
+local function add_route_for(device_id: string)
+	local addr = trimmed((route_drafts:peek() or {})[device_id] or "")
+	if addr == "" then
+		return
+	end
+	peers.add_route(device_id, addr, nil):after(function()
+		route_drafts:set_key(device_id, "")
+		toast.show { title = "Route added", body = addr, tone = "success" }
+	end, function(err: any)
+		toast.show { title = "Could not add route", body = err_message(err), tone = "danger" }
+	end)
+end
+
+local function peer_status_tone(state: string?): string
+	if state == "online" then
+		return "success"
+	elseif state == "reconnecting" or state == "connecting" then
+		return "warning"
+	end
+	return "neutral"
+end
+
+local function peer_status_label(state: string?): string
+	if state == "online" then
+		return "Online"
+	elseif state == "reconnecting" then
+		return "Reconnecting"
+	elseif state == "connecting" then
+		return "Connecting"
+	elseif state == "disabled" then
+		return "Disabled"
+	end
+	return "Offline"
+end
+
+local function peer_row(_p: peers.PeerSnapshot, _i: number, p: State<peers.PeerSnapshot>): Node
+	local id = p:peek().deviceId
+	local draft = ui.use_state("")
+	ui.effect(function()
+		route_drafts:set_key(id, draft:get())
+	end)
+	local function routes_summary(): string
+		local routes = p:get().routes or {}
+		if #routes == 0 then
+			return "No routes configured"
+		end
+		local parts = {}
+		for _, r in routes do
+			local tag = peers.route_label(r.kind)
+			table.insert(parts, `{r.id} ({tag})`)
+		end
+		return table.concat(parts, " · ")
+	end
+	local manual_routes = ui.computed(function(): { peers.Route }
+		local out = {}
+		for _, r in p:get().routes or {} do
+			if not r.learned then
+				table.insert(out, r)
+			end
+		end
+		return out
+	end)
+	return ui.column {
+		w_full = true,
+		gap = "$space.2",
+		ds.Settings.Row {
+			label = function(): string
+				return p:get().name
+			end,
+			description = function(): string
+				local cur = p:get()
+				return `{peers.describe_status(cur.status)} · fp {cur.fingerprint}`
+			end,
+			lead = rename.lead(M.icon(p:peek().platform)),
+			badge = ui.presence(function(): string
+				return (p:get().status and p:get().status.state) or "offline"
+			end, function(st: string): Node
+				return ds.Badge {
+					peer_status_label(st),
+					size = "sm",
+					tone = peer_status_tone(st),
+				}
+			end),
+			truncate = true,
+			control = ui.row {
+				gap = "$space.1",
+				items = "center",
+				ds.Button {
+					"Retry",
+					size = "sm",
+					tone = "ghost",
+					on_click = function()
+						peers.retry(id)
+					end,
+				},
+				ds.Button {
+					"Unpair",
+					size = "sm",
+					tone = "ghost",
+					on_click = function()
+						peers.remove(id):after(function()
+							toast.show { title = "Device unpaired", body = p:peek().name, tone = "neutral" }
+						end, function(err: any)
+							toast.show { title = "Could not unpair device", body = err_message(err), tone = "danger" }
+						end)
+					end,
+				},
+			},
+		},
+		ds.Settings.Row {
+			label = "Routes",
+			description = routes_summary,
+			control = ui.row {
+				gap = "$space.1",
+				items = "center",
+				ds.TextField {
+					value = draft,
+					name = "Add route (IP, Tailscale host, or host:port)",
+					placeholder = "192.168.1.42 or host.ts.net",
+					size = "sm",
+					w = 220,
+					on_commit = function()
+						add_route_for(id)
+						draft:set("")
+					end,
+				},
+				ds.Button {
+					"Add route",
+					size = "sm",
+					on_click = function()
+						add_route_for(id)
+						draft:set("")
+					end,
+				},
+			},
+		},
+		ui.show(function(): boolean
+			return #manual_routes:get() > 0
+		end, function(): Node
+			return ds.Settings.Row {
+				label = "Saved routes",
+				description = "Custom routes kept alongside automatically learned LAN and Tailscale endpoints.",
+				control = ui.column {
+					gap = "$space.1",
+					items = "end",
+					ui.each(manual_routes, function(r: peers.Route): Node
+						local rid = r.id
+						return ds.Button {
+							`Remove {rid}`,
+							size = "sm",
+							tone = "ghost",
+							on_click = function()
+								peers.remove_route(id, rid):after(function()
+									toast.show { title = "Route removed", body = rid, tone = "neutral" }
+								end, function(err: any)
+									toast.show { title = "Could not remove route", body = err_message(err), tone = "danger" }
+								end)
+							end,
+						}
+					end, {
+						key = function(r: peers.Route): string
+							return r.id
+						end,
+					}),
+				},
+			}
+		end),
+	}
+end
 
 local function device(id: string): sessions.Device?
 	for _, d in sessions.devices:get() or {} do
@@ -61,10 +290,6 @@ local function device(id: string): sessions.Device?
 		end
 	end
 	return nil
-end
-
-local function trimmed(s: string): string
-	return string.match(s, "^%s*(.-)%s*$") or ""
 end
 
 local function name_of(d: sessions.Device): string
@@ -132,7 +357,7 @@ local function remove()
 end
 
 function M.icon(platform: string): any
-	return if platform == "linux" then "remote-server" elseif platform == "ios" or platform == "android" then "smartphone" else "laptop"
+	return if platform == "linux" then "remote-server" elseif platform == "ios" then "smartphone" else "laptop"
 end
 local icon_of = M.icon
 
@@ -308,7 +533,34 @@ end
 
 function M.view(): Node
 	local list = ui.computed(function(): { sessions.Device }
-		return sessions.computers(sessions.devices:get())
+		local paired_ids: { [string]: boolean } = {}
+		for _, p in peers.list:get() do
+			paired_ids[p.deviceId] = true
+		end
+		local out = {}
+		for _, d in sessions.computers(sessions.devices:get()) do
+			if d.here or not paired_ids[d.id] then
+				table.insert(out, d)
+			end
+		end
+		return out
+	end)
+	local nearby_unpaired = ui.computed(function(): { peers.NearbyPeer }
+		local info = peers.info:get()
+		if not info or not info.nearbyPeers then
+			return {}
+		end
+		local paired_ids: { [string]: boolean } = {}
+		for _, p in peers.list:get() do
+			paired_ids[p.deviceId] = true
+		end
+		local out = {}
+		for _, n in info.nearbyPeers do
+			if not paired_ids[n.deviceId] then
+				table.insert(out, n)
+			end
+		end
+		return out
 	end)
 	clock = ui.use_state(os.time())
 	ui.every(60000, function()
@@ -320,7 +572,134 @@ function M.view(): Node
 		items = "center",
 		ds.Settings.Page {
 			title = ui.t("settings.devices.title"),
-			description = ui.t("settings.devices.description"),
+			description = "Pair and connect directly to your other devices over LAN, Tailscale, or direct IP — fastest healthy route wins automatically.",
+			ds.Settings.Section {
+				title = "Direct Peer Pairing",
+				ds.Settings.Group {
+					ds.Settings.Row {
+						label = "This device",
+						description = function(): string
+							local info = peers.info:get()
+							if not info then
+								return "Starting direct peer listener…"
+							end
+							local route_list = {}
+							for _, r in info.routes or {} do
+								table.insert(route_list, `{r.addr}:{r.port} ({peers.route_label(r.kind)})`)
+							end
+							local routes_text = if #route_list > 0 then table.concat(route_list, ", ") else "loopback only"
+							return `Fingerprint {info.fingerprint} · Port {info.port} · {routes_text}`
+						end,
+						control = ui.row {
+							gap = "$space.1",
+							items = "center",
+							ds.Button {
+								"Generate Pairing URI",
+								size = "sm",
+								busy = function(): boolean
+									return pairing_busy:get()
+								end,
+								on_click = generate_pairing,
+							},
+							ui.show(function(): boolean
+								return pairing_uri:get() ~= ""
+							end, function()
+								return ds.Button {
+									"Copy URI",
+									size = "sm",
+									tone = "ghost",
+									on_click = function()
+										pcall(ui.clipboard.write, pairing_uri:peek())
+										toast.show { title = "Pairing URI copied", tone = "success" }
+									end,
+								}
+							end),
+						},
+					},
+					ui.show(function(): boolean
+						return pairing_uri:get() ~= ""
+					end, function()
+						return ds.Settings.Row {
+							label = "Active pairing URI",
+							description = function(): string
+								return pairing_uri:get()
+							end,
+							control = ui.show(function(): boolean
+								return pairing_qr_svg:get() ~= ""
+							end, function()
+								return ui.svg {
+									code = pairing_qr_svg:peek(),
+									w = 148,
+									h = 148,
+									shrink = 0,
+									label = "Pairing QR code",
+								}
+							end),
+						}
+					end),
+					ui.show(function(): boolean
+						return #nearby_unpaired:get() > 0
+					end, function()
+						return ds.Settings.Row {
+							label = "Nearby on LAN",
+							description = function(): string
+								local parts = {}
+								for _, n in nearby_unpaired:get() do
+									table.insert(parts, `{n.name} ({n.addr}:{n.port} · fp {n.fingerprint})`)
+								end
+								return table.concat(parts, " · ")
+							end,
+						}
+					end),
+					ds.Settings.Row {
+						label = "Connect to a device",
+						description = "Paste a zeron://pair?... URI from another device (or `zeron pair`).",
+						control = ui.row {
+							gap = "$space.1",
+							items = "center",
+							ds.TextField {
+								value = connect_uri,
+								name = "Pairing URI",
+								placeholder = "zeron://pair?v=1&...",
+								size = "sm",
+								w = 260,
+								on_commit = connect_peer,
+							},
+							ds.Button {
+								"Pair & Connect",
+								size = "sm",
+								busy = function(): boolean
+									return connect_busy:get()
+								end,
+								on_click = connect_peer,
+							},
+						},
+					},
+				},
+			},
+			ds.Settings.Section {
+				title = "Paired Remote Devices",
+				ui.show(
+					function(): boolean
+						return #peers.list:get() > 0
+					end,
+					function()
+						return ds.Settings.Each(peers.list, peer_row, {
+							key = function(p: peers.PeerSnapshot): string
+								return p.deviceId
+							end,
+						})
+					end,
+					function()
+						return ds.EmptyState {
+							icon = "laptop",
+							title = "No paired devices yet",
+							body = "Generate a pairing URI above or run `zeron pair` on a remote host, then paste it here to connect directly.",
+							size = "sm",
+						}
+					end
+				),
+			},
 			search.anchor(
 				"devices",
 				ds.Settings.Section {

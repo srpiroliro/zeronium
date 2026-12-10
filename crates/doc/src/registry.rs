@@ -476,6 +476,64 @@ impl RegistryDoc {
         self.pending.iter().map(|b| b.ops.len()).sum()
     }
 
+    /// Per-row HLC watermark map (`"{kind}\0{id}" -> max_hlc`) for pairwise P2P registry sync.
+    pub fn peer_clock_digest(&self) -> HashMap<String, String> {
+        let mut out = HashMap::new();
+        for (kind, table) in &self.authoritative {
+            for (id, row) in table {
+                let key = format!("{kind}\0{id}");
+                let clock = row.max_clock().unwrap_or("").to_string();
+                out.insert(key, clock);
+            }
+        }
+        out
+    }
+
+    /// Export `RowOp`s for every row whose local HLC is strictly newer than (or absent from)
+    /// `known_digest`.
+    pub fn export_rows_newer_than(&self, known_digest: &HashMap<String, String>) -> Vec<RowOp> {
+        let mut ops = Vec::new();
+        for (kind, table) in &self.authoritative {
+            for (id, row) in table {
+                let key = format!("{kind}\0{id}");
+                let local_clock = row.max_clock().unwrap_or("");
+                let peer_clock = known_digest.get(&key).map(String::as_str);
+                if peer_clock.is_none_or(|pc| local_clock > pc) {
+                    ops.push(row_to_seed_op(row));
+                }
+            }
+        }
+        ops
+    }
+
+    /// Apply incoming `RowOp`s from a trusted peer using field-level HLC LWW merge.
+    /// Returns `true` if any row changed.
+    pub fn apply_peer_ops(&mut self, ops: &[RowOp]) -> bool {
+        let mut any_changed = false;
+        for op in ops {
+            let existing = self
+                .authoritative
+                .get(&op.kind)
+                .and_then(|t| t.get(&op.id))
+                .cloned();
+            let (next, changed) = apply_op(existing.as_ref(), op);
+            if changed {
+                any_changed = true;
+                if let Some(row) = next {
+                    self.authoritative
+                        .entry(row.kind.clone())
+                        .or_default()
+                        .insert(row.id.clone(), row);
+                }
+                self.touch_row(&op.kind, &op.id);
+            }
+        }
+        if any_changed {
+            self.generation = self.generation.wrapping_add(1);
+        }
+        any_changed
+    }
+
     pub fn set_local_only(&mut self, local_only: bool) {
         self.local_only = local_only;
         if local_only {

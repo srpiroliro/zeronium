@@ -29,7 +29,7 @@ For deeper baseline architecture details inherited from upstream, also consult r
 6. **Clean Stack Fit**: Preserve `zeronium`'s core runtime split:
    - **Rust engine & shared crates** (`crates/`, `apps/zeron`) — headless daemon, harnesses, Loro CRDT docs, RPC/sync, terminals, previews, mobile UniFFI core
    - **ZGX desktop app** (`apps/zgx`, separate Cargo workspace) — GPU-rendered Rust host + hot-reloading Luau UI (`apps/zgx/ui/`), templates, plugins, themes
-   - **Native mobile shells** (`apps/ios`, `apps/android`) — Swift/UIKit and Kotlin/Compose over shared `crates/mobile`
+   - **Native iOS client** (`apps/ios`) — Swift/UIKit over shared `crates/mobile`
 
 ---
 

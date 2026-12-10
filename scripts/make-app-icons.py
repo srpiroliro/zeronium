@@ -142,26 +142,6 @@ def adaptive_favicon():
     )
 
 
-def android_foreground():
-    scale = round(72 / 1024, 5)
-    at = round((108 - 1024 * scale) / 2, 4)
-    return (
-        '<?xml version="1.0" encoding="utf-8"?>\n'
-        "<!-- Written by scripts/make-app-icons.py. -->\n"
-        '<vector xmlns:android="http://schemas.android.com/apk/res/android"\n'
-        '    android:width="108dp"\n'
-        '    android:height="108dp"\n'
-        '    android:viewportWidth="108"\n'
-        '    android:viewportHeight="108">\n'
-        f'    <group android:translateX="{at}" android:translateY="{at}" android:scaleX="{scale}" android:scaleY="{scale}">\n'
-        "        <path\n"
-        '            android:fillColor="@color/icon_foreground"\n'
-        f'            android:pathData="{MARK}" />\n'
-        "    </group>\n"
-        "</vector>\n"
-    )
-
-
 def main():
     dark = Image.open(ART / "zeron-solid-macos-Dark.png").convert("RGBA")
 
@@ -191,19 +171,17 @@ def main():
     )
     tinted.convert("RGB").save(ios / "AppIcon1024-tinted.png")
 
-    (ROOT / "apps/android/app/src/main/res/drawable/ic_launcher_foreground.xml").write_text(android_foreground())
-
     site = ROOT / "apps/landing/public"
-    (site / "favicon.svg").write_text(adaptive_favicon())
-    (site / "assets/icons/zeron-mark-solid-ivory.svg").write_text(logo_svg(IVORY))
-    rsvg(logo_svg(INK), 128).save(site / "assets/zeron-favicon-light.png")
-    rsvg(logo_svg(IVORY), 128).save(site / "assets/zeron-favicon-dark.png")
-    dark_icon.resize((180, 180), Image.LANCZOS).save(site / "assets/zeron-app-icon.png")
+    if site.exists():
+        (site / "favicon.svg").write_text(adaptive_favicon())
+        (site / "assets/icons/zeron-mark-solid-ivory.svg").write_text(logo_svg(IVORY))
+        rsvg(logo_svg(INK), 128).save(site / "assets/zeron-favicon-light.png")
+        rsvg(logo_svg(IVORY), 128).save(site / "assets/zeron-favicon-dark.png")
+        dark_icon.resize((180, 180), Image.LANCZOS).save(site / "assets/zeron-app-icon.png")
 
     (ROOT / "assets/icons/zeron-logo.svg").write_text(logo_svg("currentColor"))
     (ROOT / "apps/zgx/ui/assets/icons/ui/zeron-logo.svg").write_text(logo_svg("currentColor"))
     (ROOT / "apps/ios/Zeron/Assets.xcassets/zeron-logo.imageset/zeron-logo.svg").write_text(logo_svg("#000000"))
-    (ROOT / "apps/android/icons/zeron.svg").write_text(logo_svg("#000000"))
 
     favicons = ROOT / "apps/zgx/ui/assets/favicons"
     inset(dark, 64, 60).save(favicons / "zeron.png")

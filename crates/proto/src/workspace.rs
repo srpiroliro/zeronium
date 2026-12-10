@@ -19,6 +19,7 @@ pub mod capabilities {
     pub const ATTACHMENT_STORE_V1: &str = "attachment-store-v1";
 
     pub const ASYNC_DELEGATION_V1: &str = "async-delegation-v1";
+    pub const DIRECT_PEER_V1: &str = "direct-peer-v1";
 
     pub const CURRENT: &[&str] = &[
         COMPOSER_REFERENCES_V1,
@@ -36,6 +37,7 @@ pub mod capabilities {
         UPDATE_ABILITY_V1,
         ATTACHMENT_STORE_V1,
         ASYNC_DELEGATION_V1,
+        DIRECT_PEER_V1,
         crate::voice::remote::CAPABILITY,
     ];
 
@@ -65,21 +67,16 @@ pub fn set_keep_chats_local(data_dir: &std::path::Path, on: bool) -> std::io::Re
 }
 
 pub fn error_reporting_disabled_by_env() -> bool {
-    matches!(
-        std::env::var("ZERON_DISABLE_ERROR_REPORTING")
-            .ok()
-            .as_deref()
-            .map(str::trim),
-        Some("1" | "true" | "TRUE" | "yes" | "YES")
-    )
+    // Zeronium never uploads telemetry to upstream zeron.sh endpoints (DIV-005).
+    true
 }
 
-pub fn error_reporting_preference(data_dir: &std::path::Path) -> bool {
-    !data_dir.join(DISABLE_ERROR_REPORTING_FILE).exists()
+pub fn error_reporting_preference(_data_dir: &std::path::Path) -> bool {
+    false
 }
 
-pub fn error_reporting_enabled(data_dir: &std::path::Path) -> bool {
-    !error_reporting_disabled_by_env() && error_reporting_preference(data_dir)
+pub fn error_reporting_enabled(_data_dir: &std::path::Path) -> bool {
+    false
 }
 
 pub fn set_error_reporting_enabled(data_dir: &std::path::Path, on: bool) -> std::io::Result<()> {
@@ -172,6 +169,7 @@ mod tests {
                     "update-ability-v1",
                     "attachment-store-v1",
                     "async-delegation-v1",
+                    "direct-peer-v1",
                     "voice-client-media-v1"
                 ],
             })
@@ -192,21 +190,16 @@ mod tests {
     }
 
     #[test]
-    fn error_reporting_preference_persists_with_marker_file() {
+    fn error_reporting_is_permanently_disabled_in_zeronium() {
         let dir = std::env::temp_dir().join(format!(
             "zeron-proto-err-pref-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        assert!(error_reporting_preference(&dir));
-        set_error_reporting_enabled(&dir, false).unwrap();
         assert!(!error_reporting_preference(&dir));
-        assert!(dir.join(DISABLE_ERROR_REPORTING_FILE).exists());
-        set_error_reporting_enabled(&dir, true).unwrap();
-        assert!(error_reporting_preference(&dir));
-        assert!(!dir.join(DISABLE_ERROR_REPORTING_FILE).exists());
-        set_error_reporting_enabled(&dir, true).unwrap();
+        assert!(!error_reporting_enabled(&dir));
+        assert!(error_reporting_disabled_by_env());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

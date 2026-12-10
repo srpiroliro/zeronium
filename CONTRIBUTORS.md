@@ -30,8 +30,8 @@ sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
 
 (Add `mesa-vulkan-drivers` if you run GPU visual tests without a hardware GPU.)
 
-**macOS** needs Xcode and **Zig 0.16** (`brew install zig@0.16`, used to build
-Ghostty for the panel's terminals in `apps/zgx`; cached in
+**macOS** needs Xcode, `cmake`, and **Zig 0.16** (`brew install zig@0.16 cmake`, used to build
+Ghostty for the panel's terminals and local transcription in `apps/zgx`; Ghostty is cached in
 `~/Library/Caches/zgx-ghostty` after the first build). **Windows** is covered in
 [docs/reference/windows-development.md](docs/reference/windows-development.md).
 

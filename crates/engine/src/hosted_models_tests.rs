@@ -298,19 +298,6 @@ fn unknown_fields_and_harnesses_are_allowed_for_newer_lists() {
 }
 
 #[test]
-fn the_staging_list_on_the_edge_is_valid() {
-    let list = validate(include_bytes!("../../../edge/src/models/staging-v1.json")).unwrap();
-    let claude = &list.harnesses["claude-code"];
-    assert!(!claude.models.is_empty());
-    let builtin = zeron_harness::claude::catalog::static_models();
-    let models = apply(builtin.clone(), claude, Some("2.1.322"), Source::BuiltIn);
-    for model in &builtin {
-        assert!(models.iter().any(|m| m.id == model.id), "{}", model.id);
-    }
-    assert_eq!(models.iter().filter(|m| m.default).count(), 1);
-}
-
-#[test]
 fn only_https_on_zeron_sh_may_serve_the_list() {
     for (edge, url) in [
         (

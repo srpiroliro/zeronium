@@ -95,8 +95,7 @@ function M.is_on(s: Status?): boolean
 end
 
 function M.offered(): boolean
-	local s = M.now:get().status
-	return auth.state:get() == "signed_in" and s ~= nil and s.available
+	return false
 end
 
 function M.on(): boolean

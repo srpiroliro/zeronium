@@ -146,6 +146,8 @@ struct Inner {
     callback_tunnels: CallbackTunnels,
     signaling_wake: Arc<tokio::sync::Notify>,
     peers: std::sync::OnceLock<Peers>,
+    peer_node: Arc<std::sync::OnceLock<zeron_peer::PeerNode>>,
+    peer_changes: Arc<tokio::sync::Notify>,
     streams: StreamServices,
     scan_wake: Arc<tokio::sync::Notify>,
 }
@@ -258,8 +260,92 @@ impl PreviewService {
             callback_tunnels: CallbackTunnels::default(),
             signaling_wake,
             peers: std::sync::OnceLock::new(),
+            peer_node: Arc::new(std::sync::OnceLock::new()),
+            peer_changes: Arc::new(tokio::sync::Notify::new()),
             streams: StreamServices::default(),
         })))
+    }
+    pub fn attach_peer_node(&self, node: zeron_peer::PeerNode) {
+        if self.0.peer_node.set(node.clone()).is_err() {
+            return;
+        }
+        // Push initial local preview services and republish on every catalog change.
+        node.publish_local_previews(self.0.catalog.local_services());
+        let catalog_pub = self.0.catalog.clone();
+        let node_pub = node.clone();
+        let stop_pub = self.0.stop.child_token();
+        tokio::spawn(async move {
+            let mut rx = catalog_pub.subscribe();
+            let mut last = catalog_pub.local_services();
+            loop {
+                tokio::select! {
+                    _ = stop_pub.cancelled() => break,
+                    res = rx.changed() => {
+                        if res.is_err() { break; }
+                        let now = catalog_pub.local_services();
+                        if now != last {
+                            last = now.clone();
+                            node_pub.publish_local_previews(now);
+                        }
+                    }
+                }
+            }
+        });
+
+        // Subscribe to peer preview catalogs, online/route-switch events, and offline evictions.
+        let catalog_ev = self.0.catalog.clone();
+        let changes_ev = self.0.peer_changes.clone();
+        let stop_ev = self.0.stop.child_token();
+        let mut events = node.subscribe_events();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = stop_ev.cancelled() => break,
+                    ev = events.recv() => match ev {
+                        Ok(zeron_peer::PeerEvent::PreviewCatalog { device_id, services }) => {
+                            if let Err(err) = catalog_ev.set_remote(&device_id, services) {
+                                tracing::debug!(peer = %device_id, error = %err, "ignored invalid peer preview catalog");
+                            }
+                        }
+                        Ok(zeron_peer::PeerEvent::PeerOffline { device_id, .. }) => {
+                            catalog_ev.remove_remote(&device_id);
+                        }
+                        Ok(zeron_peer::PeerEvent::PeerOnline { .. } | zeron_peer::PeerEvent::RouteSwitched { .. }) => {
+                            changes_ev.notify_waiters();
+                        }
+                        Ok(_) => {}
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            changes_ev.notify_waiters();
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            }
+        });
+    }
+    pub async fn handle_incoming_peer_stream(
+        &self,
+        peer_device: &str,
+        service: &str,
+        mut stream: zeron_peer::PeerStream,
+    ) {
+        let connector = LocalConnector(
+            self.0.catalog.clone(),
+            self.0.callback_routes.clone(),
+            self.0.streams.clone(),
+            self.0.scan_wake.clone(),
+        );
+        match connector.connect_from(Some(peer_device), service).await {
+            Ok(mut local_io) => {
+                let _ = tokio::io::copy_bidirectional(&mut stream, &mut local_io).await;
+            }
+            Err(err) => {
+                tracing::debug!(peer = %peer_device, %service, error = %err, "incoming peer preview stream failed");
+            }
+        }
+    }
+    pub async fn peer_changed(&self) {
+        self.0.peer_changes.notified().await;
     }
     pub fn serve_streams(&self, prefix: &str, handler: Arc<dyn Connector>) {
         let mut streams = self.0.streams.lock().unwrap();
@@ -267,12 +353,19 @@ impl PreviewService {
         streams.push((prefix.to_owned(), handler));
     }
     pub async fn peer_ready(&self, device: &str) -> bool {
+        if let Some(node) = self.0.peer_node.get() {
+            return node.is_online(device);
+        }
         match self.0.peers.get() {
             Some(peers) => peers.ready(device).await.is_some(),
             None => false,
         }
     }
     pub fn warm_peer(&self, device: &str) {
+        if let Some(node) = self.0.peer_node.get() {
+            node.retry_peer(device);
+            return;
+        }
         let Some(peers) = self.0.peers.get().cloned() else {
             return;
         };
@@ -293,6 +386,21 @@ impl PreviewService {
         })?;
         peers.open(device, service, false).await
     }
+    pub async fn open_peer_io(
+        &self,
+        device: &str,
+        service: &str,
+    ) -> anyhow::Result<BoxIo> {
+        if let Some(node) = self.0.peer_node.get() {
+            let (kind, tag) = if let Some(term_id) = service.strip_prefix("terminal/") {
+                (zeron_peer::StreamKind::Terminal, term_id)
+            } else {
+                (zeron_peer::StreamKind::Preview, service)
+            };
+            return Ok(Box::new(node.open_stream(device, kind, tag).await?));
+        }
+        Ok(Box::new(self.open_peer_stream(device, service).await?))
+    }
     pub fn catalog(&self) -> &Catalog {
         &self.0.catalog
     }
@@ -312,19 +420,32 @@ impl PreviewService {
         if self.0.callback_tunnels.contains(login_id) {
             return Ok(());
         }
-        let peers = self.0.peers.get().cloned().ok_or_else(|| {
-            anyhow::anyhow!(
-                "Direct connections to other devices aren't available yet — try again in a moment."
-            )
-        })?;
-        let device = device.to_owned();
         let service = login::service_id(login_id);
-        let open: login::Opener = Arc::new(move || {
-            let (peers, device, service) = (peers.clone(), device.clone(), service.clone());
-            Box::pin(
-                async move { Ok(Box::new(peers.open(&device, &service, false).await?) as BoxIo) },
-            )
-        });
+        let open: login::Opener = if let Some(node) = self.0.peer_node.get().cloned() {
+            let (device, service) = (device.to_owned(), service.clone());
+            Arc::new(move || {
+                let (node, device, service) = (node.clone(), device.clone(), service.clone());
+                Box::pin(async move {
+                    Ok(Box::new(
+                        node.open_stream(&device, zeron_peer::StreamKind::Preview, &service)
+                            .await?,
+                    ) as BoxIo)
+                })
+            })
+        } else {
+            let peers = self.0.peers.get().cloned().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Direct connections to other devices aren't available yet — try again in a moment."
+                )
+            })?;
+            let device = device.to_owned();
+            Arc::new(move || {
+                let (peers, device, service) = (peers.clone(), device.clone(), service.clone());
+                Box::pin(async move {
+                    Ok(Box::new(peers.open(&device, &service, false).await?) as BoxIo)
+                })
+            })
+        };
         let forwarder = CallbackForwarder::bind(port, lifetime, open).await?;
         self.0.callback_tunnels.insert(login_id, forwarder);
         self.0.signaling_wake.notify_one();
@@ -374,6 +495,7 @@ impl PreviewService {
             catalog: self.0.catalog.clone(),
             local,
             peers: peers.clone(),
+            peer_node: self.0.peer_node.clone(),
         };
         let proxy_catalog = self.0.catalog.clone();
         let proxy_stop = self.0.stop.clone();

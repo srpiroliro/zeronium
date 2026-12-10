@@ -7,8 +7,9 @@ pub mod update_cli;
 use clap::{CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 
 pub use env::{
-    DEFAULT_EDGE_URL, DEFAULT_IPC_PORT, DEFAULT_WORKOS_CLIENT_ID, edge_url_from_env, ipc_port_from,
-    ipc_port_from_env, workos_client_id_from_env,
+    DEFAULT_EDGE_URL, DEFAULT_IPC_PORT, DEFAULT_PEER_PORT, DEFAULT_WORKOS_CLIENT_ID,
+    edge_url_from_env, ipc_port_from, ipc_port_from_env, peer_port_from_env,
+    workos_client_id_from_env,
 };
 pub use logging::{
     ErrorLogRecord, RotatingLog, init_logging, long_running_setup, open_log_file,
@@ -38,18 +39,32 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    #[command(about = "Run the engine without a UI (local-only unless a saved session enables sync).")]
+    #[command(about = "Run the engine without a UI (local-first + direct P2P).")]
     Headless,
     #[command(
         hide = true,
         about = "The desktop app's background engine (`zeron-engine` where it ships separately): started by the app, it keeps sessions running with the app closed."
     )]
     Engine,
-    #[command(about = "Sign in and enable sync on the next engine start.")]
+    #[command(about = "Generate a single-use pairing URI so another device can pair with this one directly.")]
+    Pair {
+        #[arg(long, help = "Pairing code lifetime in seconds (default: 600).")]
+        ttl_secs: Option<u64>,
+        #[arg(long, help = "Optional label for this pairing grant.")]
+        label: Option<String>,
+        #[arg(long, help = "Output raw JSON.")]
+        json: bool,
+    },
+    #[command(about = "Manage paired remote devices and multi-route endpoints (LAN / Tailscale / direct).")]
+    Peer {
+        #[command(subcommand)]
+        command: PeerCommand,
+    },
+    #[command(about = "Legacy WorkOS login (disabled in zeronium; use `zeron pair` instead).")]
     Login,
-    #[command(about = "Remove the saved session and return to local-only on the next start.")]
+    #[command(about = "Legacy WorkOS logout (no-op in zeronium).")]
     Logout,
-    #[command(about = "Show workspace mode, optional auth, and engine status.")]
+    #[command(about = "Show local device, direct peer transport, and engine status.")]
     Status,
     #[command(
         about = "Live sync introspection from the running engine: per-room connection state, last pushed-frame/ack ages, rejoin/probe/resync counters."
@@ -383,9 +398,62 @@ fn non_empty(text: &str) -> Result<String, String> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum PeerCommand {
+    #[command(about = "Show this device's peer identity, fingerprint, listening port, and advertised routes.")]
+    Info {
+        #[arg(long, help = "Output raw JSON.")]
+        json: bool,
+    },
+    #[command(about = "List paired remote devices, connection state, active route, and RTT.")]
+    List {
+        #[arg(long, help = "Output raw JSON.")]
+        json: bool,
+    },
+    #[command(about = "Pair with a remote device using a `zeron://pair?...` URI.")]
+    Add {
+        #[arg(help = "Pairing URI produced by `zeron pair` on the remote device.")]
+        uri: String,
+        #[arg(long, help = "Output raw JSON.")]
+        json: bool,
+    },
+    #[command(about = "Unpair and disconnect a remote device.")]
+    Remove {
+        #[arg(help = "Remote device ID.")]
+        device_id: String,
+    },
+    #[command(name = "route-add", about = "Add a manual route (LAN IP, Tailscale IP/MagicDNS, or host:port) to a paired device.")]
+    RouteAdd {
+        #[arg(help = "Remote device ID.")]
+        device_id: String,
+        #[arg(help = "Route host or host:port (e.g. 192.168.1.42:27655 or mac.tailnet.ts.net).")]
+        addr: String,
+        #[arg(long, help = "Override peer port (defaults to 27655 if omitted from addr).")]
+        port: Option<u16>,
+    },
+    #[command(name = "route-remove", about = "Remove a route from a paired device.")]
+    RouteRemove {
+        #[arg(help = "Remote device ID.")]
+        device_id: String,
+        #[arg(help = "Route ID (`host:port`).")]
+        route_id: String,
+    },
+    #[command(about = "Immediately retry connecting to a paired device.")]
+    Retry {
+        #[arg(help = "Remote device ID.")]
+        device_id: String,
+    },
+}
+
 pub enum EngineCommand {
     Headless,
     Engine,
+    Pair {
+        ttl_secs: Option<u64>,
+        label: Option<String>,
+        json: bool,
+    },
+    Peer(PeerCommand),
     Login,
     Logout,
     Status,
@@ -484,6 +552,10 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
     match cli.command {
         Some(Command::Headless) => engine(EngineCommand::Headless),
         Some(Command::Engine) => engine(EngineCommand::Engine),
+        Some(Command::Pair { ttl_secs, label, json }) => {
+            engine(EngineCommand::Pair { ttl_secs, label, json })
+        }
+        Some(Command::Peer { command }) => engine(EngineCommand::Peer(command)),
         Some(Command::Login) => engine(EngineCommand::Login),
         Some(Command::Logout) => engine(EngineCommand::Logout),
         Some(Command::Status) => engine(EngineCommand::Status),
@@ -543,6 +615,8 @@ impl Command {
         match self {
             Self::Headless
             | Self::Engine
+            | Self::Pair { .. }
+            | Self::Peer { .. }
             | Self::Login
             | Self::Logout
             | Self::Status
@@ -623,6 +697,14 @@ mod tests {
         for expected in [
             &["headless"][..],
             &["engine"],
+            &["pair"],
+            &["peer", "info"],
+            &["peer", "list"],
+            &["peer", "add"],
+            &["peer", "remove"],
+            &["peer", "route-add"],
+            &["peer", "route-remove"],
+            &["peer", "retry"],
             &["login"],
             &["logout"],
             &["status"],
@@ -657,6 +739,8 @@ mod tests {
         for args in [
             &["headless"][..],
             &["engine"],
+            &["pair"],
+            &["peer", "list"],
             &["login"],
             &["logout"],
             &["status"],

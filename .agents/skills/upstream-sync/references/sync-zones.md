@@ -23,6 +23,8 @@ Always inspect actual diffs before finalizing any disposition.
   - `apps/zgx/src/auth.rs`, `apps/zgx/ui/account/auth.luau`, `apps/zgx/ui/intro.luau`, `apps/zgx/ui/onboarding_order.luau`
 - **Upstream Distribution, Auto-Updater & Telemetry**:
   - `crates/update/`, `apps/zgx/src/engine_update.rs`, `.github/` release/deploy workflows targeting `zeron.sh`
+- **Removed Android Client**:
+  - `apps/android/`, `scripts/android/`, `.github/workflows/android.yml`, `crates/mobile/uniffi.toml`
 
 ### Zone 2 — Remote Transport & Multi-Device Sync Boundary
 *Default disposition: `HOLD-FOR-REVIEW` or `TAKE-WITH-ADAPTATION`.*
@@ -30,7 +32,7 @@ Always inspect actual diffs before finalizing any disposition.
 - `crates/rpc/`, `crates/sync/`, `crates/doc/`, `crates/proto/`
 - `crates/engine/src/profile.rs`, `doc_host*.rs`, `registry.rs`, `remote_terminals.rs`, `diff_sync.rs`, `uploads.rs`, `rpc.rs`, `lib.rs`
 - `crates/term-link/`, `crates/preview/`
-- `crates/client/`, `crates/mobile/`, `crates/mobile-bindgen/`, `apps/ios/`, `apps/android/`
+- `crates/client/`, `crates/mobile/`, `crates/mobile-bindgen/`, `apps/ios/`
 
 ### Zone 3 — Desktop UI, Themes & Visual Layer
 *Default disposition: Inspect carefully -> `TAKE`, `TAKE-WITH-ADAPTATION`, or `HOLD-FOR-REVIEW`.*

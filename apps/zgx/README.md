@@ -12,13 +12,12 @@ Subsystem guides: [Composer](docs/composer.md) · [Plugins](docs/plugins.md) ·
 
 ## Running it
 
-**Dev builds talk to Zeron's staging servers, not production.** Signing in
-uses staging's edge (`https://staging.zeron.sh`) and sign-in client, and
-the engine zgx starts keeps its data in `~/.zeron-staging`: your production
-account, chats and devices aren't there. `ZERON_ZGX_ENV=production` points a
-build at production instead (`src/auth.rs` lists the other overrides). Release
-packages build with `--features beta`, which targets production only and uses
-the installed `~/.zeron` data dir and port `27654` (see `dist/README.md`).
+**Zeronium is local-first and direct peer-to-peer (zero central cloud or sign-in).**
+Dev builds launch directly into the local workspace and start a local `zeron-engine`
+with data in `~/.zeron-staging` (so checkout runs never collide with a separate installed
+daemon). Pair remote machines directly in **Settings → Devices** or via `zeron pair` /
+`zeron peer add`. Release packages built with `--features beta` use `~/.zeron` and port
+`27654` (see `dist/README.md`).
 
 You need Rust 1.85 or newer (edition 2024). The app builds and ships on macOS
 (Apple silicon, macOS 13+), Linux (x86_64 and aarch64), and Windows (x86_64).

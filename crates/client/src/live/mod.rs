@@ -3,6 +3,7 @@ pub(crate) mod direct;
 pub(crate) mod escort;
 pub(crate) mod held;
 pub(crate) mod path_gate;
+pub(crate) mod peer;
 pub(crate) mod relay;
 pub(crate) mod room;
 pub(crate) mod urls;
@@ -188,6 +189,7 @@ pub(crate) struct LiveBackend {
     registry_dirty: Arc<AtomicBool>,
     last_liveness_probe: AtomicI64,
     pub(crate) relay: relay::Relay,
+    pub(crate) peer_mesh: Option<Arc<peer::ClientPeerMesh>>,
     pub(crate) direct: std::sync::OnceLock<Option<zeron_preview::viewer::ViewerPeers>>,
     pub(crate) escorts: escort::Escorts,
     pub(crate) held: held::HeldSends,
@@ -216,8 +218,25 @@ impl LiveBackend {
         let bearer = Bearer(Arc::downgrade(inner));
         let edge = inner.config.edge_base().to_owned();
         let store = Arc::new(store);
+        let use_peer = inner.credentials.is_peer() || edge.is_empty();
+        let (peer_mesh, relay) = if use_peer {
+            inner.workspace.mutate(|doc| doc.set_local_only(true));
+            match peer::ClientPeerMesh::start(inner) {
+                Ok(mesh) => {
+                    let relay = relay::Relay::from_peer_node(mesh.node().clone());
+                    (Some(mesh), relay)
+                }
+                Err(err) => {
+                    tracing::error!(error = %err, "failed to start direct peer node in client");
+                    (None, relay::Relay::new(inner, &edge, bearer))
+                }
+            }
+        } else {
+            (None, relay::Relay::new(inner, &edge, bearer))
+        };
         Self {
-            relay: relay::Relay::new(inner, &edge, bearer),
+            relay,
+            peer_mesh,
             direct: std::sync::OnceLock::new(),
             escorts: escort::Escorts::new(&inner.config.data_dir),
             held: held::HeldSends::default(),
@@ -240,6 +259,13 @@ impl LiveBackend {
     }
 
     pub(crate) fn start(&self, inner: &Arc<ClientInner>) {
+        if self.peer_mesh.is_some() {
+            self.spawn_registry_saver(inner);
+            self.escorts.respawn(inner);
+            self.held.resume(inner);
+            delivery::start(inner, self.delivery_wake.clone(), self.cancel.clone());
+            return;
+        }
         let path = inner.path_gate();
         let weak = Arc::downgrade(inner);
         let cancel = self.cancel.clone();
@@ -260,11 +286,18 @@ impl LiveBackend {
         delivery::start(inner, self.delivery_wake.clone(), self.cancel.clone());
     }
 
+    pub(crate) fn peer_mesh(&self) -> Option<&Arc<peer::ClientPeerMesh>> {
+        self.peer_mesh.as_ref()
+    }
+
     pub(crate) fn direct(&self) -> Option<&zeron_preview::viewer::ViewerPeers> {
         self.direct.get().and_then(Option::as_ref)
     }
 
     pub(crate) fn stop(&self) {
+        if let Some(mesh) = &self.peer_mesh {
+            mesh.shutdown();
+        }
         if let Some(direct) = self.direct() {
             direct.stop();
         }
@@ -277,6 +310,14 @@ impl LiveBackend {
     }
 
     pub(crate) fn registry_posture(&self) -> RegistryPosture {
+        if self.peer_mesh.is_some() {
+            return RegistryPosture {
+                connected: !zeron_sync::wake::path_is_offline(),
+                synced: true,
+                retry_at_ms: None,
+                last_failure: None,
+            };
+        }
         match lock(&self.registry).as_ref() {
             Some(client) => {
                 let stats = client.stats();
@@ -301,10 +342,16 @@ impl LiveBackend {
     }
 
     pub(crate) fn presence(&self) -> Option<HashMap<String, i64>> {
+        if let Some(mesh) = &self.peer_mesh {
+            return Some(mesh.presence());
+        }
         lock(&self.registry).as_ref().map(RegistryClient::presence)
     }
 
     pub(crate) fn registry_written(&self) {
+        if let Some(mesh) = &self.peer_mesh {
+            mesh.notify_registry_written();
+        }
         if let Some(client) = lock(&self.registry).as_ref() {
             client.nudge();
         }
@@ -317,6 +364,13 @@ impl LiveBackend {
     }
 
     pub(crate) fn probe_health(&self) {
+        if let Some(mesh) = &self.peer_mesh {
+            mesh.kick();
+            return;
+        }
+        if self.edge.is_empty() {
+            return;
+        }
         let url = urls::health(&self.edge);
         crate::runtime::shared().spawn(async move {
             let ok = crate::auth::http()
@@ -351,6 +405,10 @@ impl LiveBackend {
     }
 
     pub(crate) fn kick(&self) {
+        if let Some(mesh) = &self.peer_mesh {
+            mesh.kick();
+            return;
+        }
         if let Some(client) = lock(&self.registry).as_ref() {
             if client.stats().connected {
                 client.probe();

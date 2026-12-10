@@ -16,13 +16,11 @@ from reuse import matches  # noqa: E402
 SUITE_JOBS: dict[str, list[tuple[str, str]]] = {
     "core": [("core-tests", "linux")],
     "cursor": [("cursor-compatibility", "linux")],
-    "edge": [("edge", "linux")],
     "installer": [("desktop-entry", "linux")],
     "voice": [("offline-linux", "linux"), ("windows-runtime", "windows")],
     "windows": [("tests", "windows"), ("app", "windows")],
     "macos": [("macos-native", "macos")],
     "ios": [("ios-core", "linux"), ("ios-tests", "macos")],
-    "android": [("apk", "linux")],
     "zgx": [("zgx-macos", "macos"), ("zgx-linux", "linux")],
 }
 NIGHTLY_SUITES = ("voice",)
@@ -39,7 +37,7 @@ CI_SELF = [
 
 MOBILE_CORE = [
     "crates/mobile/**", "crates/client/**", "crates/text/**", "crates/markdown/**",
-    "crates/doc/**", "crates/sync/**", "crates/proto/**", "crates/rpc/**", "crates/syntax/**",
+    "crates/doc/**", "crates/peer/**", "crates/sync/**", "crates/proto/**", "crates/rpc/**", "crates/syntax/**",
     "crates/orb/**", "crates/voice-session/**", "crates/visual/**", "crates/visual-gpu/**",
     "crates/term/**", "crates/term-link/**", "crates/veil/**", "crates/zatex/**", "crates/preview/**",
 ]
@@ -60,8 +58,7 @@ BROAD: dict[str, list[str]] = {
                      ".github/workflows/ui-tests.yml"],
     "cursor": CARGO + ["crates/harness/**", "crates/doc/**", "crates/engine/**",
                        "scripts/*cursor-sdk*", ".github/workflows/cursor-*.yml"],
-    "edge": ["edge/**", ".github/workflows/preview-tests.yml"],
-    "installer": ["edge/src/install.sh", "scripts/package-linux.sh", "scripts/test-linux-desktop-entry.sh",
+    "installer": ["scripts/package-linux.sh", "scripts/test-linux-desktop-entry.sh",
                   "scripts/ci/apt-install.sh", "dist/zeron.desktop", "dist/zeron.png",
                   ".github/workflows/linux-installer.yml"],
     "voice": CARGO + VOICE_PATHS,
@@ -70,8 +67,6 @@ BROAD: dict[str, list[str]] = {
                         ".github/workflows/windows.yml"],
     "macos": CARGO + ["crates/**", "apps/zeron/**", "dist/macos/Info.plist", ".github/workflows/macos.yml"],
     "ios": CARGO + MOBILE_CORE + ["apps/ios/**", "scripts/ios/**", ".github/workflows/macos.yml"],
-    "android": CARGO + ["apps/android/**", "crates/**", "scripts/android/**", "apps/ios/Zeron/Fonts/**",
-                        "apps/ios/Zeron/Assets.xcassets/**", ".github/workflows/android.yml"],
     "zgx": CARGO + ZGX_PATHS + ZGX_CORE,
 }
 
@@ -84,9 +79,6 @@ FAST_PATHS: dict[str, list[str]] = {
     "macos": CARGO + ["apps/zeron/**", "crates/update/**", "crates/cli/**", "crates/launch/**",
                       "crates/preview/**", "crates/text/**",
                       "dist/macos/Info.plist", ".github/workflows/macos.yml"],
-    "android": CARGO + ["apps/android/**", "scripts/android/**", "crates/mobile/**", "crates/mobile-bindgen/**",
-                        "apps/ios/Zeron/Fonts/**", "apps/ios/Zeron/Assets.xcassets/**",
-                        ".github/workflows/android.yml"],
 }
 
 JOB_PATHS: dict[tuple[str, str], list[str]] = {
@@ -115,7 +107,7 @@ PLATFORM_CODE = {
 COMMENT = re.compile(r"^\s*(?://|/\*|\*)")
 
 
-PLATFORM_FAST_SUITES = ("voice", "windows", "macos", "android")
+PLATFORM_FAST_SUITES = ("voice", "windows", "macos")
 
 
 def changed_code(patch: str) -> str:
@@ -215,12 +207,11 @@ def jobs_to_run(suites: dict[str, bool], skip: dict[str, list[str]] | None = Non
 
 
 def reservation(running: dict[str, list[tuple[str, str]]], event: str, ref: str) -> dict[str, int]:
+    _ = (event, ref)
     counts = {"linux": 1, "windows": 0, "macos": 0}
     for jobs in running.values():
         for _, runner in jobs:
             counts[runner] += 1
-    if running.get("android") and event == "push" and ref == "refs/heads/main":
-        counts["linux"] += 1
     return counts
 
 
@@ -385,7 +376,7 @@ def main() -> int:
         lines.append(f"| {suite} | {state} | {'; '.join(notes)} |")
     lines += ["", f"Reserved runners: `{out['reservation']}`"]
     if tier == "fast":
-        lines += ["", "Windows, macOS and Android run on pull requests only when the change looks "
+        lines += ["", "Windows and macOS run on pull requests only when the change looks "
                   "platform specific. Add the `ci:full` label and re-run for everything."]
     if not nightly:
         lines += ["", "Nightly only (or with `ci:full`): voice."]
