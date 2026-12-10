@@ -1,15 +1,11 @@
 #![cfg_attr(all(windows, feature = "beta"), windows_subsystem = "windows")]
 
 mod about;
-#[cfg(all(windows, feature = "beta"))]
-mod windows_install;
 mod acp_registry;
 mod agents;
 mod appshots;
-mod auth;
 mod carried_settings;
 mod chat;
-mod cloud;
 mod dev;
 mod dictation;
 mod completion;
@@ -17,13 +13,12 @@ mod desktop_blur;
 mod engine;
 mod engine_update;
 mod editor_menu;
-mod errors;
 mod favicons;
 mod files;
 mod fonts;
-mod github;
 mod haptics;
 mod heap;
+mod host_util;
 mod images;
 mod intro_handoff;
 mod links;
@@ -176,21 +171,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         unsafe { std::env::set_var("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1") };
     }
     let mut open_url = None;
-    zeronium_update::set_app_version(about::APP_VERSION);
-    #[cfg(feature = "beta")]
-    zeronium_update::set_app_follows_channels();
     if is_verify_package_command(&argv) {
         return verify_packaged_resources();
     }
-    // On Windows this app's engine is a whole Zeronium `zeronium.exe`, in this
-    // version's folder (scripts/package-windows.ps1), which an older updater
-    // may not have brought: bring it in first (src/windows_install.rs), then
-    // cache the single verified version directory for both engine and UI,
-    // skipping verification altogether for metadata-only CLI invocations.
     #[cfg(all(windows, feature = "beta"))]
     {
-        let verified_version_dir = windows_install::complete_if_needed(&argv)?;
         if !is_metadata_cli_command(&argv) {
+            let verified_version_dir = std::env::current_exe()
+                .ok()
+                .and_then(|exe| {
+                    let canon = std::fs::canonicalize(&exe).ok();
+                    zeronium_launch::package::resolve_windows_install_root(
+                        &exe,
+                        canon.as_deref(),
+                    )
+                })
+                .map(|root| root.join("beta").join(about::APP_VERSION))
+                .filter(|dir| zeronium_launch::package::windows_version_files_complete(dir));
             cache_windows_verified_version_dir(verified_version_dir);
             if let Some(engine) = windows_engine_path() {
                 zeronium_launch::set_full_app_engine(engine);
@@ -222,10 +219,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if bundled_ui().is_none() {
         let message = missing_bundled_ui_message();
         #[cfg(windows)]
-        windows_install::show_missing_files(&message);
+        show_missing_files(&message);
         return Err(message.into());
     }
-    errors::init();
     let mut screen = Screen::Intro;
     let mut asked_for_intro = false;
     let mut inspect = false;
@@ -305,9 +301,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         quit_prompt::after_quit();
     }
     zeronium_voice::release_models();
-    about::install_on_quit();
     relaunch::after_quit();
     Ok(())
+}
+
+#[cfg(all(windows, feature = "beta", not(test)))]
+fn show_missing_files(message: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW,
+    };
+    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (text, caption) = (wide(message), wide("Zeronium"));
+    // SAFETY: both are NUL-terminated UTF-16 strings that outlive the call.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            caption.as_ptr(),
+            MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
+        );
+    }
 }
 
 fn resolve_main_entry(prepared: plugins::PreparedLive, ui: &std::path::Path) -> plugins::PreparedLive {
@@ -540,7 +553,6 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         ScriptHost::new(&cx.ui.runtime, path).app_id(APP_ID).large_heap_goal(150).limits(script_limits()),
         &lent,
     );
-    errors::attach_host(&host, entry);
     zgx_run::install_fetcher(&host);
     host.window_chrome(
         cx.window_info.titlebar_area.clone(),
@@ -650,12 +662,10 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
     mermaid::install(&host);
     haptics::install(&host);
     if entry != "intro.luau" {
-        auth::install(cx, &host);
+        engine::install(cx);
         agents::install(&host);
         mcp::install(&host);
         acp_registry::install(cx, &host);
-        github::install(cx, &host);
-        cloud::install(cx, &host);
         sessions::install(cx, &host);
         peers::install(cx, &host);
         updates::install(&host);
@@ -1069,7 +1079,7 @@ fn fallback_ui_dir() -> PathBuf {
         if let Ok(exe) = std::env::current_exe() {
             let canonical = std::fs::canonicalize(&exe)
                 .ok()
-                .map(zeronium_update::strip_verbatim_prefix);
+                .map(zeronium_launch::package::strip_verbatim_prefix);
             let installed_at = windows_installed_at_env();
             if let Some(first) = bundled_ui_candidates(
                 Platform::CURRENT,
@@ -1126,10 +1136,10 @@ impl Platform {
 fn resolve_windows_root_for(
     exe: &std::path::Path,
     canonical_exe: Option<&std::path::Path>,
-    windows_installed_at: Option<&std::ffi::OsStr>,
-    version: &str,
+    _windows_installed_at: Option<&std::ffi::OsStr>,
+    _version: &str,
 ) -> Option<PathBuf> {
-    zeronium_update::resolve_windows_install_root(exe, canonical_exe, windows_installed_at, Some(version))
+    zeronium_launch::package::resolve_windows_install_root(exe, canonical_exe)
 }
 
 /// Resolve the packaged Windows engine executable path from the single
@@ -1144,7 +1154,7 @@ fn resolve_windows_engine_for(
 ) -> Option<PathBuf> {
     let root = resolve_windows_root_for(exe, canonical_exe, windows_installed_at, version)?;
     let version_dir = root.join("beta").join(version);
-    zeronium_update::windows_version_files_complete(&version_dir)
+    zeronium_launch::package::windows_version_files_complete(&version_dir)
         .then(|| version_dir.join("engine").join("zeronium.exe"))
 }
 
@@ -1174,7 +1184,7 @@ fn windows_install_root() -> Option<PathBuf> {
         let exe = std::env::current_exe().ok()?;
         let canonical = std::fs::canonicalize(&exe)
             .ok()
-            .map(zeronium_update::strip_verbatim_prefix);
+            .map(zeronium_launch::package::strip_verbatim_prefix);
         let installed_at = windows_installed_at_env();
         resolve_windows_root_for(
             &exe,
@@ -1191,7 +1201,7 @@ fn windows_verified_version_dir() -> Option<PathBuf> {
     WINDOWS_VERIFIED_VERSION_DIR
         .get_or_init(|| {
             let version_dir = windows_install_root()?.join("beta").join(about::APP_VERSION);
-            zeronium_update::windows_version_files_complete(&version_dir).then_some(version_dir)
+            zeronium_launch::package::windows_version_files_complete(&version_dir).then_some(version_dir)
         })
         .clone()
 }
@@ -1256,10 +1266,10 @@ fn resolve_bundled_ui_for(
         .find(|ui| match platform {
             Platform::Windows => ui
                 .parent()
-                .is_some_and(zeronium_update::windows_version_files_complete),
+                .is_some_and(zeronium_launch::package::windows_version_files_complete),
             Platform::MacOs | Platform::Other => ui
                 .parent()
-                .is_some_and(zeronium_update::packaged_resources_complete),
+                .is_some_and(zeronium_launch::package::packaged_resources_complete),
         })
 }
 
@@ -1281,7 +1291,7 @@ fn bundled_ui() -> Option<PathBuf> {
                 let exe = std::env::current_exe().ok()?;
                 let canonical = std::fs::canonicalize(&exe)
                     .ok()
-                    .map(zeronium_update::strip_verbatim_prefix);
+                    .map(zeronium_launch::package::strip_verbatim_prefix);
                 let installed_at = windows_installed_at_env();
                 resolve_bundled_ui_for(
                     Platform::CURRENT,
@@ -1297,7 +1307,7 @@ fn bundled_ui() -> Option<PathBuf> {
 
 fn windows_installed_at_env() -> Option<std::ffi::OsString> {
     #[cfg(windows)]
-    return std::env::var_os(zeronium_update::INSTALLED_AT_ENV);
+    return std::env::var_os(zeronium_launch::package::INSTALLED_AT_ENV);
     #[cfg(not(windows))]
     None
 }
@@ -1554,9 +1564,9 @@ fn verify_packaged_resources() -> Result<(), Box<dyn std::error::Error>> {
         let Some(root) = ui.parent() else {
             return Err(missing_bundled_ui_message().into());
         };
-        let manifest = zeronium_update::verify_packaged_resources(
+        let manifest = zeronium_launch::package::verify_packaged_resources(
             root,
-            zeronium_update::ManifestPolicy::Required,
+            zeronium_launch::package::ManifestPolicy::Required,
         )
         .map_err(|err| err.to_string())?
         .ok_or_else(missing_bundled_ui_message)?;
@@ -2290,7 +2300,7 @@ mod bundled_ui_tests {
 
     fn write_complete_ui(ui: &std::path::Path) {
         std::fs::create_dir_all(ui).unwrap();
-        for file in zeronium_update::REQUIRED_UI_FILES {
+        for file in zeronium_launch::package::REQUIRED_UI_FILES {
             std::fs::write(ui.join(file), "return {}").unwrap();
         }
     }
@@ -2301,7 +2311,7 @@ mod bundled_ui_tests {
         write_complete_ui(&version_dir.join("ui"));
         let mut builtins = serde_json::Map::new();
         let mut builtins_sha256 = serde_json::Map::new();
-        for id in zeronium_update::REQUIRED_BUILTIN_PLUGINS {
+        for id in zeronium_launch::package::REQUIRED_BUILTIN_PLUGINS {
             let plugin = version_dir.join("plugins-builtin").join(id);
             std::fs::create_dir_all(&plugin).unwrap();
             let manifest_json = format!(r#"{{"id":"{id}","entry":"init.luau"}}"#);
@@ -2321,10 +2331,10 @@ mod bundled_ui_tests {
             );
         }
         std::fs::write(
-            version_dir.join(zeronium_update::PACKAGE_MANIFEST_FILE),
+            version_dir.join(zeronium_launch::package::PACKAGE_MANIFEST_FILE),
             serde_json::json!({
                 "engine_version": "0.3.23",
-                "ui": zeronium_update::REQUIRED_UI_FILES,
+                "ui": zeronium_launch::package::REQUIRED_UI_FILES,
                 "builtins": builtins,
                 "builtins_sha256": builtins_sha256,
             })
@@ -2338,12 +2348,8 @@ mod bundled_ui_tests {
         let root = temp_dir("win");
         let installed = root.join("install");
         let evil = root.join("evil");
-        let stage = installed.join(".zeronium-update-trial1");
-        std::fs::create_dir_all(&stage).unwrap();
+        std::fs::create_dir_all(&installed).unwrap();
         std::fs::create_dir_all(&evil).unwrap();
-        std::fs::write(installed.join("zeronium-update.json"), "{}").unwrap();
-        std::fs::write(evil.join("zeronium-update.json"), "{}").unwrap();
-        std::fs::write(stage.join("version"), "0.3.23\n").unwrap();
 
         let installed_pkg = installed.join("beta/0.3.23");
         write_complete_windows_pkg(&installed_pkg);
@@ -2351,9 +2357,7 @@ mod bundled_ui_tests {
         write_complete_windows_pkg(&evil_pkg);
 
         let installed_exe = installed.join("zeronium.exe");
-        let staged_exe = stage.join("zeronium.exe");
         std::fs::write(&installed_exe, "").unwrap();
-        std::fs::write(&staged_exe, "").unwrap();
 
         // Installed exe prefers its own canonical versioned package even when
         // ZERONIUM_INSTALLED_AT points to a conflicting valid package.
@@ -2368,20 +2372,7 @@ mod bundled_ui_tests {
             Some(installed_pkg.join("ui"))
         );
 
-        // Verified staged update trial inside `installed` resolves `installed\beta\0.3.23\ui`.
-        assert_eq!(
-            resolve_bundled_ui_for(
-                Platform::Windows,
-                &staged_exe,
-                Some(&staged_exe),
-                Some(installed.as_os_str()),
-                "0.3.23"
-            ),
-            Some(installed_pkg.join("ui"))
-        );
-
-        // Unverified / hostile ZERONIUM_INSTALLED_AT (wrong parent, wrong version,
-        // empty, relative, or non-staged standalone exe) is ignored.
+        // Standalone exe ignores ZERONIUM_INSTALLED_AT completely.
         let standalone_dir = root.join("standalone");
         std::fs::create_dir_all(&standalone_dir).unwrap();
         let standalone_exe = standalone_dir.join("zeronium.exe");
@@ -2396,16 +2387,6 @@ mod bundled_ui_tests {
                 None
             );
         }
-        assert_eq!(
-            resolve_bundled_ui_for(
-                Platform::Windows,
-                &staged_exe,
-                Some(&staged_exe),
-                Some(evil.as_os_str()),
-                "0.3.23"
-            ),
-            None
-        );
 
         // Flat sibling `ui/` beside a standalone Windows exe is NOT accepted.
         write_complete_ui(&standalone_dir.join("ui"));
@@ -2432,11 +2413,6 @@ mod bundled_ui_tests {
         );
         assert_eq!(
             resolve_windows_engine_for(&standalone_exe, Some(&installed_exe), None, "0.3.23"),
-            Some(installed_pkg.join("engine/zeronium.exe"))
-        );
-        // Verified staged trial resolves BOTH UI and engine from the managed install.
-        assert_eq!(
-            resolve_windows_engine_for(&staged_exe, Some(&staged_exe), Some(installed.as_os_str()), "0.3.23"),
             Some(installed_pkg.join("engine/zeronium.exe"))
         );
 
@@ -2471,7 +2447,7 @@ mod bundled_ui_tests {
             std::fs::write(ui.join("ds/transcript.luau"), "return {}").unwrap();
             let mut builtins = serde_json::Map::new();
             let mut builtins_sha256 = serde_json::Map::new();
-            for id in zeronium_update::REQUIRED_BUILTIN_PLUGINS {
+            for id in zeronium_launch::package::REQUIRED_BUILTIN_PLUGINS {
                 let plugin = resource_root.join("plugins-builtin").join(id);
                 std::fs::create_dir_all(&plugin).unwrap();
                 let manifest_json = format!(r#"{{"id":"{id}","entry":"init.luau"}}"#);
@@ -2490,10 +2466,10 @@ mod bundled_ui_tests {
                     }),
                 );
             }
-            let mut ui_files: Vec<&str> = zeronium_update::REQUIRED_UI_FILES.to_vec();
+            let mut ui_files: Vec<&str> = zeronium_launch::package::REQUIRED_UI_FILES.to_vec();
             ui_files.push("ds/transcript.luau");
             std::fs::write(
-                resource_root.join(zeronium_update::PACKAGE_MANIFEST_FILE),
+                resource_root.join(zeronium_launch::package::PACKAGE_MANIFEST_FILE),
                 serde_json::json!({
                     "engine_version": "0.3.23",
                     "ui": ui_files,
@@ -2709,28 +2685,28 @@ mod bundled_ui_tests {
     #[test]
     fn strip_verbatim_prefix_only_strips_short_drive_paths() {
         assert_eq!(
-            zeronium_update::strip_verbatim_prefix(PathBuf::from(r"\\?\C:\Users\alice\Zeronium\zeronium.exe")),
+            zeronium_launch::package::strip_verbatim_prefix(PathBuf::from(r"\\?\C:\Users\alice\Zeronium\zeronium.exe")),
             PathBuf::from(r"C:\Users\alice\Zeronium\zeronium.exe")
         );
         assert_eq!(
-            zeronium_update::strip_verbatim_prefix(PathBuf::from(r"\\?\UNC\server\share\zeronium.exe")),
+            zeronium_launch::package::strip_verbatim_prefix(PathBuf::from(r"\\?\UNC\server\share\zeronium.exe")),
             PathBuf::from(r"\\?\UNC\server\share\zeronium.exe")
         );
         assert_eq!(
-            zeronium_update::strip_verbatim_prefix(PathBuf::from(r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\zeronium.exe")),
+            zeronium_launch::package::strip_verbatim_prefix(PathBuf::from(r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\zeronium.exe")),
             PathBuf::from(r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\zeronium.exe")
         );
         assert_eq!(
-            zeronium_update::strip_verbatim_prefix(PathBuf::from(r"\\?\GLOBALROOT\Device\HarddiskVolume1\zeronium.exe")),
+            zeronium_launch::package::strip_verbatim_prefix(PathBuf::from(r"\\?\GLOBALROOT\Device\HarddiskVolume1\zeronium.exe")),
             PathBuf::from(r"\\?\GLOBALROOT\Device\HarddiskVolume1\zeronium.exe")
         );
         let long_path = format!(r"\\?\C:\{}\zeronium.exe", "a".repeat(250));
         assert_eq!(
-            zeronium_update::strip_verbatim_prefix(PathBuf::from(&long_path)),
+            zeronium_launch::package::strip_verbatim_prefix(PathBuf::from(&long_path)),
             PathBuf::from(&long_path)
         );
         assert_eq!(
-            zeronium_update::strip_verbatim_prefix(PathBuf::from("/Applications/Zeronium.app")),
+            zeronium_launch::package::strip_verbatim_prefix(PathBuf::from("/Applications/Zeronium.app")),
             PathBuf::from("/Applications/Zeronium.app")
         );
     }

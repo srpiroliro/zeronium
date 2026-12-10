@@ -52,50 +52,21 @@ pub type CoreResult<T> = Result<T, CoreError>;
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct CoreConfig {
-    pub edge_url: String,
     pub data_dir: String,
     pub device_id: String,
     pub device_name: String,
     pub platform: String,
     pub app_version: String,
-    #[uniffi(default = false)]
-    pub relay_layer: bool,
 }
 
 impl From<CoreConfig> for zc::ClientConfig {
     fn from(c: CoreConfig) -> Self {
         zc::ClientConfig {
-            edge_url: c.edge_url,
             data_dir: c.data_dir.into(),
             device_id: c.device_id,
             device_name: c.device_name,
             platform: c.platform,
             app_version: c.app_version,
-            relay_layer: c.relay_layer,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct AuthTokens {
-    pub access_token: String,
-    pub refresh_token: String,
-}
-
-impl From<zc::AuthTokens> for AuthTokens {
-    fn from(t: zc::AuthTokens) -> Self {
-        Self {
-            access_token: t.access_token,
-            refresh_token: t.refresh_token,
-        }
-    }
-}
-
-impl From<AuthTokens> for zc::AuthTokens {
-    fn from(t: AuthTokens) -> Self {
-        Self {
-            access_token: t.access_token,
-            refresh_token: t.refresh_token,
         }
     }
 }
@@ -157,12 +128,6 @@ impl From<DemoOptions> for zc::DemoOptions {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum Credentials {
     Peer,
-    WorkOs {
-        user_id: String,
-        org_id: String,
-        tokens: AuthTokens,
-    },
-    Dev { user_id: String, org_id: String },
     Demo { options: DemoOptions },
 }
 
@@ -170,82 +135,7 @@ impl From<Credentials> for zc::Credentials {
     fn from(c: Credentials) -> Self {
         match c {
             Credentials::Peer => zc::Credentials::Peer,
-            Credentials::WorkOs {
-                user_id,
-                org_id,
-                tokens,
-            } => zc::Credentials::WorkOs {
-                user_id,
-                org_id,
-                tokens: tokens.into(),
-            },
-            Credentials::Dev { user_id, org_id } => zc::Credentials::Dev { user_id, org_id },
             Credentials::Demo { options } => zc::Credentials::Demo(options.into()),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct AuthUser {
-    pub id: String,
-    pub email: Option<String>,
-    pub first_name: Option<String>,
-    pub last_name: Option<String>,
-}
-
-impl From<zc::auth::AuthUser> for AuthUser {
-    fn from(u: zc::auth::AuthUser) -> Self {
-        Self {
-            id: u.id,
-            email: u.email,
-            first_name: u.first_name,
-            last_name: u.last_name,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct AuthOrg {
-    pub id: String,
-    pub organization_id: String,
-    pub name: String,
-}
-
-impl From<zc::auth::AuthOrg> for AuthOrg {
-    fn from(o: zc::auth::AuthOrg) -> Self {
-        Self {
-            id: o.id,
-            organization_id: o.organization_id,
-            name: o.name,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct AuthExchange {
-    pub user: AuthUser,
-    pub tokens: AuthTokens,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum AuthCallback {
-    Code {
-        code: String,
-        state: Option<String>,
-    },
-    Error {
-        error: String,
-        description: Option<String>,
-    },
-}
-
-impl From<zc::auth::AuthCallback> for AuthCallback {
-    fn from(c: zc::auth::AuthCallback) -> Self {
-        match c {
-            zc::auth::AuthCallback::Code { code, state } => AuthCallback::Code { code, state },
-            zc::auth::AuthCallback::Error { error, description } => {
-                AuthCallback::Error { error, description }
-            }
         }
     }
 }
@@ -298,12 +188,6 @@ pub enum ClientEvent {
     ConnectivityChanged {
         connectivity: Connectivity,
     },
-    AuthRefreshed {
-        tokens: AuthTokens,
-    },
-    AuthExpired {
-        reason: String,
-    },
 }
 
 impl From<zc::ClientEvent> for ClientEvent {
@@ -321,10 +205,6 @@ impl From<zc::ClientEvent> for ClientEvent {
             zc::ClientEvent::ConnectivityChanged(c) => ClientEvent::ConnectivityChanged {
                 connectivity: c.into(),
             },
-            zc::ClientEvent::AuthRefreshed(tokens) => ClientEvent::AuthRefreshed {
-                tokens: tokens.into(),
-            },
-            zc::ClientEvent::AuthExpired { reason } => ClientEvent::AuthExpired { reason },
         }
     }
 }
@@ -438,7 +318,6 @@ pub struct SessionRow {
     pub device_id: String,
     pub device_name: Option<String>,
     pub device_online: bool,
-    pub is_cloud: bool,
     pub harness: Option<String>,
     pub harness_label: Option<String>,
     pub model: Option<String>,
@@ -486,7 +365,6 @@ impl From<&zc::SessionRow> for SessionRow {
             device_id: r.device_id.clone(),
             device_name: r.device_name.clone(),
             device_online: r.device_online,
-            is_cloud: r.is_cloud,
             harness: r.harness.clone(),
             harness_label: r.harness_label.clone(),
             model: r.model.clone(),
@@ -567,7 +445,6 @@ pub struct ProjectView {
     pub device_id: String,
     pub device_name: Option<String>,
     pub device_online: bool,
-    pub is_cloud: bool,
     pub github_repo: Option<String>,
     pub git_detected: bool,
     pub created_at_ms: i64,
@@ -589,7 +466,6 @@ impl From<&zc::ProjectView> for ProjectView {
             device_id: p.device_id.clone(),
             device_name: p.device_name.clone(),
             device_online: p.device_online,
-            is_cloud: p.is_cloud,
             github_repo: p.github_repo.clone(),
             git_detected: p.git_detected,
             created_at_ms: p.created_at_ms,
@@ -1016,11 +892,4 @@ pub struct FileMatch {
 #[uniffi::export]
 pub fn file_mention_link(path: String, is_dir: bool) -> String {
     zeronium_proto::file_mentions::local_file_link(&path, is_dir)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
-pub struct PushPrefs {
-    pub done: bool,
-    pub input: bool,
-    pub failed: bool,
 }

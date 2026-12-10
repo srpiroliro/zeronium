@@ -27,22 +27,6 @@ local REVIEW_LIST_H = 6 * REVIEW_ROW_H
 local DIALOG_GONE_MS = 150
 
 local agents = ui.shared("updates", { rows = {} })
-local about = ui.shared("about", { app_version = "", available = false })
-
-local restarted_from = ui.persist("shell_update_restarted_from", nil :: string?)
-local asked_this_run = false
-ui.effect(function()
-	local from = restarted_from:get()
-	local a: any = about:get()
-	local have = if a then a.app_version else ""
-	if from == nil or asked_this_run or have == nil or have == "" then
-		return
-	end
-	restarted_from:set(nil)
-	if have == from then
-		toast.show { title = locale.s("shell.updates.not_applied"), body = locale.s("shell.updates.not_applied_body"), tone = "danger" }
-	end
-end)
 
 local skipped = ui.persist("shell_updates_skipped", {} :: { [string]: string })
 
@@ -82,58 +66,6 @@ local function skip(list: { any })
 	}
 end
 
-local function zeronium_here(): any?
-	local a: any = about:get()
-	if not a then
-		return nil
-	end
-	if a.moved_on_to then
-		return {
-			id = "here:zeronium",
-			device = "",
-			device_name = "",
-			here = true,
-			connected = true,
-			kind = "zeronium",
-			installed = a.app_version,
-			latest = a.moved_on_to,
-			phase = "ready",
-			active = false,
-			action = "restart",
-		}
-	end
-	if a.self_updating ~= true or a.held ~= nil then
-		return nil
-	end
-	local flow = a.flow or "idle"
-	if flow == "installed" or (flow == "idle" and a.available ~= true) then
-		return nil
-	end
-	local row: any = {
-		id = "here:zeronium",
-		device = "",
-		device_name = "",
-		here = true,
-		connected = true,
-		kind = "zeronium",
-		installed = a.app_version,
-		latest = a.flow_version or a.latest,
-		phase = if flow == "downloading"
-			then "downloading"
-			elseif flow == "ready" then "ready"
-			elseif flow == "failed" then "failed"
-			else "available",
-		active = flow == "downloading",
-		message = a.flow_error,
-		action = if flow == "ready"
-			then "restart"
-			elseif flow == "failed" then "retry"
-			elseif flow == "idle" then "update"
-			else nil,
-	}
-	return row
-end
-
 local rows = ui.computed(function(): { any }
 	local out: { any } = {}
 	local passed = skipped:get()
@@ -142,10 +74,6 @@ local rows = ui.computed(function(): { any }
 		if token == nil or passed[r.id] ~= token then
 			table.insert(out, r)
 		end
-	end
-	local here = zeronium_here()
-	if here then
-		add(here)
 	end
 	local given: any = agents:get()
 	for _, r in (given and given.rows) or {} do
@@ -162,7 +90,7 @@ local marks = ui.computed(function(): { any }
 	local out: { any } = {}
 	local seen: { [string]: boolean } = {}
 	for _, r in rows:get() do
-		local what = if r.kind == "zeronium" then "zeronium" else r.harness or r.id
+		local what = r.harness or r.id
 		if not seen[what] then
 			seen[what] = true
 			table.insert(out, r)
@@ -197,24 +125,6 @@ local function state(): string
 end
 
 local function mark_of(r: any, size: number, bare: boolean?): Node
-	if r.kind == "zeronium" then
-		if bare then
-			return ui.svg { src = "assets/icons/zeronium-mark.svg", w = size, h = size, shrink = 0 }
-		end
-		return ui.row {
-			w = size,
-			h = size,
-			shrink = 0,
-			items = "center",
-			justify = "center",
-			rounded = ui.raw(size * 0.25, "as a mark's tile"),
-			bg = "$zeronium.mark.bg",
-			border = 1,
-			border_color = "$zeronium.mark.border",
-			shadow = "$shadow.sm",
-			ui.svg { src = "assets/icons/zeronium-mark.svg", w = size * 0.62, h = size * 0.62, shrink = 0 },
-		}
-	end
 	return ds.AgentMark {
 		label = r.name or "",
 		mark = r.mark,
@@ -226,17 +136,7 @@ local function mark_of(r: any, size: number, bare: boolean?): Node
 end
 
 local function name_of(r: any): string
-	return if r.kind == "zeronium" then "Zeronium" else r.name or ""
-end
-
-local function running_on(device: string, here: boolean): number
-	local n = 0
-	for _, c in sessions.now:get().chats or {} do
-		if (c.device == device or (here and device == "")) and (c.status == "working" or c.status == "input" or c.status == "waiting") then
-			n += 1
-		end
-	end
-	return n
+	return r.name or ""
 end
 
 local function line_of(r: any): string
@@ -257,41 +157,21 @@ local function line_of(r: any): string
 	elseif p == "verifying" then
 		return locale.s("shell.updates.verifying")
 	elseif p == "ready" then
-		local n = running_on("", true)
-		if n > 0 then
-			return locale.s("shell.updates.stops_chats", { n = n })
-		end
 		return locale.s("shell.updates.ready", { version = r.latest or "" })
 	elseif p == "updated" then
 		return if r.installed
 			then locale.s("shell.updates.updated_to", { version = r.installed })
 			else locale.s("shell.updates.updated")
 	end
-	local versions = if r.installed and r.latest
+	return if r.installed and r.latest
 		then `{r.installed} → {r.latest}`
 		elseif r.latest then locale.s("shell.updates.version", { version = r.latest })
 		else locale.s("shell.updates.available")
-	if r.kind == "zeronium" and not r.here then
-		if r.why_not then
-			return r.why_not
-		end
-		if r.action == nil then
-			return locale.s("shell.updates.update_there", { versions = versions })
-		end
-		local n = running_on(r.device, false)
-		if n > 0 then
-			return locale.s("shell.updates.stops_chats", { n = n })
-		end
-	end
-	return versions
 end
 
 local function label_of(r: any): string
 	local a = r.action
 	if a == "update" then
-		if r.kind == "zeronium" and not r.here and running_on(r.device, false) > 0 then
-			return locale.s("shell.updates.update_anyway")
-		end
 		return locale.s("shell.updates.update")
 	elseif a == "restart" then
 		return locale.s("shell.updates.restart")
@@ -331,26 +211,9 @@ local function act(r: any, close: () -> ())
 		return
 	end
 	local name = name_of(r)
-	if r.kind == "zeronium" and r.here then
-		if a == "restart" then
-			local about_now: any = about:peek()
-			asked_this_run = true
-			restarted_from:set(about_now and about_now.app_version)
-		end
-		ui.call("about.apply", {}):after(function() end, function(err: any)
-			asked_this_run = false
-			restarted_from:set(nil)
-			failed(name, err)
-		end)
-	elseif r.kind == "zeronium" then
-		ui.call("updates.apply_zeronium", { device = r.device }):after(function() end, function(err: any)
-			failed(name, err)
-		end)
-	else
-		ui.call("updates.run", { device = r.device, harness = r.harness, action = a }):after(function() end, function(err: any)
-			failed(name, err)
-		end)
-	end
+	ui.call("updates.run", { device = r.device, harness = r.harness, action = a }):after(function() end, function(err: any)
+		failed(name, err)
+	end)
 end
 
 local function action_button(r: any, close: () -> ()): Node
@@ -460,29 +323,21 @@ local function signature(): string
 			r.installed or "",
 			r.latest or "",
 			tostring(r.connected),
-			tostring(if r.kind == "zeronium" and not r.here then running_on(r.device, false) else 0),
 		}, "\0"))
 	end
 	return table.concat(parts, "\n")
 end
 
 local function plan(list: { any }): any
-	local out: any = { agents = {}, zeroniums = {}, here = nil, chats = 0, skipped = {} }
+	local out: any = { agents = {}, skipped = {} }
 	for _, r in list do
 		local go = r.connected and r.action == "update"
-		if go and r.kind == "agent" then
+		if go then
 			table.insert(out.agents, r)
-		elseif go and r.here then
-			out.here = r
-		elseif go then
-			table.insert(out.zeroniums, r)
-			out.chats += running_on(r.device, false)
 		elseif r.phase == "available" and not r.connected then
 			table.insert(out.skipped, { r = r, why = locale.s("shell.updates.offline") })
 		elseif r.phase == "available" and r.action == "steps" then
 			table.insert(out.skipped, { r = r, why = locale.s("shell.updates.manual") })
-		elseif r.phase == "available" and r.kind == "zeronium" and (r.action == nil or r.action == "copy") then
-			table.insert(out.skipped, { r = r, why = r.why_not or locale.s("shell.updates.on_that_device") })
 		end
 	end
 	return out
@@ -494,17 +349,11 @@ local function update_all()
 	for _, r in p.agents do
 		act(r, close)
 	end
-	for _, r in p.zeroniums do
-		act(r, close)
-	end
-	if p.here then
-		act(p.here, close)
-	end
 end
 
 local function can_update_all(): boolean
 	local p = plan(rows:get())
-	return #p.agents + #p.zeroniums + (if p.here then 1 else 0) > 1
+	return #p.agents > 1
 end
 
 local function review_row(r: any, side: string, out: boolean?): Node
@@ -556,15 +405,7 @@ end
 
 local function review_list(): Node
 	local p = plan(rows:peek())
-	local going: { any } = {}
-	for _, list in { p.agents, p.zeroniums } do
-		for _, r in list do
-			table.insert(going, r)
-		end
-	end
-	if p.here then
-		table.insert(going, 1, p.here)
-	end
+	local going: { any } = table.clone(p.agents)
 	local groups = by_device(going)
 	local parts: { any } = { w_full = true, pb = "$space.1" }
 	for _, g in groups do
@@ -597,12 +438,6 @@ local function review_list(): Node
 	if #p.agents > 0 then
 		note(locale.s("shell.updates.plan_agents"))
 	end
-	if p.chats > 0 then
-		note(locale.s("shell.updates.plan_chats", { n = p.chats }), "$text.primary")
-	end
-	if p.here then
-		note(locale.s("shell.updates.plan_here"))
-	end
 	return ui.column {
 		id = "updates-review",
 		w_full = true,
@@ -624,15 +459,10 @@ local function review(open: any): Node
 		title = ui.t("shell.updates.all_title"),
 		body = function(): string
 			local p = plan(rows:get())
-			local n = #p.agents + #p.zeroniums + (if p.here then 1 else 0)
+			local n = #p.agents
 			local devices: { [string]: boolean } = {}
-			for _, list in { p.agents, p.zeroniums } do
-				for _, r in list do
-					devices[if r.here then "" else r.device] = true
-				end
-			end
-			if p.here then
-				devices[""] = true
+			for _, r in p.agents do
+				devices[if r.here then "" else r.device] = true
 			end
 			local d = 0
 			for _ in devices do

@@ -15,8 +15,6 @@ pub mod capabilities {
     pub const PROVIDER_SWITCH_V1: &str = "provider-switch-v1";
     pub const BACKGROUND_TASKS_V1: &str = "background-tasks-v1";
     pub const ZGX_INTERFACE_V1: &str = "zgx-interface-v1";
-    pub const UPDATE_ABILITY_V1: &str = "update-ability-v1";
-    pub const ATTACHMENT_STORE_V1: &str = "attachment-store-v1";
 
     pub const ASYNC_DELEGATION_V1: &str = "async-delegation-v1";
     pub const DIRECT_PEER_V1: &str = "direct-peer-v1";
@@ -34,8 +32,6 @@ pub mod capabilities {
         PROVIDER_SWITCH_V1,
         BACKGROUND_TASKS_V1,
         ZGX_INTERFACE_V1,
-        UPDATE_ABILITY_V1,
-        ATTACHMENT_STORE_V1,
         ASYNC_DELEGATION_V1,
         DIRECT_PEER_V1,
         crate::voice::remote::CAPABILITY,
@@ -46,58 +42,10 @@ pub mod capabilities {
     }
 }
 
-pub const KEEP_CHATS_LOCAL_FILE: &str = "keep-chats-local";
-pub const DISABLE_ERROR_REPORTING_FILE: &str = "disable-error-reporting";
-
-pub fn keeps_chats_local(data_dir: &std::path::Path) -> bool {
-    data_dir.join(KEEP_CHATS_LOCAL_FILE).exists()
-}
-
-pub fn set_keep_chats_local(data_dir: &std::path::Path, on: bool) -> std::io::Result<()> {
-    let marker = data_dir.join(KEEP_CHATS_LOCAL_FILE);
-    if on {
-        std::fs::create_dir_all(data_dir)?;
-        std::fs::write(marker, b"")
-    } else {
-        match std::fs::remove_file(marker) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            other => other,
-        }
-    }
-}
-
-pub fn error_reporting_disabled_by_env() -> bool {
-    // Zeronium never uploads telemetry to external endpoints (DIV-005).
-    true
-}
-
-pub fn error_reporting_preference(_data_dir: &std::path::Path) -> bool {
-    false
-}
-
-pub fn error_reporting_enabled(_data_dir: &std::path::Path) -> bool {
-    false
-}
-
-pub fn set_error_reporting_enabled(data_dir: &std::path::Path, on: bool) -> std::io::Result<()> {
-    let marker = data_dir.join(DISABLE_ERROR_REPORTING_FILE);
-    if on {
-        match std::fs::remove_file(marker) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            other => other,
-        }
-    } else {
-        std::fs::create_dir_all(data_dir)?;
-        std::fs::write(marker, b"")
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum WorkspaceScope {
     Local,
-    Synced,
-    Development,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,17 +73,11 @@ mod tests {
 
     #[test]
     fn workspace_scope_uses_wire_safe_names() {
-        for (scope, encoded) in [
-            (WorkspaceScope::Local, "\"local\""),
-            (WorkspaceScope::Synced, "\"synced\""),
-            (WorkspaceScope::Development, "\"development\""),
-        ] {
-            assert_eq!(serde_json::to_string(&scope).unwrap(), encoded);
-            assert_eq!(
-                serde_json::from_str::<WorkspaceScope>(encoded).unwrap(),
-                scope
-            );
-        }
+        assert_eq!(serde_json::to_string(&WorkspaceScope::Local).unwrap(), "\"local\"");
+        assert_eq!(
+            serde_json::from_str::<WorkspaceScope>("\"local\"").unwrap(),
+            WorkspaceScope::Local
+        );
     }
 
     #[test]
@@ -166,8 +108,6 @@ mod tests {
                     "provider-switch-v1",
                     "background-tasks-v1",
                     "zgx-interface-v1",
-                    "update-ability-v1",
-                    "attachment-store-v1",
                     "async-delegation-v1",
                     "direct-peer-v1",
                     "voice-client-media-v1"
@@ -180,26 +120,12 @@ mod tests {
     fn old_engine_info_defaults_to_no_capabilities() {
         let info: EngineInfo = serde_json::from_value(serde_json::json!({
             "deviceId": "old",
-            "workspaceScope": "synced"
+            "workspaceScope": "local"
         }))
         .unwrap();
         assert!(info.capabilities.is_empty());
         assert!(info.cursor_sdk_version.is_none());
         assert!(!info.supports(capabilities::MESSAGE_QUEUE_V1));
         assert!(!info.supports(capabilities::COMPOSER_REFERENCES_V1));
-    }
-
-    #[test]
-    fn error_reporting_is_permanently_disabled_in_zeronium() {
-        let dir = std::env::temp_dir().join(format!(
-            "zeronium-proto-err-pref-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        assert!(!error_reporting_preference(&dir));
-        assert!(!error_reporting_enabled(&dir));
-        assert!(error_reporting_disabled_by_env());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

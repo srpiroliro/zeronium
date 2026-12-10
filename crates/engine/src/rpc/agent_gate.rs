@@ -208,7 +208,6 @@ mod tests {
             crate::EngineProfile::local(temp.path()).unwrap(),
             std::sync::Arc::new(HarnessRegistry::new()),
             HarnessId::Codex,
-            None,
         )
         .unwrap();
         (temp, core)
@@ -250,18 +249,6 @@ mod tests {
         let child = core.workspace.chat("child").unwrap().unwrap().config.unwrap();
         assert_eq!(child.sandbox, zeronium_proto::SandboxLevel::ReadOnly);
         assert_eq!(child.access, zeronium_proto::AccessMode::Supervised);
-
-        let gated = with_caller(agent("careful"), async {
-            rpc.agent_gate(
-                methods::MUTATE,
-                json!({"op":"createChat", "chatId":"cloudy", "cloud": true,
-                    "config":{"harness":"codex","sandbox":"danger-full-access"}}),
-            )
-        })
-        .await
-        .unwrap();
-        assert_eq!(gated["config"]["sandbox"], "read-only");
-        assert_eq!(gated["config"]["access"], "supervised");
 
         let gated = with_caller(agent("nowhere"), async {
             rpc.agent_gate(

@@ -12,8 +12,6 @@ pub mod capability {
     pub const PROJECTLESS_SCRATCH_V1: &str = zeronium_proto::capabilities::PROJECTLESS_SCRATCH_V1;
     pub const PROVIDER_SWITCH_V1: &str = zeronium_proto::capabilities::PROVIDER_SWITCH_V1;
 
-    pub const ATTACHMENT_STORE_V1: &str = zeronium_proto::capabilities::ATTACHMENT_STORE_V1;
-
     pub const ALL_QUEUE: &[&str] = &[
         MESSAGE_QUEUE_V1,
         MESSAGE_QUEUE_ACTIONS_V1,

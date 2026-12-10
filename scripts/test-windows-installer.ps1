@@ -37,14 +37,10 @@ function Wait-Until([scriptblock]$Condition, [string]$What) {
 $log = Join-Path $root 'zeronium-setup.log'
 Invoke-Checked $Setup @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$dir`"", "/LOG=`"$log`"") 'Setup'
 $exe = Join-Path $dir 'zeronium.exe'
-foreach ($file in @('zeronium.exe', 'zeronium-update.json', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'licenses/fonts', 'unins000.exe')) {
+foreach ($file in @('zeronium.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'licenses/fonts', 'unins000.exe')) {
     if (-not (Test-Path -LiteralPath (Join-Path $dir $file))) { throw "Installed file missing: $file" }
 }
 Write-Output 'PASS: installed files'
-
-$config = Get-Content -Raw -LiteralPath (Join-Path $dir 'zeronium-update.json') | ConvertFrom-Json
-if (-not $config.releases_url.StartsWith('https://')) { throw "Unexpected update feed: $($config.releases_url)" }
-Write-Output 'PASS: update-managed install'
 
 $info = New-Object Diagnostics.ProcessStartInfo
 $info.FileName = $exe
@@ -75,15 +71,13 @@ if (-not (Test-Path -LiteralPath $shortcut)) { throw "Start menu shortcut missin
 Write-Output 'PASS: uninstall entry, zeronium:// handler, Start menu shortcut'
 
 Set-Content -LiteralPath (Join-Path $dir 'zeronium.exe.old') -Value 'previous image'
-New-Item -ItemType Directory -Path (Join-Path $dir '.zeronium-update-test') | Out-Null
-Set-Content -LiteralPath (Join-Path $dir '.zeronium-update-test/zeronium.exe') -Value 'staged'
 
 Invoke-Checked (Join-Path $dir 'unins000.exe') @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') 'Uninstall'
 Wait-Until { -not (Test-Path -LiteralPath $uninstallKey) } 'the uninstall entry to disappear'
 Wait-Until { -not (Test-Path -LiteralPath $exe) } 'zeronium.exe to be removed'
-foreach ($leftover in @('zeronium.exe.old', '.zeronium-update-test', 'zeronium-update.json', 'licenses')) {
+foreach ($leftover in @('zeronium.exe.old', 'licenses')) {
     Wait-Until { -not (Test-Path -LiteralPath (Join-Path $dir $leftover)) } "$leftover to be removed"
 }
 if (Test-Path -LiteralPath $protocolKey) { throw 'zeronium:// handler survived uninstall' }
 if (Test-Path -LiteralPath $shortcut) { throw 'Start menu shortcut survived uninstall' }
-Write-Output 'PASS: uninstall removes the install, update leftovers, and registrations'
+Write-Output 'PASS: uninstall removes the install and registrations'

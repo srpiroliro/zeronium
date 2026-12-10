@@ -11,7 +11,6 @@ use zeronium_doc::{
     SessionCommandEntry, SessionCommandPayload, SessionCommandStatus, SessionDoc,
     SessionMessageEntry,
 };
-use zeronium_sync::attachment_store::{HeldBody, HeldPayload, HeldSend, HeldUpload};
 use zeronium_proto::{
     ChatIndicator, ContextUsage, RunRequest, SandboxLevel, UserInputAnswer, WorktreeSpec,
 };
@@ -132,11 +131,8 @@ struct CoreState {
     tracker: Tracker,
     queue: Vec<QueuedMessage>,
     commands: Vec<SessionCommandEntry>,
-    held: Vec<HeldSend>,
-    kept: HashMap<String, Vec<String>>,
     context_usage: Option<ContextUsage>,
     echoes: HashMap<String, Arc<Entry>>,
-    setup_placeholder: Option<Arc<Entry>>,
     pending: Vec<PendingSend>,
     grace_started: HashMap<String, i64>,
     queue_actions_pending: HashSet<String>,
@@ -151,10 +147,7 @@ struct CoreState {
 pub(crate) struct SessionCore {
     pub(crate) chat_id: String,
     client: Weak<ClientInner>,
-    room: Mutex<Option<Arc<crate::live::room::Room>>>,
     peer_mesh: Mutex<Option<Arc<crate::live::peer::ClientPeerMesh>>>,
-    initial_cursor: u64,
-    journaled: std::sync::atomic::AtomicI64,
     attached_at_ms: std::sync::atomic::AtomicI64,
     refresh_wake: Arc<tokio::sync::Notify>,
     tasks: tokio_util::sync::CancellationToken,
@@ -171,12 +164,7 @@ pub(crate) struct SessionCore {
 }
 
 impl SessionCore {
-    pub(crate) fn new(
-        chat_id: &str,
-        client: &Arc<ClientInner>,
-        doc: SessionDoc,
-        cursor: u64,
-    ) -> Arc<Self> {
+    pub(crate) fn new(chat_id: &str, client: &Arc<ClientInner>, doc: SessionDoc) -> Arc<Self> {
         let doc = Arc::new(doc);
         let dirty = Arc::new(Mutex::new(Dirty::all()));
         let sink = dirty.clone();
@@ -193,10 +181,7 @@ impl SessionCore {
         let core = Arc::new(Self {
             chat_id: chat_id.to_owned(),
             client: Arc::downgrade(client),
-            room: Mutex::new(None),
             peer_mesh: Mutex::new(None),
-            initial_cursor: cursor,
-            journaled: std::sync::atomic::AtomicI64::new(0),
             attached_at_ms: std::sync::atomic::AtomicI64::new(0),
             refresh_wake: refresh_wake.clone(),
             tasks: tasks.clone(),
@@ -208,22 +193,8 @@ impl SessionCore {
                 tracker: Tracker::new(),
                 queue: Vec::new(),
                 commands: Vec::new(),
-                held: client
-                    .live()
-                    .and_then(|live| live.store.held_sends_for(chat_id).ok())
-                    .unwrap_or_default(),
-                kept: client
-                    .live()
-                    .map(|live| live.escorts.kept_for_chat(chat_id))
-                    .unwrap_or_default()
-                    .into_iter()
-                    .fold(HashMap::new(), |mut kept, (message, upload)| {
-                        kept.entry(message).or_insert_with(Vec::new).push(upload);
-                        kept
-                    }),
                 context_usage: None,
                 echoes: HashMap::new(),
-                setup_placeholder: None,
                 pending: Vec::new(),
                 grace_started: HashMap::new(),
                 queue_actions_pending: HashSet::new(),
@@ -260,13 +231,7 @@ impl SessionCore {
         self.refresh_wake.notify_one();
     }
 
-    pub(crate) fn room(&self) -> Option<Arc<crate::live::room::Room>> {
-        lock(&self.room).clone()
-    }
-
     pub(crate) fn close_room(&self) {
-        let room = lock(&self.room).take();
-        drop(room);
         if let Some(mesh) = lock(&self.peer_mesh).take() {
             mesh.unregister_doc(&self.chat_id);
         }
@@ -274,77 +239,17 @@ impl SessionCore {
 
     pub(crate) fn ensure_room(self: &Arc<Self>, client: &Arc<ClientInner>) {
         let Some(live) = client.live() else { return };
-        if let Some(mesh) = live.peer_mesh() {
-            if lock(&self.peer_mesh).is_some() {
-                return;
-            }
-            let Some(chat) = client.workspace.chat(&self.chat_id) else {
-                return;
-            };
-            let core = Arc::downgrade(self);
-            let on_applied: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-                if let Some(core) = core.upgrade() {
-                    lock(&core.state).hydrated = true;
-                    core.schedule_refresh();
-                }
-            });
-            let weak_client = Arc::downgrade(client);
-            let status_core = Arc::downgrade(self);
-            let on_status: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-                if let Some(client) = weak_client.upgrade() {
-                    client.recompute_connectivity();
-                    if let Some(core) = status_core.upgrade() {
-                        core.recompute_composer(&client);
-                    }
-                }
-            });
-            let persister = crate::live::room::Persister::new(
-                &self.doc,
-                live.store.clone(),
-                &self.chat_id,
-                self.initial_cursor,
-            );
-            persister.start(self.tasks.child_token());
-            lock(&self.state).hydrated = true;
-            *lock(&self.peer_mesh) = Some(mesh.clone());
-            mesh.register_doc(
-                chat.device_id,
-                self.chat_id.clone(),
-                self.doc.clone(),
-                persister,
-                on_applied,
-                on_status,
-            );
-            return;
-        }
-        if lock(&self.room).is_some() {
+        if lock(&self.peer_mesh).is_some() {
             return;
         }
         let Some(chat) = client.workspace.chat(&self.chat_id) else {
             return;
         };
-        if chat.room_gen.unwrap_or(1) < 2 {
-            let newly = !std::mem::replace(&mut lock(&self.state).hydrated, true);
-            if newly {
-                self.schedule_refresh();
-            }
-            return;
-        }
+        let mesh = live.peer_mesh();
         let core = Arc::downgrade(self);
         let on_applied: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             if let Some(core) = core.upgrade() {
-                if core
-                    .room()
-                    .is_some_and(|r| r.status.caught_up.load(Ordering::Acquire))
-                {
-                    let newly = {
-                        let mut st = lock(&core.state);
-                        !std::mem::replace(&mut st.hydrated, true)
-                    };
-                    if newly {
-                        tracing::debug!(chat = %core.chat_id, "session hydrated from the room");
-                    }
-                }
+                lock(&core.state).hydrated = true;
                 core.schedule_refresh();
             }
         });
@@ -358,66 +263,24 @@ impl SessionCore {
                 }
             }
         });
-        let room = crate::live::room::Room::start(
-            &self.doc,
-            &self.chat_id,
-            self.initial_cursor,
-            crate::live::room::RoomDeps {
-                bearer: crate::live::LiveBackend::bearer(client),
-                edge: live.edge.clone(),
-                device_id: client.config.device_id.clone(),
-                store: live.store.clone(),
-                on_applied,
-                on_status,
-                cancel: client.cancel.clone(),
-                relay_layer: client.config.relay_layer,
-                route: self.relay_route(client, &chat),
-                journaled: self.journaled.load(Ordering::Acquire),
-                path: client.path_gate(),
-            },
+        let persister =
+            crate::live::persister::Persister::new(&self.doc, live.store.clone(), &self.chat_id);
+        persister.start(self.tasks.child_token());
+        lock(&self.state).hydrated = true;
+        *lock(&self.peer_mesh) = Some(mesh.clone());
+        mesh.register_doc(
+            chat.device_id,
+            self.chat_id.clone(),
+            self.doc.clone(),
+            persister,
+            on_applied,
+            on_status,
         );
-        let mut slot = lock(&self.room);
-        if slot.is_none() {
-            *slot = Some(room);
-        }
-    }
-
-    pub(crate) fn set_journaled(&self, ordinal: i64) {
-        self.journaled.store(ordinal, Ordering::Release);
-    }
-
-    fn relay_route(
-        &self,
-        client: &Arc<ClientInner>,
-        chat: &zeronium_proto::Chat,
-    ) -> crate::live::room::RelayRoute {
-        use zeronium_proto::relay_gen::CHAT_RELAY_CAPABILITY;
-        let workspace = client.workspace.snapshot();
-        let device = workspace.device(&chat.device_id);
-        let host_online = device.is_some_and(|d| d.online);
-        let on_screen = self.view_attached();
-        let generation = chat.room_gen.unwrap_or(1);
-        crate::live::room::RelayRoute {
-            generation,
-            host: chat.device_id.clone(),
-            host_reads_queue: device
-                .is_some_and(|d| d.capabilities.iter().any(|c| c == CHAT_RELAY_CAPABILITY)),
-            on_screen,
-            host_online,
-        }
-    }
-
-    pub(crate) fn refresh_relay(&self, client: &Arc<ClientInner>) {
-        let Some(room) = self.room() else { return };
-        let Some(chat) = client.workspace.chat(&self.chat_id) else {
-            return;
-        };
-        room.set_route(&self.relay_route(client, &chat));
     }
 
     pub(crate) fn flush(&self) {
-        if let Some(room) = self.room() {
-            room.flush();
+        if let Some(mesh) = lock(&self.peer_mesh).clone() {
+            mesh.flush_doc(&self.chat_id);
         }
     }
 
@@ -445,10 +308,7 @@ impl SessionCore {
             }
             let result = f(&self.doc)?;
             if let Some(live) = client.live() {
-                live.store
-                    .schedule_sync_job(&self.chat_id, crate::live::delivery::JOB)
-                    .map_err(|err| ClientError::Storage(err.to_string()))?;
-                live.delivery_wake.notify_one();
+                live.peer_mesh().mark_doc_dirty(&self.chat_id, true);
             }
             result
         };
@@ -472,13 +332,8 @@ impl SessionCore {
         oldest_state(&lock(&self.state).pending)
     }
 
-    pub(crate) fn oldest_pending_send_ms(&self) -> Option<i64> {
-        lock(&self.state).pending.iter().map(|p| p.sent_at_ms).min()
-    }
-
     pub(crate) fn has_pending_sends(&self) -> bool {
         !lock(&self.state).pending.is_empty()
-            || self.room().is_some_and(|room| room.has_pending_pushes())
     }
 
     pub(crate) fn refresh(&self) {
@@ -495,30 +350,10 @@ impl SessionCore {
                     row.working_since_ms,
                 )
             });
-        let machine = workspace
-            .session(&self.chat_id)
-            .filter(|row| zeronium_proto::is_cloud_device(&row.device_id, ""))
-            .map_or(MachineWait::Up, |row| {
-                if client.cloud_machine_updating(&row.device_id) {
-                    MachineWait::Updating
-                } else if client.cloud_machine_slow(&row.device_id) {
-                    MachineWait::Slow
-                } else if !workspace.device(&row.device_id).is_some_and(|d| d.online) {
-                    MachineWait::Booting
-                } else {
-                    MachineWait::Up
-                }
-            });
-        let cloud_booting = machine == MachineWait::Booting;
-        let restored_at_ms = workspace
-            .session(&self.chat_id)
-            .filter(|row| zeronium_proto::is_cloud_device(&row.device_id, ""))
-            .and_then(|row| client.cloud_store_restored(&row.device_id, now));
         drop(workspace);
         let mut transcript_event = None;
         let send_before;
         let send_after;
-        let mut ran_uploads: Vec<String> = Vec::new();
         {
             let mut st = lock(&self.state);
             send_before = oldest_state(&st.pending);
@@ -532,20 +367,7 @@ impl SessionCore {
             if dirty.meta {
                 st.context_usage = self.doc.context_usage();
             }
-            let held = matches!(machine, MachineWait::Updating | MachineWait::Slow);
-            let echoes_changed =
-                derive_pending(&mut st, &client.config.device_id, degraded, held, now);
-            if !st.kept.is_empty() {
-                let ran: Vec<String> = st
-                    .kept
-                    .keys()
-                    .filter(|message| st.tracker.contains_id(message))
-                    .cloned()
-                    .collect();
-                for message in ran {
-                    ran_uploads.extend(st.kept.remove(&message).unwrap_or_default());
-                }
-            }
+            let echoes_changed = derive_pending(&mut st, &client.config.device_id, degraded, now);
             send_after = oldest_state(&st.pending);
             let previous = self.snapshot();
             let streaming = st
@@ -556,15 +378,10 @@ impl SessionCore {
             let live = LiveFlags {
                 working: (indicator_working || streaming) && !degraded,
                 working_since_ms,
-                cloud_booting,
-                restored_at_ms,
             };
-            let placeholder_changed = refresh_setup_placeholder(&mut st, machine);
             let live_changed = previous.working != live.working
                 || previous.working_since_ms != live.working_since_ms
-                || previous.hydrated != st.hydrated
-                || previous.restored_at_ms != live.restored_at_ms
-                || placeholder_changed;
+                || previous.hydrated != st.hydrated;
             if change.is_some()
                 || echoes_changed
                 || dirty.meta
@@ -579,11 +396,6 @@ impl SessionCore {
         }
         if let Some(revision) = transcript_event {
             client.events.session(&self.chat_id, revision);
-        }
-        if let Some(live) = client.live() {
-            for upload_id in ran_uploads {
-                live.escorts.remove_stored(&upload_id);
-            }
         }
         self.recompute_composer(&client);
         if send_before != send_after {
@@ -675,7 +487,6 @@ impl SessionCore {
             return TranscriptLoad::Ready;
         }
         let attached_at = self.attached_at_ms.load(Ordering::Acquire);
-        let room = self.room();
         snapshot::transcript_load(snapshot::LoadInputs {
             has_content: false,
             has_messages: client
@@ -685,7 +496,6 @@ impl SessionCore {
             network: client.network_online()
                 && client.connectivity().state != ConnectivityState::Offline,
             generation: row.map_or(1, |r| r.room_gen),
-            room_answered: room.is_some_and(|room| room.answered()),
             host_online: device.is_some_and(|d| d.online),
             waited_too_long: self.view_attached()
                 && attached_at > 0
@@ -724,11 +534,6 @@ impl SessionCore {
         payload: SessionCommandPayload,
     ) -> Result<String> {
         let now = now_ms();
-        let cloud = self
-            .client()
-            .ok()
-            .and_then(|client| client.workspace.chat(&self.chat_id))
-            .is_some_and(|chat| zeronium_proto::is_cloud_device(&chat.device_id, ""));
         let entry = SessionCommandEntry {
             id,
             payload,
@@ -738,49 +543,13 @@ impl SessionCore {
                 turn_id: Some(turn_id),
                 frontier: None,
             }),
-            expires_at: Some(now + zeronium_doc::command_ttl_ms(cloud)),
+            expires_at: Some(now + zeronium_doc::COMMAND_DEFAULT_TTL_MS),
             status: SessionCommandStatus::Pending,
             resolution: None,
         };
         let id = entry.id.clone();
         self.write(|doc| doc.queue_command(&entry))?;
         Ok(id)
-    }
-
-    pub(crate) fn release_held(&self, send: &HeldSend, device_id: &str) -> Result<()> {
-        match &send.payload.body {
-            HeldBody::Command { payload } => {
-                let present = self
-                    .doc
-                    .read_commands()
-                    .is_ok_and(|commands| commands.iter().any(|c| c.id == send.id));
-                if !present {
-                    self.queue_command_as(send.id.clone(), device_id, payload.clone())?;
-                }
-            }
-            HeldBody::Row { item } => {
-                let present = self
-                    .doc
-                    .read_queue()
-                    .is_ok_and(|queue| queue.iter().any(|q| q.id == item.id));
-                if !present {
-                    let mut item = item.clone();
-                    item.issued_at = now_ms();
-                    self.write(|doc| doc.push_queued(&item))?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    pub(crate) fn reload_held(&self) {
-        let Ok(client) = self.client() else { return };
-        let held = client
-            .live()
-            .and_then(|live| live.store.held_sends_for(&self.chat_id).ok())
-            .unwrap_or_default();
-        lock(&self.state).held = held;
-        self.refresh();
     }
 
     pub(crate) fn view_attached(&self) -> bool {
@@ -891,29 +660,7 @@ fn open_input(entries: &[Arc<Entry>]) -> Option<InputRequest> {
     None
 }
 
-fn command_uploads(payload: &SessionCommandPayload) -> Vec<String> {
-    let refs: Vec<String> = match payload {
-        SessionCommandPayload::Run { request, .. } => request.attachments.clone(),
-        SessionCommandPayload::Steer { prompt, .. } => attachments::parse_user_message(prompt)
-            .images
-            .into_iter()
-            .map(|image| image.path)
-            .collect(),
-        _ => Vec::new(),
-    };
-    refs.iter()
-        .filter_map(|r| attachments::parse_pending_ref(r))
-        .map(|(upload_id, _)| upload_id.to_owned())
-        .collect()
-}
-
-fn derive_pending(
-    st: &mut CoreState,
-    device_id: &str,
-    degraded: bool,
-    held: bool,
-    now: i64,
-) -> bool {
+fn derive_pending(st: &mut CoreState, device_id: &str, degraded: bool, now: i64) -> bool {
     struct Attempt {
         text: String,
         kind: PendingKind,
@@ -963,7 +710,7 @@ fn derive_pending(
         attempt.live |= live;
         attempt.dead |= dead;
     }
-    let mut next = Vec::with_capacity(order.len() + st.held.len());
+    let mut next = Vec::with_capacity(order.len());
     for message_id in order {
         let attempt = &attempts[&message_id];
         if degraded && attempt.live {
@@ -976,10 +723,7 @@ fn derive_pending(
             .unwrap_or(attempt.first_issued);
         let parsed = attachments::parse_user_message(&attempt.text);
         let dead = attempt.dead && !attempt.live;
-        let mut state = send_state(started, degraded, dead, now);
-        if held && !dead && state == SendState::Failed {
-            state = send_state(now, degraded, false, now);
-        }
+        let state = send_state(started, degraded, dead, now);
         next.push(PendingSend {
             state,
             message_id,
@@ -988,35 +732,6 @@ fn derive_pending(
             images: parsed.images.into_iter().map(|i| i.path).collect(),
             kind: attempt.kind,
             sent_at_ms: attempt.first_issued,
-            removable: false,
-        });
-    }
-    for send in &st.held {
-        let message_id = send.payload.message_id().unwrap_or(&send.id);
-        if st.tracker.contains_id(message_id) || next.iter().any(|p| p.message_id == message_id) {
-            continue;
-        }
-        let parsed = attachments::parse_user_message(send.payload.prompt());
-        next.push(PendingSend {
-            state: if send.failure.is_some() {
-                SendState::Failed
-            } else if degraded {
-                SendState::Queued
-            } else {
-                SendState::Sending
-            },
-            message_id: message_id.to_owned(),
-            text: send.payload.prompt().to_owned(),
-            visible_text: parsed.text,
-            images: parsed.images.into_iter().map(|i| i.path).collect(),
-            kind: match &send.payload.body {
-                HeldBody::Command {
-                    payload: SessionCommandPayload::Steer { .. },
-                } => PendingKind::Steer,
-                _ => PendingKind::Run,
-            },
-            sent_at_ms: send.created_at,
-            removable: true,
         });
     }
     let live_ids: HashSet<&str> = next.iter().map(|p| p.message_id.as_str()).collect();
@@ -1066,101 +781,10 @@ fn derive_pending(
     changed
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MachineWait {
-    Up,
-    Booting,
-    Updating,
-    Slow,
-}
-
 #[derive(Clone, Copy)]
 struct LiveFlags {
     working: bool,
     working_since_ms: Option<i64>,
-    #[allow(dead_code)]
-    cloud_booting: bool,
-    restored_at_ms: Option<i64>,
-}
-
-fn refresh_setup_placeholder(st: &mut CoreState, machine: MachineWait) -> bool {
-    let wanted = {
-        let transcript = st.tracker.entries();
-        let latest_user = st
-            .pending
-            .iter()
-            .rev()
-            .find_map(|p| st.echoes.get(&p.message_id))
-            .or_else(|| transcript.iter().rev().find(|e| e.role() == MessageRole::User));
-        latest_user.filter(|_| machine != MachineWait::Up).and_then(|message| {
-            let setup_id = zeronium_proto::cloud_setup_entry_id(&message.id);
-            let answered = transcript.iter().any(|e| e.id == setup_id)
-                || transcript
-                    .iter()
-                    .position(|e| e.id == message.id)
-                    .is_some_and(|ix| ix + 1 < transcript.len());
-            let waking = transcript.iter().any(|e| e.role() == MessageRole::Assistant);
-            let name = if machine == MachineWait::Updating {
-                "Updating the machine"
-            } else if machine == MachineWait::Slow {
-                "Waking the machine is taking longer than usual"
-            } else if waking {
-                "Waking the machine"
-            } else {
-                "Starting a machine"
-            };
-            (!answered).then(|| (message.id.clone(), setup_id, name, message.message.created_at))
-        })
-    };
-    let next = wanted.map(|(message_id, setup_id, name, created_at)| {
-        if let Some(current) = &st.setup_placeholder
-            && current.id == setup_id
-            && matches!(current.message.parts.first(), Some(MessagePart::Tool { call: zeronium_proto::ToolCall::Unknown { name: n, .. }, .. }) if n == name)
-        {
-            return current.clone();
-        }
-        Arc::new(Entry {
-            id: setup_id.clone(),
-            rev: st.tracker.next_rev(),
-            message: Arc::new(SessionMessageEntry {
-                id: setup_id,
-                role: MessageRole::Assistant,
-                parts: vec![MessagePart::Tool {
-                    id: zeronium_proto::cloud_setup_part_id(&message_id, "machine"),
-                    call: zeronium_proto::ToolCall::Unknown { name: name.into(), input: None },
-                    is_error: false,
-                    resolved: false,
-                    output: None,
-                    diff: None,
-                    output_ref: None,
-                    output_bytes: None,
-                    diff_ref: None,
-                    diff_stats: None,
-                    subagent_ref: None,
-                    subagent_status: None,
-                    subagent_tail: None,
-                    preview_paths: Vec::new(),
-                    exit_code: None,
-                    output_truncated: false,
-                    output_lines: None,
-                    review: None,
-                    chats: Vec::new(),
-                    privacy_suppressed: false,
-                    execution_key: None,
-                }],
-                created_at: created_at + 1,
-                device_id: String::new(),
-                status: Some(MessageStatus::Streaming),
-                continuation_of: None,
-                duration_ms: None,
-            }),
-            echo: None,
-            append: None,
-        })
-    });
-    let changed = next.as_ref().map(|e| (&e.id, e.rev)) != st.setup_placeholder.as_ref().map(|e| (&e.id, e.rev));
-    st.setup_placeholder = next;
-    changed
 }
 
 fn build_snapshot(
@@ -1179,9 +803,6 @@ fn build_snapshot(
             entries.push(echo.clone());
         }
     }
-    if let Some(placeholder) = &st.setup_placeholder {
-        entries.push(placeholder.clone());
-    }
     let index: HashMap<String, usize> = entries
         .iter()
         .enumerate()
@@ -1199,7 +820,6 @@ fn build_snapshot(
         pending: st.pending.clone(),
         context_usage: st.context_usage,
         hydrated: st.hydrated,
-        restored_at_ms: live.restored_at_ms,
         delta: SnapshotDelta::default(),
         index: Arc::new(index),
     };
@@ -1255,18 +875,6 @@ impl SessionHandle {
         self.core.snapshot()
     }
 
-    pub fn dismiss_restored_note(&self) {
-        let Ok(client) = self.core.client() else { return };
-        let device_id = client
-            .workspace
-            .snapshot()
-            .session(&self.core.chat_id)
-            .map(|row| row.device_id.clone());
-        if let Some(device_id) = device_id {
-            client.dismiss_cloud_store_restored(&device_id);
-        }
-    }
-
     pub fn subscribe(&self) -> watch::Receiver<Arc<SessionSnapshot>> {
         self.core.subscribe()
     }
@@ -1300,16 +908,9 @@ impl SessionHandle {
         if attached && !was {
             self.core.attached_at_ms.store(now_ms(), Ordering::Release);
         }
-        if attached
-            && !was
-            && let Some(room) = self.core.room()
-        {
-            room.kick();
-        }
         if attached != was
             && let Ok(client) = self.core.client()
         {
-            self.core.refresh_relay(&client);
             self.core.recompute_composer(&client);
         }
         if attached && !was {
@@ -1347,15 +948,10 @@ impl SessionHandle {
                 "the host is too old for image attachments — update Zeronium on it".into(),
             ));
         }
-        let via_store = !request.attachments.is_empty()
-            && client.live().is_some()
-            && zeronium_proto::is_cloud_device(&chat.device_id, "")
-            && composer.host.capabilities.attachment_store;
         let refs = client.stage_attachments(
             &self.core.chat_id,
             &chat.device_id,
             &request.attachments,
-            via_store,
         )?;
         let prompt_text = request.text.trim_end().to_owned();
         let device_id = client.config.device_id.clone();
@@ -1389,15 +985,12 @@ impl SessionHandle {
             let content = attachments::with_attachments(&prompt_text, &refs);
             let message_id = crate::new_id();
             if busy {
-                self.send_command(
-                    &client,
+                self.core.queue_command(
                     &device_id,
                     SessionCommandPayload::Steer {
                         prompt: content,
                         message_id: Some(message_id.clone()),
                     },
-                    &refs,
-                    via_store,
                 )?;
                 SendOutcome::Steered { message_id }
             } else {
@@ -1424,15 +1017,12 @@ impl SessionHandle {
                     system_instructions: None,
                     disable_native_subagents: false,
                 };
-                self.send_command(
-                    &client,
+                self.core.queue_command(
                     &device_id,
                     SessionCommandPayload::Run {
                         request,
                         message_id: message_id.clone(),
                     },
-                    &refs,
-                    via_store,
                 )?;
                 SendOutcome::Started { message_id }
             }
@@ -1444,101 +1034,6 @@ impl SessionHandle {
         }
         client.after_command(&self.core, !refs.is_empty());
         Ok(outcome)
-    }
-
-    fn send_command(
-        &self,
-        client: &Arc<ClientInner>,
-        device_id: &str,
-        payload: SessionCommandPayload,
-        refs: &[String],
-        via_store: bool,
-    ) -> Result<()> {
-        if via_store || self.behind_held(client) {
-            let id = crate::new_id();
-            self.hold(client, &id, HeldBody::Command { payload }, refs)
-        } else {
-            self.core.queue_command(device_id, payload).map(|_| ())
-        }
-    }
-
-    fn behind_held(&self, client: &Arc<ClientInner>) -> bool {
-        client.live().is_some_and(|live| {
-            live.store
-                .has_active_held_send(&self.core.chat_id)
-                .unwrap_or(false)
-        })
-    }
-
-    fn hold(
-        &self,
-        client: &Arc<ClientInner>,
-        id: &str,
-        body: HeldBody,
-        refs: &[String],
-    ) -> Result<()> {
-        let Some(live) = client.live() else {
-            return Err(ClientError::Storage("signed out".into()));
-        };
-        let payload = HeldPayload {
-            body,
-            uploads: refs
-                .iter()
-                .filter_map(|r| attachments::parse_pending_ref(r))
-                .map(|(upload_id, file_name)| HeldUpload {
-                    upload_id: upload_id.to_owned(),
-                    file_name: file_name.to_owned(),
-                })
-                .filter(|upload| {
-                    live.escorts
-                        .load(&upload.upload_id)
-                        .is_some_and(|(meta, _)| meta.via_store)
-                })
-                .collect(),
-            also_peer: false,
-        };
-        let message_id = match &payload.body {
-            HeldBody::Row { item } => Some(item.id.clone()),
-            HeldBody::Command { .. } => payload.message_id().map(str::to_owned),
-        };
-        if let Some(message_id) = message_id {
-            for upload in &payload.uploads {
-                live.escorts.keep_for(&upload.upload_id, &message_id);
-            }
-            if !payload.uploads.is_empty() {
-                lock(&self.core.state)
-                    .kept
-                    .entry(message_id)
-                    .or_default()
-                    .extend(payload.uploads.iter().map(|u| u.upload_id.clone()));
-            }
-        }
-        live.store
-            .hold_send(id, &self.core.chat_id, &payload, now_ms())
-            .map_err(|err| ClientError::Storage(err.to_string()))?;
-        self.core.reload_held();
-        live.held.spawn(client, &self.core.chat_id);
-        Ok(())
-    }
-
-    pub fn remove_send(&self, message_id: &str) -> Result<bool> {
-        let client = self.core.client()?;
-        let Some(live) = client.live() else {
-            return Ok(false);
-        };
-        let held = live
-            .store
-            .held_sends_for(&self.core.chat_id)
-            .map_err(|err| ClientError::Storage(err.to_string()))?;
-        let Some(send) = held
-            .iter()
-            .find(|send| send.payload.message_id() == Some(message_id) || send.id == message_id)
-        else {
-            return Ok(false);
-        };
-        let removed = live.held.remove(&client, &send.id)?;
-        self.core.reload_held();
-        Ok(removed)
     }
 
     pub fn interrupt(&self) -> Result<()> {
@@ -1576,23 +1071,7 @@ impl SessionHandle {
         item.hold_for_turn_end = hold_for_turn_end;
         item.issued_at = now_ms();
         let id = item.id.clone();
-        let client = self.core.client()?;
-        let stored = client.live().is_some_and(|live| {
-            item.attachments
-                .iter()
-                .filter_map(|r| attachments::parse_pending_ref(r))
-                .any(|(upload_id, _)| {
-                    live.escorts
-                        .load(upload_id)
-                        .is_some_and(|(meta, _)| meta.via_store)
-                })
-        });
-        if stored || self.behind_held(&client) {
-            let refs = item.attachments.clone();
-            self.hold(&client, &id, HeldBody::Row { item }, &refs)?;
-        } else {
-            self.core.write(|doc| doc.push_queued(&item))?;
-        }
+        self.core.write(|doc| doc.push_queued(&item))?;
         Ok(id)
     }
 
@@ -1850,14 +1329,6 @@ impl SessionHandle {
         let client = self.core.client()?;
         let now = now_ms();
         let device_id = client.config.device_id.clone();
-        if let Some(live) = client.live() {
-            live.store
-                .retry_held_sends(&self.core.chat_id, now)
-                .map_err(|err| ClientError::Storage(err.to_string()))?;
-            self.core.reload_held();
-            live.held.kick();
-            live.held.spawn(&client, &self.core.chat_id);
-        }
         let (commands, pending_ids) = {
             let mut st = lock(&self.core.state);
             let ids: Vec<String> = st.pending.iter().map(|p| p.message_id.clone()).collect();
@@ -1910,183 +1381,12 @@ impl SessionHandle {
                 continue;
             }
             tracing::info!(chat = %self.core.chat_id, old = %attempt.id, "retry re-issues a dead send attempt");
-            let uploads = command_uploads(&attempt.payload);
-            let kept = !uploads.is_empty()
-                && client
-                    .live()
-                    .is_some_and(|live| uploads.iter().all(|id| live.escorts.stored(id)));
-            if kept {
-                let refs: Vec<String> = match &attempt.payload {
-                    SessionCommandPayload::Run { request, .. } => request.attachments.clone(),
-                    SessionCommandPayload::Steer { prompt, .. } => {
-                        attachments::parse_user_message(prompt)
-                            .images
-                            .into_iter()
-                            .map(|image| image.path)
-                            .collect()
-                    }
-                    _ => Vec::new(),
-                };
-                self.hold(
-                    &client,
-                    &crate::new_id(),
-                    HeldBody::Command {
-                        payload: attempt.payload.clone(),
-                    },
-                    &refs,
-                )?;
-            } else {
-                self.core
-                    .queue_command(&device_id, attempt.payload.clone())?;
-            }
+            self.core
+                .queue_command(&device_id, attempt.payload.clone())?;
         }
         self.core.refresh();
         client.after_command(&self.core, true);
         client.kick_room(&self.core.chat_id);
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod setup_placeholder_tests {
-    use super::*;
-
-    fn state_with_pending_send() -> CoreState {
-        let mut st = CoreState {
-            tracker: Tracker::new(),
-            queue: Vec::new(),
-            commands: Vec::new(),
-            held: Vec::new(),
-            kept: HashMap::new(),
-            context_usage: None,
-            echoes: HashMap::new(),
-            setup_placeholder: None,
-            pending: Vec::new(),
-            grace_started: HashMap::new(),
-            queue_actions_pending: HashSet::new(),
-            queue_error: None,
-            last_submitted: None,
-            transfer_progress: None,
-            hydrated: true,
-            transcript_revision: 0,
-            composer_revision: 0,
-        };
-        let pending = PendingSend {
-            message_id: "m1".into(),
-            text: "read the readme".into(),
-            visible_text: "read the readme".into(),
-            images: Vec::new(),
-            kind: PendingKind::Run,
-            sent_at_ms: 1_000,
-            state: crate::connectivity::SendState::Sending,
-            removable: false,
-        };
-        st.echoes.insert(
-            "m1".into(),
-            Arc::new(Entry {
-                id: "m1".into(),
-                rev: 1,
-                message: Arc::new(SessionMessageEntry {
-                    id: "m1".into(),
-                    role: MessageRole::User,
-                    parts: vec![MessagePart::Text { id: "t0".into(), text: pending.text.clone() }],
-                    created_at: 1_000,
-                    device_id: "phone".into(),
-                    status: Some(MessageStatus::Complete),
-                    continuation_of: None,
-                    duration_ms: None,
-                }),
-                echo: Some(LocalEcho { state: pending.state, sent_at_ms: 1_000 }),
-                append: None,
-            }),
-        );
-        st.pending.push(pending);
-        st
-    }
-
-    #[test]
-    fn a_new_cloud_chat_shows_its_machine_starting_until_the_machine_is_up() {
-        let mut st = state_with_pending_send();
-        assert!(refresh_setup_placeholder(&mut st, MachineWait::Booting));
-        let placeholder = st.setup_placeholder.clone().expect("placeholder under the message");
-        assert_eq!(placeholder.id, zeronium_proto::cloud_setup_entry_id("m1"));
-        assert!(placeholder.is_streaming());
-        assert!(matches!(
-            placeholder.message.parts.first(),
-            Some(MessagePart::Tool { call: zeronium_proto::ToolCall::Unknown { name, .. }, .. }) if name == "Starting a machine"
-        ));
-        assert!(!refresh_setup_placeholder(&mut st, MachineWait::Booting));
-        assert!(Arc::ptr_eq(&placeholder, st.setup_placeholder.as_ref().unwrap()));
-        assert!(refresh_setup_placeholder(&mut st, MachineWait::Up));
-        assert!(st.setup_placeholder.is_none());
-    }
-
-    #[test]
-    fn a_chat_on_a_machine_that_is_up_shows_no_placeholder() {
-        let mut st = state_with_pending_send();
-        assert!(!refresh_setup_placeholder(&mut st, MachineWait::Up));
-        assert!(st.setup_placeholder.is_none());
-    }
-
-    fn step_name(st: &CoreState) -> Option<String> {
-        match st.setup_placeholder.as_ref()?.message.parts.first() {
-            Some(MessagePart::Tool { call: zeronium_proto::ToolCall::Unknown { name, .. }, .. }) => {
-                Some(name.clone())
-            }
-            _ => None,
-        }
-    }
-
-    #[test]
-    fn a_woken_machine_that_updates_before_it_answers_says_so() {
-        let mut st = state_with_pending_send();
-        assert!(refresh_setup_placeholder(&mut st, MachineWait::Booting));
-        assert_eq!(step_name(&st).as_deref(), Some("Starting a machine"));
-        assert!(refresh_setup_placeholder(&mut st, MachineWait::Updating));
-        assert_eq!(st.setup_placeholder.as_ref().unwrap().id, zeronium_proto::cloud_setup_entry_id("m1"));
-        assert_eq!(step_name(&st).as_deref(), Some("Updating the machine"));
-        assert!(!refresh_setup_placeholder(&mut st, MachineWait::Updating));
-        assert!(refresh_setup_placeholder(&mut st, MachineWait::Up));
-        assert!(st.setup_placeholder.is_none());
-    }
-
-    #[test]
-    fn a_wake_taking_longer_than_usual_says_so() {
-        let mut st = state_with_pending_send();
-        assert!(refresh_setup_placeholder(&mut st, MachineWait::Slow));
-        assert_eq!(
-            step_name(&st).as_deref(),
-            Some("Waking the machine is taking longer than usual")
-        );
-        assert!(refresh_setup_placeholder(&mut st, MachineWait::Up));
-        assert!(st.setup_placeholder.is_none());
-    }
-
-    #[test]
-    fn a_send_its_machine_updates_for_is_not_failed_for_its_age() {
-        let mut st = state_with_pending_send();
-        st.pending.clear();
-        st.echoes.clear();
-        st.commands = vec![zeronium_doc::SessionCommandEntry {
-            id: "cmd1".into(),
-            payload: SessionCommandPayload::Steer {
-                prompt: "read the readme".into(),
-                message_id: Some("m1".into()),
-            },
-            issued_by: "phone".into(),
-            issued_at: 1_000,
-            based_on: None,
-            expires_at: None,
-            status: SessionCommandStatus::Pending,
-            resolution: None,
-        }];
-        let late = 1_000 + crate::connectivity::UNDELIVERED_GRACE_MS + 1;
-        derive_pending(&mut st, "phone", false, false, late);
-        assert_eq!(st.pending[0].state, SendState::Failed, "late, nothing holds it");
-        derive_pending(&mut st, "phone", false, true, late);
-        assert_eq!(st.pending[0].state, SendState::Sending, "its machine updates first");
-        st.commands[0].status = SessionCommandStatus::Rejected;
-        derive_pending(&mut st, "phone", false, true, late);
-        assert_eq!(st.pending[0].state, SendState::Failed);
     }
 }

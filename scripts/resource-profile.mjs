@@ -43,7 +43,6 @@ await new Promise(r => server.close(r));
 const env = { ...process.env, ZERONIUM_IPC_PORT: String(port), ZERONIUM_DATA_DIR: `${output}/engine`,
   ZERONIUM_HARNESS: harness, ZERONIUM_FRAME_STATS: process.env.ZERONIUM_FRAME_STATS ?? '1', RUST_LOG: 'warn',
   ZERONIUM_MOCK_CHARS: '24', ZERONIUM_MOCK_DELAY_MS: '20' };
-delete env.ZERONIUM_EDGE_TOKEN;
 delete env.ZERONIUM_ORG_ID;
 const processes = [];
 function start(args, name, extra = {}) {

@@ -14,7 +14,7 @@ fn main() -> anyhow::Result<()> {
         Some("--noop-browser") => Ok(()),
         Some("mcp-proxy") => zeronium_mcp::proxy::run(),
         Some("--version" | "-V") => {
-            println!("zeronium-engine {}", zeronium_update::current_version());
+            println!("zeronium-engine {}", zeronium_launch::current_version());
             Ok(())
         }
         Some("--build-id") => {
@@ -26,7 +26,7 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         None => zeronium_app::background::run(),
-        Some(_) => match zeronium_cli::run(zeronium_update::current_version(), Engines::InProcess) {
+        Some(_) => match zeronium_cli::run(zeronium_launch::current_version(), Engines::InProcess) {
             Launch::Done(result) => result,
             Launch::Engine(command) => zeronium_app::run_engine_command(command),
             Launch::Window { .. } => {

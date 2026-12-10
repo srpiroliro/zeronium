@@ -17,7 +17,6 @@ zeronium-sync.workspace = true
 zeronium-harness.workspace = true
 semver = "1"
 zeronium-rpc.workspace = true
-zeronium-update.workspace = true
 zeronium-notify.workspace = true
 zeronium-visual.workspace = true
 mlua = { version = "0.12", features = ["luau"] }
@@ -69,8 +68,6 @@ tracing-subscriber.workspace = true
 zeronium-harness = { workspace = true, features = ["installer-fixture"] }
 tokio = { workspace = true, features = ["test-util"] }
 zip.workspace = true
-tokio-tungstenite.workspace = true
 tar = "0.4"
 flate2 = "1"
-zeronium-sync = { workspace = true, features = ["mock-server"] }
 zeronium-client.workspace = true

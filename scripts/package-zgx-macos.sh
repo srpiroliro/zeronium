@@ -62,14 +62,6 @@ fi
   die "$ZGX_BIN isn't the $VERSION app (it says '$("$ZGX_BIN" --version)')"
 ! LC_ALL=C grep -aq "Luau was built with its asserts" "$ZGX_BIN" ||
   die "$ZGX_BIN was built with Luau's asserts: LUAU_CXXFLAGS=-DNDEBUG (apps/zgx/.cargo/config.toml) didn't reach it"
-STAGING_MARKS='staging\.zeronium\.sh|zeronium-edge-staging|client_01KWD0E9SYPV2WE4QN9TP9DP0W'
-for bin in "$ZGX_BIN" "$ENGINE_BIN"; do
-  if LC_ALL=C grep -aqE "$STAGING_MARKS" "$bin"; then
-    echo "$bin carries staging's edge or sign-in client:" >&2
-    LC_ALL=C grep -aoE "$STAGING_MARKS" "$bin" | sort -u >&2
-    exit 1
-  fi
-done
 
 rm -rf "$APP" "$DMG" "$APP_TARBALL"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"

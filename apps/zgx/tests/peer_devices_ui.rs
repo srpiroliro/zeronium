@@ -151,7 +151,6 @@ fn settings_devices_direct_peer_pairing_and_route_management_flow() {
         let host = ScriptHost::new(runtime, ui_dir().join("app.luau"));
         host.window_size(runtime.signal((1280., 1400.)));
         host.shared("window", "main");
-        host.shared("cloud", Value::from_json(r#"{"phase":"disabled"}"#).unwrap());
 
         for name in all_actions() {
             if name.starts_with("peers.") {

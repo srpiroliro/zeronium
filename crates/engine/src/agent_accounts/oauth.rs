@@ -378,14 +378,6 @@ impl AgentAccounts {
         &self,
         harness: HarnessId,
     ) -> Result<AgentLoginStart, EngineError> {
-        self.start_copilot_login_with(harness, None).await
-    }
-
-    pub(super) async fn start_copilot_login_with(
-        &self,
-        harness: HarnessId,
-        capture: Option<CaptureSink>,
-    ) -> Result<AgentLoginStart, EngineError> {
         self.reap_spawned_flows(harness);
         let login = self
             .inner
@@ -432,7 +424,7 @@ impl AgentAccounts {
         let handle = tokio::spawn(async move {
             let outcome = tokio::time::timeout(
                 LOGIN_WAIT,
-                this.finish_copilot_login(harness, &login, &device_code, interval, capture),
+                this.finish_copilot_login(harness, &login, &device_code, interval),
             )
             .await
             .unwrap_or_else(|_| Err(EngineError::Other("The sign-in timed out.".into())));
@@ -463,7 +455,6 @@ impl AgentAccounts {
         login: &str,
         device_code: &str,
         interval: u64,
-        capture: Option<CaptureSink>,
     ) -> Result<(), EngineError> {
         let mut interval = interval.max(1);
         let token = loop {
@@ -511,19 +502,6 @@ impl AgentAccounts {
                 }
             }
         };
-        if let Some(capture) = capture {
-            self.pi_copilot_entry(&token).await?;
-            let login = self.github_login(&token).await.ok_or_else(|| {
-                EngineError::Other("Could not identify the signed-in GitHub account.".into())
-            })?;
-            return capture(serde_json::json!({
-                "provider": "copilot",
-                "material": { "copilotToken": token, "login": login },
-                "profile": { "displayName": login },
-            }))
-            .await
-            .map_err(EngineError::Other);
-        }
         let entry = match harness {
             HarnessId::Pi => self.pi_copilot_entry(&token).await?,
             _ => serde_json::json!({

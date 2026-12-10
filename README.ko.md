@@ -14,36 +14,28 @@
 - **Windows** — `zeronium-<version>-windows-x86_64-setup.exe`
 - **Linux** — `zeronium-<version>-linux-<arch>.tar.gz`의 압축을 풀고 안에 있는 `install.sh` 실행
 
-계정이나 네트워크 연결이 필요 없으며, 세션은 사용 중인 기기에 저장됩니다. 데스크톱 앱은 [zgx](https://zgx.zeron.sh)(플러그인, 템플릿, 테마를 지원하는 네이티브 Rust + 핫 리로드 Luau UI)로 빌드되었으며 자동으로 업데이트됩니다.
+계정이나 네트워크 연결이 필요 없으며, 세션은 사용 중인 기기에 저장됩니다. 데스크톱 앱은 [zgx](https://zgx.zeron.sh)(플러그인, 템플릿, 테마를 지원하는 네이티브 Rust + 핫 리로드 Luau UI)로 빌드되었습니다.
 
 ## 헤드리스 실행 (CLI)
 
-서버처럼 디스플레이가 없는 머신용입니다. 예를 들어 노트북을 닫은 뒤에도 에이전트를 계속 돌려 두는 VPS에 쓰면 됩니다. Linux만 지원합니다.
+서버처럼 디스플레이가 없는 머신용입니다. [GitHub Releases](https://github.com/srpiroliro/zeronium/releases/latest)에서 Linux 패키지를 내려받아 `install.sh`를 실행하거나 `cargo build --release -p zeronium`으로 직접 빌드하세요.
 
 ```bash
-curl -fsSL https://zeronium.sh/install.sh | sh
-zeronium status
-```
-
-설치 스크립트는 엔진을 백그라운드 서비스로 실행하며, 재부팅 후에도 자동으로 다시 시작됩니다.
-
-```bash
-zeronium status      # 로컬/동기화 모드와 엔진 상태 확인
-zeronium update      # 최신 버전으로 업데이트
+zeronium status      # 로컬/P2P 모드와 엔진 상태 확인
 zeronium daemon start|stop|restart|status
 ```
 
-## 여러 기기 간 동기화 (선택)
+## 여러 기기 간 동기화 (직접 P2P)
 
-로그인하면 한 기기에서 에이전트를 시작하고 다른 기기에서 이어서 보거나 조작할 수 있습니다.
+중앙 서버나 계정 없이 LAN 또는 Tailscale을 통해 기기를 직접 페어링(mTLS QUIC / TLS over TCP)할 수 있습니다.
 
 ```bash
-zeronium daemon stop
-zeronium login        # 로컬 전용 모드로 돌아가려면 zeronium logout
-zeronium daemon start
+zeronium pair                    # 일회용 페어링 URI / QR 코드 생성
+zeronium peer add <pairing-uri>  # 다른 기기를 직접 페어링
+zeronium peer list
 ```
 
-같은 계정에 로그인한 기기끼리는 서로의 워크스페이스 파일을 읽고 쓸 수 있으므로, 신뢰하는 기기에서만 로그인하세요. 기존 로컬 세션은 업로드되지 않습니다.
+페어링된 기기끼리는 서로의 워크스페이스 파일을 읽고 쓸 수 있으므로 신뢰하는 기기만 페어링하세요. 로컬 세션은 제3자 서버로 업로드되지 않습니다.
 
 ## 후원
 

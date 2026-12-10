@@ -119,9 +119,6 @@ impl AgentHost for EngineAgentHost {
     }
 
     fn create_chat(&self, new: &NewChat) -> Result<(), String> {
-        if new.device.as_deref().is_some_and(|d| zeronium_proto::is_cloud_device(d, "")) {
-            return Err("A Cloud chat is started from the composer".into());
-        }
         self.workspace
             .create_chat_hosted(
                 &new.chat_id,

@@ -114,20 +114,6 @@ pub struct CodeModeSettings {
 type Factory = Box<dyn Fn() -> Result<Arc<dyn Harness>, HarnessError> + Send + Sync>;
 type InstalledProbe = Box<dyn Fn() -> bool + Send + Sync>;
 
-pub const CLOUD_HARNESS_IDS: &[HarnessId] = &[
-    HarnessId::Codex,
-    HarnessId::ClaudeCode,
-    HarnessId::Cursor,
-    HarnessId::Devin,
-    HarnessId::Grok,
-    HarnessId::Hermes,
-    HarnessId::Fx,
-    HarnessId::Pi,
-    HarnessId::Opencode,
-    HarnessId::Antigravity,
-    HarnessId::Muse,
-];
-
 const RUN_ENVIRONMENT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[async_trait::async_trait]
@@ -175,14 +161,6 @@ pub struct HarnessRegistry {
     run_environment_ready: tokio::sync::watch::Sender<bool>,
     account_environment: Mutex<Option<Arc<dyn RunEnvironment>>>,
     commit_credit: std::sync::OnceLock<Arc<crate::commit_credit::CommitCredit>>,
-    catalog_publisher: std::sync::OnceLock<Arc<dyn CatalogPublisher>>,
-    cloud_choices: std::sync::OnceLock<Box<CloudChoices>>,
-}
-
-type CloudChoices = dyn Fn(HarnessId) -> zeronium_doc::CloudAgentChoices + Send + Sync;
-
-pub trait CatalogPublisher: Send + Sync {
-    fn prepared(&self, harness: HarnessId, env: &std::collections::BTreeMap<String, String>);
 }
 
 impl Default for HarnessRegistry {
@@ -277,8 +255,6 @@ impl HarnessRegistry {
             run_environment_ready: tokio::sync::watch::channel(true).0,
             account_environment: Mutex::new(None),
             commit_credit: std::sync::OnceLock::new(),
-            catalog_publisher: std::sync::OnceLock::new(),
-            cloud_choices: std::sync::OnceLock::new(),
         }
     }
 
@@ -335,22 +311,7 @@ impl HarnessRegistry {
         if let Some(credit) = self.commit_credit.get() {
             credit.apply(&mut request.env);
         }
-        if let Some(publisher) = self.catalog_publisher.get() {
-            publisher.prepared(harness, &request.env);
-        }
         Ok(())
-    }
-
-    pub fn set_catalog_publisher(&self, publisher: Arc<dyn CatalogPublisher>) {
-        let _ = self.catalog_publisher.set(publisher);
-    }
-
-    pub fn follow_cloud_choices(&self, choices: impl Fn(HarnessId) -> zeronium_doc::CloudAgentChoices + Send + Sync + 'static) {
-        let _ = self.cloud_choices.set(Box::new(choices));
-    }
-
-    fn cloud_choice(&self, id: HarnessId, choice: zeronium_doc::CloudAgentChoice) -> Option<Option<bool>> {
-        self.cloud_choices.get().map(|choices| choices(id).get(choice))
     }
 
     pub async fn run_credential(
@@ -466,17 +427,6 @@ impl HarnessRegistry {
 
     fn order(&self) -> MutexGuard<'_, Vec<HarnessId>> {
         self.order.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn registered(&self) -> Vec<HarnessId> {
-        self.order().clone()
-    }
-
-    fn chosen_or(&self, prefs: impl FnOnce(&HarnessPrefsFile) -> Vec<HarnessId>) -> Vec<HarnessId> {
-        match self.cloud_choices.get() {
-            Some(_) => self.registered(),
-            None => prefs(&self.prefs()),
-        }
     }
 
     fn prefs(&self) -> MutexGuard<'_, HarnessPrefsFile> {
@@ -600,10 +550,7 @@ impl HarnessRegistry {
     }
 
     fn native_subagents_off(&self, id: HarnessId) -> bool {
-        match self.cloud_choice(id, zeronium_doc::CloudAgentChoice::NativeSubagents) {
-            Some(on) => on == Some(false),
-            None => self.prefs().native_subagents_off.contains(&id),
-        }
+        self.prefs().native_subagents_off.contains(&id)
     }
 
     pub fn native_subagent_settings(&self) -> NativeSubagentSettings {
@@ -613,10 +560,7 @@ impl HarnessRegistry {
                 .into_iter()
                 .filter(|id| zeronium_harness::switches_native_subagents(*id))
                 .collect(),
-            off: match self.cloud_choices.get() {
-                Some(_) => self.registered().into_iter().filter(|id| self.native_subagents_off(*id)).collect(),
-                None => self.prefs().native_subagents_off.clone(),
-            },
+            off: self.prefs().native_subagents_off.clone(),
         }
     }
 
@@ -637,25 +581,24 @@ impl HarnessRegistry {
     }
 
     pub fn code_mode(&self, id: HarnessId) -> bool {
-        zeronium_harness::supports_code_mode(id)
-            && match self.cloud_choice(id, zeronium_doc::CloudAgentChoice::CodeMode) {
-                Some(on) => on == Some(true),
-                None => self.prefs().code_mode_on.contains(&id),
-            }
+        zeronium_harness::supports_code_mode(id) && self.prefs().code_mode_on.contains(&id)
     }
 
     pub fn code_mode_settings(&self) -> CodeModeSettings {
         let registered: Vec<HarnessId> = self.order().iter().copied().collect();
+        let enabled = self
+            .prefs()
+            .code_mode_on
+            .clone()
+            .into_iter()
+            .filter(|id| zeronium_harness::supports_code_mode(*id))
+            .collect();
         CodeModeSettings {
             supported: registered
                 .into_iter()
                 .filter(|id| zeronium_harness::supports_code_mode(*id))
                 .collect(),
-            enabled: self
-                .chosen_or(|prefs| prefs.code_mode_on.clone())
-                .into_iter()
-                .filter(|id| self.code_mode(*id))
-                .collect(),
+            enabled,
         }
     }
 
@@ -677,10 +620,7 @@ impl HarnessRegistry {
 
     pub fn zeronium_mcp_only(&self, id: HarnessId) -> bool {
         zeronium_harness::supports_zeronium_mcp_only(id)
-            && match self.cloud_choice(id, zeronium_doc::CloudAgentChoice::ZeroniumMcpOnly) {
-                Some(on) => on == Some(true),
-                None => self.prefs().zeronium_mcp_only_on.contains(&id),
-            }
+            && self.prefs().zeronium_mcp_only_on.contains(&id)
     }
 
     pub fn zeronium_mcp_only_settings(&self) -> ZeroniumMcpOnlySettings {
@@ -691,9 +631,11 @@ impl HarnessRegistry {
             .filter(|id| zeronium_harness::supports_zeronium_mcp_only(*id))
             .collect();
         let on = self
-            .chosen_or(|prefs| prefs.zeronium_mcp_only_on.clone())
+            .prefs()
+            .zeronium_mcp_only_on
+            .clone()
             .into_iter()
-            .filter(|id| self.zeronium_mcp_only(*id))
+            .filter(|id| zeronium_harness::supports_zeronium_mcp_only(*id))
             .collect();
         ZeroniumMcpOnlySettings { supported, on }
     }
@@ -866,15 +808,7 @@ impl HarnessRegistry {
 }
 
 pub fn default_registry() -> HarnessRegistry {
-    registry_for_platform(&crate::runner::device_platform())
-}
-
-pub fn registry_for_platform(platform: &str) -> HarnessRegistry {
-    let registry = full_registry();
-    if platform == zeronium_proto::CLOUD_PLATFORM {
-        registry.retain(|id| id == HarnessId::Mock || CLOUD_HARNESS_IDS.contains(&id));
-    }
-    registry
+    full_registry()
 }
 
 fn full_registry() -> HarnessRegistry {
@@ -1717,38 +1651,6 @@ mod tests {
     }
 
     #[test]
-    fn a_cloud_machine_runs_each_agent_as_chosen_for_cloud_not_as_its_prefs_say() {
-        use zeronium_doc::CloudAgentChoices;
-        let dir = tempfile::tempdir().unwrap();
-        let registry = HarnessRegistry::new();
-        registry.load_prefs(dir.path());
-        test_slot(&registry, HarnessId::ClaudeCode, true);
-        test_slot(&registry, HarnessId::Codex, true);
-        registry.set_code_mode(HarnessId::Codex, true).unwrap();
-        registry.set_zeronium_mcp_only(HarnessId::ClaudeCode, true).unwrap();
-        registry.follow_cloud_choices(|harness| match harness {
-            HarnessId::Codex => CloudAgentChoices {
-                zeronium_mcp_only: Some(true),
-                code_mode: Some(false),
-                native_subagents: None,
-            },
-            HarnessId::ClaudeCode => CloudAgentChoices {
-                native_subagents: Some(false),
-                ..Default::default()
-            },
-            _ => CloudAgentChoices::default(),
-        });
-        assert!(registry.zeronium_mcp_only(HarnessId::Codex));
-        assert!(!registry.code_mode(HarnessId::Codex));
-        assert!(!registry.zeronium_mcp_only(HarnessId::ClaudeCode));
-        assert!(!registry.native_subagents(HarnessId::ClaudeCode));
-        assert!(registry.native_subagents(HarnessId::Codex));
-        assert_eq!(registry.zeronium_mcp_only_settings().on, vec![HarnessId::Codex]);
-        assert!(registry.code_mode_settings().enabled.is_empty());
-        assert_eq!(registry.native_subagent_settings().off, vec![HarnessId::ClaudeCode]);
-    }
-
-    #[test]
     fn code_mode_switches_on_per_harness_and_persists() {
         let dir = tempfile::tempdir().unwrap();
         let registry = HarnessRegistry::new();
@@ -2009,47 +1911,6 @@ mod gate_tests {
         );
         assert!(!called);
         registry.end_update(HarnessId::Codex);
-    }
-
-    #[test]
-    fn cloud_platform_registers_the_built_in_agents_only() {
-        let registry = registry_for_platform(zeronium_proto::CLOUD_PLATFORM);
-        let mut ids: Vec<HarnessId> = registry.descriptors().iter().map(|d| d.id).collect();
-        ids.retain(|id| *id != HarnessId::Mock);
-        let mut expected = CLOUD_HARNESS_IDS.to_vec();
-        ids.sort_by_key(|id| id.as_str());
-        expected.sort_by_key(|id| id.as_str());
-        assert_eq!(ids, expected);
-        let agent = HarnessId::from_slug("acp.gemini").unwrap();
-        assert!(!registry.is_registered(agent));
-        let enabled = registry.enabled_set();
-        assert!(
-            enabled.iter().all(|id| CLOUD_HARNESS_IDS.contains(id)),
-            "{enabled:?}"
-        );
-        let laptop = registry_for_platform("macos");
-        assert!(laptop.is_registered(HarnessId::Cursor));
-        assert!(laptop.is_registered(HarnessId::Opencode));
-    }
-
-    #[test]
-    fn cloud_harness_ids_mirror_the_proto_contract() {
-        let names: Vec<String> = CLOUD_HARNESS_IDS
-            .iter()
-            .map(|id| {
-                serde_json::to_value(id)
-                    .unwrap()
-                    .as_str()
-                    .unwrap()
-                    .to_owned()
-            })
-            .collect();
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let mut expected: Vec<&str> = zeronium_proto::CLOUD_HARNESSES.to_vec();
-        let mut names = names;
-        names.sort_unstable();
-        expected.sort_unstable();
-        assert_eq!(names, expected);
     }
 
     #[tokio::test]

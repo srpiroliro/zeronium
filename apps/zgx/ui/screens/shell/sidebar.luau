@@ -7,8 +7,6 @@ local project_editor_used = ui.state("shell_project_editor_used", false)
 local function project_editor(): any
 	return require("@app/screens/shell/project_editor")
 end
-local auth = require("@account/auth")
-local PrivateText = require("@ds/private_text")
 local status = require("@ds/status")
 local route = require("@app/screens/shell/route")
 local view = require("@app/screens/shell/view")
@@ -187,19 +185,17 @@ local function device_named(name: string, project: string?): string?
 			own = p.device
 		end
 	end
-	local first, cloud = nil :: string?, nil :: string?
+	local first = nil :: string?
 	for _, d in now.devices do
 		if d.name == name then
 			if d.id == own then
 				return d.id
-			elseif d.cloud then
-				cloud = cloud or d.id
 			else
 				first = first or d.id
 			end
 		end
 	end
-	return first or cloud
+	return first
 end
 
 local NO_PROJECT = "none"
@@ -578,17 +574,6 @@ end
 
 type User = { id: string?, name: string }
 local function user(): User
-	local u = auth.user:get()
-	if u then
-		local name = if u.first_name then (u.first_name :: string):match("^%s*(.-)%s*$") else nil
-		local fallback = if PrivateText.hidden:get() then locale.s("shell.sidebar.you") else u.email
-		local settings_store: any = boundary.load("@app/screens/settings/store")
-		local avatar = if settings_store then settings_store.photo_file(settings_store.photo()) else ""
-		return { id = u.id, name = if name and name ~= "" then name else fallback, avatar = if avatar ~= "" then avatar else nil }
-	end
-	if auth.state:get() == "restoring" then
-		return { name = "" }
-	end
 	return { name = locale.s("shell.sidebar.local") }
 end
 

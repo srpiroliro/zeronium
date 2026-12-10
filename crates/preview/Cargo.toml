@@ -21,17 +21,13 @@ uuid.workspace = true
 sha2.workspace = true
 libc.workspace = true
 chrono.workspace = true
-reqwest.workspace = true
-tokio-tungstenite.workspace = true
 bytes = "1"
 hyper = { version = "1", features = ["client", "server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
-webrtc = "0.20.2"
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
 
 [dev-dependencies]
+reqwest.workspace = true
+tokio-tungstenite.workspace = true
 tempfile.workspace = true
 tracing-subscriber.workspace = true

@@ -82,7 +82,7 @@ final class CoreSessionSource: SessionSource {
         var next = SessionChrome()
         next.title = c.title
         let project = row?.project?.name ?? "No project"
-        let hostName = row?.isCloud == true ? row?.deviceName : c.host.name
+        let hostName = c.host.name
         next.subtitle = hostName.map { "\(project) @ \($0)" } ?? project
         next.running = c.live.turnRunning && c.live.canInterrupt
         next.canSteer = c.host.capabilities.midTurnSteering ?? false
@@ -119,9 +119,7 @@ final class CoreSessionSource: SessionSource {
         } else if app?.connectivity?.state == .offline, c.sendState != nil {
             next.banner = .offline
         } else if c.sendState == .queued {
-            if row?.isCloud != true {
-                next.banner = .failed("\(c.host.name ?? "Host") is offline — will send when it's back")
-            }
+            next.banner = .failed("\(c.host.name ?? "Host") is offline — will send when it's back")
         } else if c.sendState == .sending {
             next.banner = .sending
         } else if app?.connectivity?.state == .offline {
@@ -278,7 +276,7 @@ final class CoreSessionSource: SessionSource {
         }
         var tabs = [ModelPickerTab(harness: harness, label: row.harnessLabel ?? HarnessNames.label(harness)) { await rows(harness) }]
         if canSwitchProvider {
-            tabs += providers(cloud: row.isCloud).filter { $0.id != harness }.map { h in
+            tabs += providers().filter { $0.id != harness }.map { h in
                 ModelPickerTab(harness: h.id, label: h.label, footer: "Your next message continues this chat with \(h.label).") { await rows(h.id) }
             }
         }
@@ -293,7 +291,7 @@ final class CoreSessionSource: SessionSource {
             : turnRunning ? "You can switch provider when this turn ends."
             : hostSwitchesProviders ? nil
             : "This computer needs a newer Zeronium to switch provider."
-        let host = row.isCloud ? (name: "Cloud", symbol: "cloud") : (name: app?.deviceName(hostDevice) ?? "This computer", symbol: "desktopcomputer")
+        let host = (name: app?.deviceName(hostDevice) ?? "This computer", symbol: "desktopcomputer")
         let current = row.model ?? defaultModel(for: row)?.id
         return ModelPickerViewController.sheet(tabs: tabs, harness: harness, model: current, host: host, note: note) { [weak self] pickedHarness, model in
             guard let self else { return }
@@ -312,9 +310,6 @@ final class CoreSessionSource: SessionSource {
     func signInTarget() -> AgentAccountsViewController.Target? {
         guard let row = app?.row(chatId) else { return nil }
         let harness = row.harness ?? "claude-code"
-        if row.isCloud {
-            return CloudStore.agents.first { $0.harness == harness }.map { .cloud($0) }
-        }
         guard !hostDevice.isEmpty, let app else { return nil }
         return .device(id: hostDevice, name: app.deviceName(hostDevice), harness: harness, label: row.harnessLabel ?? HarnessNames.label(harness))
     }
@@ -338,11 +333,8 @@ final class CoreSessionSource: SessionSource {
         return defaultModels[key]
     }
 
-    private func providers(cloud: Bool) -> [(id: String, label: String)] {
-        if cloud {
-            return AppModel.cloudHarnesses.map { (id: $0, label: HarnessNames.label($0)) }
-        }
-        return hostHarnesses.filter(\.offered).map { (id: $0.id, label: $0.label) }
+    private func providers() -> [(id: String, label: String)] {
+        hostHarnesses.filter(\.offered).map { (id: $0.id, label: $0.label) }
     }
 
     private func setConfig(_ change: (inout ChatConfig) -> Void) {

@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 
-use crate::{AuthState, Chat, ChatIndicator, Session, SessionStatus, Space, WorkspaceScope};
+use crate::{Chat, ChatIndicator, Session, SessionStatus, Space};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectionStatus {
@@ -200,22 +200,6 @@ pub fn project_key(space: &Space) -> String {
     }
 }
 
-pub fn cloud_repository_id(spaces: &[Space], github_repo: &str) -> String {
-    spaces
-        .iter()
-        .filter(|s| !s.device_id.starts_with(crate::CLOUD_DEVICE_PREFIX))
-        .filter(|s| {
-            s.github_repo
-                .as_deref()
-                .is_some_and(|repo| repo.eq_ignore_ascii_case(github_repo))
-        })
-        .filter_map(|s| s.repository_id.as_deref().map(|id| (s, id)))
-        .filter(|(_, id)| !id.strip_prefix("commit:").unwrap_or(id).contains(':'))
-        .min_by_key(|(s, id)| (!id.starts_with("commit:"), s.created_at, s.id.as_str()))
-        .map(|(_, id)| id.to_string())
-        .unwrap_or_else(|| format!("github.com/{}", github_repo.to_lowercase()))
-}
-
 pub fn representative_space<'a>(spaces: &'a [Space], space: &'a Space) -> &'a Space {
     let Some(repository_id) = space.repository_id.as_deref() else {
         return space;
@@ -235,34 +219,6 @@ pub fn sort_chats(chats: &mut [Chat]) {
             .then_with(|| b.created_at.cmp(&a.created_at))
             .then_with(|| a.id.cmp(&b.id))
     });
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum GatePhase {
-    Loading,
-    Failed(String),
-    SignIn,
-    OrgGate,
-    Ready,
-}
-
-pub fn gate_phase(
-    connection: &ConnectionStatus,
-    workspace_scope: Option<WorkspaceScope>,
-    auth: Option<&AuthState>,
-) -> GatePhase {
-    match connection {
-        ConnectionStatus::Connecting => GatePhase::Loading,
-        ConnectionStatus::Failed(err) => GatePhase::Failed(err.clone()),
-        ConnectionStatus::Ready => match workspace_scope.unwrap_or(WorkspaceScope::Synced) {
-            WorkspaceScope::Local | WorkspaceScope::Development => GatePhase::Ready,
-            WorkspaceScope::Synced => match auth {
-                Some(AuthState::NeedsOrganization { .. }) => GatePhase::OrgGate,
-                Some(AuthState::SignedIn { .. }) => GatePhase::Ready,
-                Some(AuthState::SignedOut) | None => GatePhase::SignIn,
-            },
-        },
-    }
 }
 
 #[cfg(test)]
@@ -286,33 +242,6 @@ mod project_tests {
     }
 
     #[test]
-    fn a_cloud_project_takes_the_identity_of_a_clone_of_its_repository() {
-        let github = |mut s: Space, repo: &str| {
-            s.github_repo = Some(repo.into());
-            s
-        };
-        assert_eq!(cloud_repository_id(&[], "Acme/App"), "github.com/acme/app");
-        let spaces = vec![
-            github(
-                space("shallow", "vps", Some("github.com/acme/app"), 0),
-                "acme/app",
-            ),
-            github(space("full", "mac", Some("commit:abc"), 1), "Acme/App"),
-            github(space("sub", "mac", Some("commit:abc:web"), 0), "acme/app"),
-            github(
-                space("cloud", "cloud-1", Some("github.com/acme/app"), 0),
-                "acme/app",
-            ),
-            github(space("other", "mac", Some("commit:def"), 0), "acme/other"),
-        ];
-        assert_eq!(cloud_repository_id(&spaces, "acme/app"), "commit:abc");
-        assert_eq!(
-            cloud_repository_id(&spaces[..1], "acme/app"),
-            "github.com/acme/app"
-        );
-    }
-
-    #[test]
     fn spaces_sharing_a_repository_are_one_project_led_by_the_oldest() {
         let spaces = vec![
             space("laptop", "mac", Some("github.com/o/r"), 2),
@@ -331,15 +260,6 @@ mod project_tests {
 #[cfg(test)]
 mod gate_tests {
     use super::*;
-    use crate::UserProfile;
-
-    fn user() -> UserProfile {
-        UserProfile {
-            id: "user-1".into(),
-            email: "user@example.com".into(),
-            name: None,
-        }
-    }
 
     fn running_session(running: u32, updated_at: DateTime<Utc>) -> Session {
         Session {
@@ -539,88 +459,6 @@ mod gate_tests {
             ChatIndicator::Idle
         );
     }
-
-    #[test]
-    fn workspace_scope_controls_the_auth_gate() {
-        assert_eq!(
-            gate_phase(
-                &ConnectionStatus::Ready,
-                Some(WorkspaceScope::Local),
-                Some(&AuthState::SignedOut),
-            ),
-            GatePhase::Ready
-        );
-        assert_eq!(
-            gate_phase(
-                &ConnectionStatus::Ready,
-                Some(WorkspaceScope::Synced),
-                Some(&AuthState::SignedOut),
-            ),
-            GatePhase::SignIn
-        );
-        assert_eq!(
-            gate_phase(
-                &ConnectionStatus::Ready,
-                Some(WorkspaceScope::Synced),
-                Some(&AuthState::NeedsOrganization { user: user() }),
-            ),
-            GatePhase::OrgGate
-        );
-    }
-
-    #[test]
-    fn development_and_local_never_use_the_workos_gate() {
-        for scope in [WorkspaceScope::Local, WorkspaceScope::Development] {
-            for auth in [
-                AuthState::SignedOut,
-                AuthState::NeedsOrganization { user: user() },
-                AuthState::SignedIn {
-                    user: user(),
-                    org_id: Some("org-1".into()),
-                },
-            ] {
-                assert_eq!(
-                    gate_phase(&ConnectionStatus::Ready, Some(scope), Some(&auth)),
-                    GatePhase::Ready
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn missing_scope_falls_back_to_a_synced_gate() {
-        assert_eq!(
-            gate_phase(&ConnectionStatus::Ready, None, None),
-            GatePhase::SignIn
-        );
-    }
-}
-
-pub fn parse_auth_state(value: &serde_json::Value) -> Option<AuthState> {
-    if let Ok(state) = serde_json::from_value::<AuthState>(value.clone()) {
-        return Some(state);
-    }
-    let tag = value.get("_tag").and_then(|t| t.as_str())?;
-    let user = || -> Option<crate::UserProfile> {
-        let u = value.get("user")?;
-        Some(crate::UserProfile {
-            id: u.get("id")?.as_str()?.to_string(),
-            email: u.get("email")?.as_str()?.to_string(),
-            name: u.get("name").and_then(|n| n.as_str()).map(str::to_string),
-        })
-    };
-    match tag {
-        "SignedOut" => Some(AuthState::SignedOut),
-        "NeedsOrganization" => Some(AuthState::NeedsOrganization { user: user()? }),
-        "SignedIn" => Some(AuthState::SignedIn {
-            user: user()?,
-            org_id: value
-                .get("orgId")
-                .and_then(|v| v.as_str())
-                .map(str::to_string),
-        }),
-        _ => None,
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -748,9 +586,6 @@ fn tool_chip_content_raw(call: &crate::ToolCall) -> (&'static str, String) {
             ("Todo", format!("{done}/{} done", items.len()))
         }
         ToolCall::Mcp { server, tool, .. } => ("MCP", format!("{server} · {tool}")),
-        call @ ToolCall::Unknown { name, .. } if crate::cloud_setup_step(call).is_some() => {
-            ("Cloud", name.clone())
-        }
         ToolCall::Unknown { name, .. } => match name.strip_prefix("Agent: ") {
             Some(description) => ("Agent", description.to_owned()),
             None if name == "Agent" => ("Agent", String::new()),
@@ -761,24 +596,6 @@ fn tool_chip_content_raw(call: &crate::ToolCall) -> (&'static str, String) {
 
 pub fn tool_group_summary(tools: &[(crate::ToolCall, bool)]) -> String {
     use crate::ToolCall;
-    if !tools.is_empty() {
-        let steps: Option<Vec<&str>> = tools
-            .iter()
-            .map(|(call, _)| crate::cloud_setup_step(call))
-            .collect();
-        if let Some(steps) = steps {
-            let mut summary = if steps.contains(&"wake") {
-                "Woke the Cloud machine".to_string()
-            } else {
-                "Set up the Cloud machine".to_string()
-            };
-            let failed = tools.iter().filter(|(_, is_error)| *is_error).count();
-            if failed > 0 {
-                summary.push_str(&format!(" · {failed} failed"));
-            }
-            return summary;
-        }
-    }
     let mut commands = 0usize;
     let mut edited: Vec<&str> = Vec::new();
     let mut reads = 0usize;
@@ -1205,55 +1022,5 @@ mod input_outcome_tests {
         };
         assert!(parsed[0].answer.ends_with("…”"), "{}", parsed[0].answer);
         assert!(parsed[0].answer.chars().count() <= ANSWER_DISPLAY_MAX + 3);
-    }
-}
-
-#[cfg(test)]
-mod cloud_setup_tests {
-    use super::*;
-    use crate::ToolCall;
-
-    fn step(step: &str, name: &str) -> ToolCall {
-        ToolCall::Unknown {
-            name: name.into(),
-            input: Some(
-                serde_json::json!({ crate::CLOUD_SETUP_KEY: step, "command": "git clone x" }),
-            ),
-        }
-    }
-
-    #[test]
-    fn cloud_setup_steps_read_as_what_happened_to_the_machine() {
-        let start = step("start", "Started a machine");
-        let clone = step("clone", "Cloned acme/app");
-        assert_eq!(crate::cloud_setup_step(&clone), Some("clone"));
-        assert_eq!(
-            tool_chip_content(&clone),
-            ("Cloud", "Cloned acme/app".to_string())
-        );
-        assert_eq!(
-            tool_group_summary(&[(start.clone(), false), (clone.clone(), false)]),
-            "Set up the Cloud machine"
-        );
-        assert_eq!(
-            tool_group_summary(&[(step("wake", "Woke the machine"), false)]),
-            "Woke the Cloud machine"
-        );
-        assert_eq!(
-            tool_group_summary(&[(start, false), (clone.clone(), true)]),
-            "Set up the Cloud machine · 1 failed"
-        );
-        let exec = ToolCall::Exec {
-            command: "ls".into(),
-        };
-        assert_eq!(
-            tool_group_summary(&[(clone, false), (exec, false)]),
-            "Ran 1 command · called 1 tool"
-        );
-        let other = ToolCall::Unknown {
-            name: "x".into(),
-            input: Some(serde_json::json!({"a": 1})),
-        };
-        assert_eq!(crate::cloud_setup_step(&other), None);
     }
 }

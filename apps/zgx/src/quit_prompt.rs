@@ -46,7 +46,7 @@ pub fn install(host: &zgx_script::ScriptHost) {
     host.action("app.quit_words", |args| {
         let field = |key: &str| {
             args.field(key)
-                .map(crate::auth::text)
+                .map(crate::host_util::text)
                 .filter(|text| !text.is_empty())
         };
         WORDS.with(|words| {

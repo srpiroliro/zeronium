@@ -31,7 +31,7 @@ when iterating on Swift only.
 ```
 Zeronium/
   App/         AppDelegate, SceneDelegate, AppModel (owns CoreClient; maps
-               workspace snapshots to view models; Keychain credentials)
+               workspace snapshots to view models; direct P2P peer pairing)
   Core/        Generated UniFFI bindings; Fonts (the exact bytes Rust measures,
                registered with CoreText) + CoreText fallback measurer
   Design/      Palette (Zeronium color roles → light/dark), Glass helpers,
@@ -50,7 +50,7 @@ Zeronium/
   Threads/     Sessions (foldable sidebar sections)/folder/search lists,
                cells, new-project folder browser
   Shell/       Tab bar (Sessions, Settings, search; "New session" accessory
-               with live summary), sign-in
+               with live summary)
   Debug/       Transcript lab + hitch meter
 ZeroniumLiveActivity/  Widget extension: the voice call's Live Activity (Dynamic
                Island + Lock Screen), with the orb's states exported from
@@ -107,10 +107,7 @@ A session's subagents, side chats and terminals (`Companions/`):
 | `-route chat:<id>` / `new` / `more` / `search` | Open a screen at launch |
 | `-send-on-open <text>` | With `-route chat:<id>`: send this once the session is open, for rigs driving a real stack (DEBUG) |
 | `-network-offline` | Report no network path whatever the OS says: a simulator shares its Mac's network (DEBUG) |
-| `-no-relay-layer` | Behave as a build without the relay layer does: an old phone in an account of new devices (DEBUG) |
 | `-companions` / `-terminal [-terminal-demo]` / `-subagent <tool id>` / `-side-chat <id>` | With `-route chat:<id>`: open its companions panel, a terminal (typing a scripted demo), a subagent, or a side chat (DEBUG) |
-| `-signedout` | Clear stored credentials |
-| `-dev <userId> <orgId> [-edge <url>]` | Dev bearer against an `AUTH_MODE=dev` edge (e.g. `wrangler dev`); not persisted |
 | `-harness <id>` | Default harness for new sessions (`mock` for live-stack tests) |
 | `-bench` (with `-lab`) | Display-link fling benchmark; writes `Documents/bench.json` |
 | `-measureopen` | Session open latency; writes `Documents/open.json` |
@@ -128,35 +125,6 @@ xcodebuild … -only-testing:ZeroniumTests/LineBreakAccuracyTests test
 xcodebuild … -only-testing:ZeroniumUITests/SessionFlowTests test
 xcodebuild … -only-testing:ZeroniumUITests/ScrollPerformanceTests test
 ```
-
-Live stack (real edge + headless engine; see `ZeroniumUITests/LiveStackTests.swift`):
-
-```sh
-(cd edge && npx wrangler dev --port 27650 --var AUTH_MODE:dev) &
-ZERONIUM_DATA_DIR=/tmp/e2e ZERONIUM_IPC_PORT=27811 ZERONIUM_EDGE_URL=http://localhost:27650 \
-  ZERONIUM_EDGE_TOKEN=alice@org1 ZERONIUM_ORG_ID=org1 ZERONIUM_HARNESS=mock target/debug/zeronium headless &
-TEST_RUNNER_ZERONIUM_LIVE_EDGE=http://localhost:27650 xcodebuild … -only-testing:ZeroniumUITests/LiveStackTests test
-```
-
-The test launches the app with `-harness mock`: a chat's configured harness
-wins over the engine's `ZERONIUM_HARNESS` default, so without it a real agent
-would run.
-
-## Session notifications
-
-The edge sends them (`edge/src/push-notify.ts`, `registry-room.ts`): when a
-session's registry row changes it applies the desktop's rule (run finished,
-waiting on your input, run failed) and pushes to every phone that registered
-with `POST /registry/:org/push-target`. The app asks for permission the first
-time a session is started from the phone (or from Settings → Notifications),
-registers its APNs token with the choices from Settings, stays quiet while
-open, and opens the session a notification is tapped for.
-
-Setup once per deployment: an APNs auth key (Apple Developer → Keys →
-Apple Push Notifications service), then `wrangler secret put APNS_KEY_P8` (the
-`.p8` contents) and `wrangler secret put APNS_KEY_ID` in `edge/`. The
-TestFlight workflow enables the Push capability on the App ID itself.
-`/registry/:org/stats` shows registered phones and recent deliveries.
 
 ## TestFlight release
 

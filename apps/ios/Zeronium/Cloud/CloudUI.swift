@@ -72,10 +72,6 @@ enum CloudUI {
         return box
     }
 
-    static var githubMark: UIImage? {
-        UIImage(named: "github-mark")?.withRenderingMode(.alwaysTemplate)
-    }
-
     static var zeroniumMark: UIImage? {
         UIImage(named: "zeronium-logo")?.withRenderingMode(.alwaysTemplate)
     }
@@ -103,21 +99,15 @@ enum CloudUI {
         return stack
     }
 
-    static func credits(_ value: Double) -> String {
-        let f = NumberFormatter()
-        f.numberStyle = .decimal
-        f.maximumFractionDigits = 0
-        return f.string(from: NSNumber(value: value.rounded(.down))) ?? "\(Int(value))"
-    }
-
-    static func price(_ cents: UInt32) -> String {
-        cents % 100 == 0 ? "$\(cents / 100)" : String(format: "$%.2f", Double(cents) / 100)
-    }
-
-    static func shortDate(_ ms: Int64) -> String {
-        let f = DateFormatter()
-        f.setLocalizedDateFormatFromTemplate("MMM d")
-        return f.string(from: Date(timeIntervalSince1970: TimeInterval(ms) / 1000))
+    static func errorMessage(_ error: Error) -> String {
+        guard let core = error as? CoreError else { return error.localizedDescription }
+        switch core {
+        case let .NotFound(m), let .InvalidArgument(m), let .HostUnavailable(m), let .Unsupported(m),
+             let .HostError(m), let .Network(m), let .Auth(m), let .Storage(m), let .NotImplemented(m), let .Internal(m):
+            return m
+        case .Closed:
+            return "Workspace is closed."
+        }
     }
 }
 
@@ -258,5 +248,25 @@ extension UIImage {
         UIGraphicsImageRenderer(size: size, format: imageRendererFormat).image { _ in
             draw(at: .zero, blendMode: .normal, alpha: alpha)
         }
+    }
+}
+
+final class PaddedLabel: UILabel {
+    private let insets: UIEdgeInsets
+
+    init(insets: UIEdgeInsets) {
+        self.insets = insets
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func drawText(in rect: CGRect) {
+        super.drawText(in: rect.inset(by: insets))
+    }
+
+    override var intrinsicContentSize: CGSize {
+        let size = super.intrinsicContentSize
+        return CGSize(width: size.width + insets.left + insets.right, height: size.height + insets.top + insets.bottom)
     }
 }

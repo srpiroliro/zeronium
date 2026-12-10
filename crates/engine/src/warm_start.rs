@@ -249,7 +249,6 @@ impl SessionsEngine {
             request.cwd = crate::repos::resolve_chat_cwd(&request.cwd, &scratch_root)?;
             let side_chats_only = self.inner.side_chats_only(chat_id, harness_id);
             let delegation = self.inner.delegation(chat_id);
-            self.inner.refresh_mcp_servers_for_run().await;
             let setup = self.inner.build_zeronium_tools(
                 chat_id,
                 harness_id,

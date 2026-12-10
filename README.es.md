@@ -14,36 +14,28 @@ Descarga la última versión para tu plataforma desde [GitHub Releases](https://
 - **Windows** — `zeronium-<version>-windows-x86_64-setup.exe`
 - **Linux** — `zeronium-<version>-linux-<arch>.tar.gz` y luego ejecuta el `install.sh` que incluye
 
-No necesitas cuenta ni conexión a internet; las sesiones se quedan en tu dispositivo. La app de escritorio está construida sobre [zgx](https://zgx.zeron.sh) (Rust nativo con interfaz Luau de recarga en caliente, plugins, plantillas y temas) y se actualiza sola.
+No necesitas cuenta ni conexión a internet; las sesiones se quedan en tu dispositivo. La app de escritorio está construida sobre [zgx](https://zgx.zeron.sh) (Rust nativo con interfaz Luau de recarga en caliente, plugins, plantillas y temas).
 
 ## Modo headless (CLI)
 
-Para servidores y otras máquinas sin pantalla, como un VPS que mantiene los agentes en ejecución después de cerrar tu portátil. Solo Linux:
+Para servidores y otras máquinas sin pantalla, como un VPS que mantiene los agentes en ejecución después de cerrar tu portátil. Descarga el paquete de Linux desde [GitHub Releases](https://github.com/srpiroliro/zeronium/releases/latest) y ejecuta su `install.sh`, o compílalo desde el código fuente con `cargo build --release -p zeronium`.
 
 ```bash
-curl -fsSL https://zeronium.sh/install.sh | sh
-zeronium status
-```
-
-El instalador arranca el motor como un servicio en segundo plano que sobrevive a los reinicios.
-
-```bash
-zeronium status      # modo local/sincronizado y estado del motor
-zeronium update      # actualizar a la última versión
+zeronium status      # estado del motor y modo local/P2P
 zeronium daemon start|stop|restart|status
 ```
 
-## Sincronización entre dispositivos (opcional)
+## Sincronización entre dispositivos (P2P directo)
 
-Inicia sesión para lanzar un agente en un dispositivo y seguirlo o controlarlo desde otro:
+Empareja tus dispositivos directamente por red local o Tailscale (mTLS QUIC / TLS sobre TCP, sin servidores centrales ni cuentas):
 
 ```bash
-zeronium daemon stop
-zeronium login        # o: zeronium logout para volver al modo solo local
-zeronium daemon start
+zeronium pair                    # genera un enlace/QR de emparejamiento
+zeronium peer add <pairing-uri>  # empareja otro dispositivo directamente
+zeronium peer list
 ```
 
-Los dispositivos con sesión iniciada en la misma cuenta pueden leer y escribir los archivos del espacio de trabajo de los demás, así que inicia sesión solo en dispositivos de confianza. Las sesiones locales existentes nunca se suben.
+Los dispositivos emparejados pueden leer y escribir los archivos del espacio de trabajo de los demás, así que empareja solo dispositivos de confianza. Las sesiones locales nunca se suben a servidores de terceros.
 
 ## Patrocinadores
 

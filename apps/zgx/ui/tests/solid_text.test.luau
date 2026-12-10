@@ -7,7 +7,6 @@ local function appearance(scheme: string): any
 	app:frames(30)
 	app:command(`fixture.{scheme}`)
 	app:frames(5)
-	app:command("settings_stub.sign_in")
 	app:command("shell.settings")
 	app:frames(20)
 	app:click(`{NAV} >> role:tab "Appearance"`)

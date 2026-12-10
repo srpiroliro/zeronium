@@ -7,7 +7,7 @@ use zgx_desktop::{WindowContext, WindowHandle, WindowOptions};
 use zgx_script::{ScriptHost, Shared, Value};
 
 use super::{Bridge, json_value};
-use crate::auth::text;
+use crate::host_util::text;
 use crate::engine;
 
 const SIZE: (f64, f64) = (460., 540.);
@@ -53,7 +53,7 @@ fn fetch(shared: Shared, last: Last, pending: String, generation: Rc<Cell<u64>>,
     }
     engine::get().spawn(async move {
         for attempt in 0..=RECHECKS {
-            let list = crate::auth::after_setup(|| async { engine::get().call("ListTemplates", json!({})).await }).await;
+            let list = engine::get().call("ListTemplates", json!({})).await;
             if generation.get() != at {
                 return;
             }
@@ -230,20 +230,13 @@ fn host(
         engine::get().spawn(async move {
             let mut params = json!({ "pending": name, "allow": allow, "hash": hash });
             if allow {
-                match crate::auth::after_setup(|| {
-                    let asked = json!({ "pending": name, "hash": hash });
-                    async move { engine::get().call("ReviewTemplate", asked).await }
-                })
-                .await {
+                let asked = json!({ "pending": name, "hash": hash });
+                match engine::get().call("ReviewTemplate", asked).await {
                     Ok(reply) => params["review"] = reply["review"].clone(),
                     Err(error) => eprintln!("zeronium-zgx: templates: no review for {name}: {error}"),
                 }
             }
-            let result = crate::auth::after_setup(|| {
-                let asked = params.clone();
-                async move { engine::get().call("DecideTemplate", asked).await }
-            })
-            .await;
+            let result = engine::get().call("DecideTemplate", params.clone()).await;
             if let Ok(reply) = &result
                 && let Some(id) = reply["installed"].as_str()
                 && let Some(root) = super::templates_root()

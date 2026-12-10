@@ -9,13 +9,8 @@ const SYSTEMD_UNIT: &str = "zeronium.service";
 const CAPTURED_ENV: &[&str] = &[
     "PATH",
     "ZERONIUM_DATA_DIR",
-    "ZERONIUM_EDGE_URL",
-    "ZERONIUM_EDGE_TOKEN",
-    "ZERONIUM_ORG_ID",
-    "ZERONIUM_WORKOS_CLIENT_ID",
-    "ZERONIUM_WORKOS_API_BASE",
     "ZERONIUM_IPC_PORT",
-    "ZERONIUM_CALLBACK_PORT",
+    "ZERONIUM_PEER_PORT",
     "ZERONIUM_HARNESS",
     "ZERONIUM_DEVICE_NAME",
     "RUST_LOG",
@@ -55,7 +50,7 @@ pub fn install(data_dir: &Path) -> anyhow::Result<()> {
         bail!("zeronium daemon is only supported on macOS (launchd) and Linux (systemd)");
     }
     println!(
-        "Without a saved account the engine stays local-only; sign-in and restart are optional for sync."
+        "The engine runs local-first; pair another device with `zeronium pair` for direct peer-to-peer sync."
     );
     println!(
         "Logs: {}",
@@ -346,13 +341,13 @@ mod tests {
             Path::new("/usr/local/bin/zeronium"),
             &[
                 ("PATH".into(), "/usr/bin:/bin".into()),
-                ("ZERONIUM_EDGE_URL".into(), "https://edge.example".into()),
+                ("ZERONIUM_PEER_PORT".into(), "27655".into()),
                 ("RUST_LOG".into(), "info,zeronium=\"debug\"".into()),
             ],
         );
         assert!(unit.contains("ExecStart=/usr/local/bin/zeronium headless\n"));
         assert!(unit.contains("Environment=\"PATH=/usr/bin:/bin\"\n"));
-        assert!(unit.contains("Environment=\"ZERONIUM_EDGE_URL=https://edge.example\"\n"));
+        assert!(unit.contains("Environment=\"ZERONIUM_PEER_PORT=27655\"\n"));
         assert!(unit.contains("Environment=\"RUST_LOG=info,zeronium=\\\"debug\\\"\"\n"));
         assert!(unit.contains("StartLimitIntervalSec=60\n"));
         assert!(unit.contains("StartLimitBurst=5\n"));
@@ -385,12 +380,12 @@ mod tests {
     fn launchd_plist_shape() {
         let plist = render_launchd_plist(
             Path::new("/Users/x/zeronium & co/zeronium"),
-            &[("ZERONIUM_EDGE_URL".into(), "https://e?a=1&b=2".into())],
+            &[("ZERONIUM_DEVICE_NAME".into(), "desk & lab".into())],
             Path::new("/Users/x/.zeronium/daemon.log"),
         );
         assert!(plist.contains("<key>Label</key><string>sh.zeronium.app</string>"));
         assert!(plist.contains("<string>/Users/x/zeronium &amp; co/zeronium</string>"));
-        assert!(plist.contains("<string>https://e?a=1&amp;b=2</string>"));
+        assert!(plist.contains("<string>desk &amp; lab</string>"));
         assert!(plist.contains("<string>headless</string>"));
         assert!(plist.contains("<key>SuccessfulExit</key><false/>"));
         assert!(

@@ -365,7 +365,7 @@ local function upsert_preset(p: mcp.Preset, extra: { [string]: any }?): any
 		url = p.url,
 		authKind = p.authKind,
 		enabled = true,
-		localOnly = not snapshot().vaultAvailable,
+		localOnly = true,
 	}
 	for k, v in extra or {} do
 		req[k] = v
@@ -864,11 +864,7 @@ local function connect_dialog(): Node
 					color = "$text.primary",
 				},
 				ui.text {
-					function(): string
-						return if snapshot().vaultAvailable
-							then ui.t("settings.mcp.connect.synced"):get()
-							else ui.t("settings.mcp.connect.local"):get()
-					end,
+					ui.t("settings.mcp.connect.local"),
 					text_size = "$font.size.sm",
 					line_height = "$font.line.sm",
 					color = "$text.tertiary",
@@ -894,7 +890,6 @@ local form_own_client = ui.state("settings_mcp_form_own_client", false)
 local form_client_id = ui.state("settings_mcp_form_client_id", "")
 local form_client_secret = ui.state("settings_mcp_form_client_secret", "")
 local form_scopes = ui.state("settings_mcp_form_scopes", "")
-local form_sync = ui.state("settings_mcp_form_sync", true)
 local form_command = ui.state("settings_mcp_form_command", "")
 local form_args = ui.state("settings_mcp_form_args", "")
 local form_env = ui.state("settings_mcp_form_env", "")
@@ -925,7 +920,6 @@ local function open_add()
 	form_client_id:set("")
 	form_client_secret:set("")
 	form_scopes:set("")
-	form_sync:set(true)
 	form_command:set("")
 	form_args:set("")
 	form_env:set("")
@@ -941,7 +935,6 @@ local function open_manage(s: mcp.Server)
 	form_name:set(s.name or "")
 	form_url:set(s.url or "")
 	form_auth:set(s.authKind or "none")
-	form_sync:set(s.storage ~= "local")
 	form_command:set(s.command or "")
 	form_args:set(format_args(s.args))
 	local scopes = table.concat(s.scopes or {}, " ")
@@ -960,7 +953,6 @@ local function submit_form()
 		form_error:set(ui.t("settings.mcp.form.error_name"):get())
 		return
 	end
-	local vault = snapshot().vaultAvailable
 	local req: { [string]: any }
 	local sign_in_after = false
 	local opts: { clientId: string?, clientSecret: string? }? = nil
@@ -972,7 +964,7 @@ local function submit_form()
 			transport = current.transport,
 			url = current.url,
 			authKind = current.authKind,
-			localOnly = if vault then not form_sync:peek() else true,
+			localOnly = true,
 		}
 	elseif form_kind:peek() == "local" then
 		local command = trim(form_command:peek())
@@ -1009,7 +1001,7 @@ local function submit_form()
 			url = url,
 			authKind = auth,
 			headers = {},
-			localOnly = if vault then not form_sync:peek() else true,
+			localOnly = true,
 		}
 		if auth == "bearer" then
 			local token = trim(form_bearer:peek())
@@ -1076,11 +1068,6 @@ local function form_dialog(): Node
 	end
 	local function remote(): boolean
 		return custom() and form_kind:get() == "remote"
-	end
-	local function syncable(): boolean
-		local s = editing_server()
-		local is_local = if s then s.transport == "stdio" else form_kind:get() == "local"
-		return snapshot().vaultAvailable and not is_local
 	end
 	return ds.Dialog {
 		open = form_open,
@@ -1249,13 +1236,6 @@ local function form_dialog(): Node
 				w_full = true,
 			},
 			label_text(ui.t("settings.mcp.form.local_note")),
-		}),
-		ui.show(syncable, ds.Settings.Group {
-			ds.Settings.Row {
-				label = ui.t("settings.mcp.form.sync"),
-				description = ui.t("settings.mcp.form.sync_description"),
-				control = ds.Switch { value = form_sync, label = ui.t("settings.mcp.form.sync") },
-			},
 		}),
 		ui.show(function(): boolean
 			return form_error:get() ~= ""
@@ -1475,9 +1455,6 @@ local function describe(s: mcp.Server): string
 		line = friendly(if flow and flow.error then flow.error else s.lastError)
 	else
 		line = ui.t("settings.mcp.row.off_short"):get()
-	end
-	if s.storage == "local" and snapshot().vaultAvailable then
-		line = ui.t("settings.mcp.row.this_device", { line = line }):get()
 	end
 	return line
 end
@@ -2056,11 +2033,7 @@ function M.view(): Node
 
 	return ds.Settings.Page {
 		title = ui.t("settings.mcp.title"),
-		description = function(): string
-			return if snapshot().vaultAvailable
-				then ui.t("settings.mcp.description_synced"):get()
-				else ui.t("settings.mcp.description_local"):get()
-		end,
+		description = ui.t("settings.mcp.description_local"),
 		waiting,
 		yours,
 		add,

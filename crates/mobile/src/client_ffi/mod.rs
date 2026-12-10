@@ -1,7 +1,5 @@
-mod cloud;
 pub(crate) mod companions;
 mod providers;
-pub use providers::UsageWindowInfo;
 mod session;
 mod voice;
 pub use voice::*;
@@ -90,10 +88,6 @@ impl CoreClient {
 
     pub fn shutdown(&self) {
         self.client.shutdown();
-    }
-
-    pub fn update_tokens(&self, tokens: AuthTokens) {
-        self.client.update_tokens(tokens.into());
     }
 
     pub fn workspace_revision(&self) -> u64 {
@@ -342,41 +336,6 @@ impl CoreClient {
             .collect()
     }
 
-    pub async fn cloud_models(&self, harness: String) -> Vec<ModelInfo> {
-        let client = self.client.clone();
-        let fallback = harness.clone();
-        on_runtime(async move { Ok(client.cloud_models(&harness).await) })
-            .await
-            .unwrap_or_else(|_| zc::catalog::fallback_models(&fallback))
-            .into_iter()
-            .map(Into::into)
-            .collect()
-    }
-
-    pub async fn register_push_target(
-        &self,
-        token: String,
-        environment: String,
-        prefs: PushPrefs,
-    ) -> CoreResult<()> {
-        let client = self.client.clone();
-        on_runtime(async move {
-            client
-                .register_push_target(
-                    &token,
-                    &environment,
-                    zc::PushPrefs { done: prefs.done, input: prefs.input, failed: prefs.failed },
-                )
-                .await
-        })
-        .await
-    }
-
-    pub async fn unregister_push_target(&self) -> CoreResult<()> {
-        let client = self.client.clone();
-        on_runtime(async move { client.unregister_push_target().await }).await
-    }
-
     pub async fn list_refs(
         &self,
         device_id: String,
@@ -562,62 +521,6 @@ impl CoreClient {
         let client = self.client.clone();
         on_runtime(async move { client.fetch_peer_blob(&device_id, &blob_ref).await }).await
     }
-}
-
-#[uniffi::export]
-pub fn auth_production_edge_url() -> String {
-    zc::auth::PRODUCTION_EDGE_URL.to_owned()
-}
-
-#[uniffi::export]
-pub fn auth_callback_scheme() -> String {
-    zc::auth::CALLBACK_SCHEME.to_owned()
-}
-
-#[uniffi::export]
-pub fn workos_authorize_url(state: String) -> String {
-    zc::auth::workos_authorize_url(&state)
-}
-
-#[uniffi::export]
-pub fn parse_auth_callback(url: String) -> Option<AuthCallback> {
-    zc::auth::parse_auth_callback(&url).map(Into::into)
-}
-
-#[uniffi::export]
-pub async fn auth_exchange_code(edge_url: String, code: String) -> CoreResult<AuthExchange> {
-    let exchange = zc::auth::exchange_code(&edge_url, &code).await?;
-    Ok(AuthExchange {
-        user: exchange.user.into(),
-        tokens: exchange.tokens.into(),
-    })
-}
-
-#[uniffi::export]
-pub async fn auth_list_orgs(edge_url: String, access_token: String) -> CoreResult<Vec<AuthOrg>> {
-    Ok(zc::auth::list_orgs(&edge_url, &access_token)
-        .await?
-        .into_iter()
-        .map(Into::into)
-        .collect())
-}
-
-#[uniffi::export]
-pub async fn auth_refresh(
-    edge_url: String,
-    refresh_token: String,
-    organization_id: Option<String>,
-) -> CoreResult<AuthTokens> {
-    Ok(
-        zc::auth::refresh(&edge_url, &refresh_token, organization_id.as_deref())
-            .await?
-            .into(),
-    )
-}
-
-#[uniffi::export]
-pub fn jwt_expiry(jwt: String) -> Option<i64> {
-    zc::auth::jwt_expiry(&jwt)
 }
 
 #[uniffi::export]

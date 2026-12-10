@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tokio::{net::TcpListener, sync::Notify};
+use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 pub const SERVICE_PREFIX: &str = "agent-login:";
@@ -25,17 +25,9 @@ struct Route {
 #[derive(Clone, Default)]
 pub struct CallbackRoutes {
     routes: Arc<Mutex<HashMap<String, Route>>>,
-    registered: Arc<Notify>,
 }
 
 impl CallbackRoutes {
-    pub(crate) fn notifying(registered: Arc<Notify>) -> Self {
-        Self {
-            routes: Default::default(),
-            registered,
-        }
-    }
-
     pub fn register(&self, login_id: &str, port: u16, peer: &str, ttl: Duration) {
         self.routes.lock().unwrap().insert(
             login_id.to_owned(),
@@ -45,7 +37,6 @@ impl CallbackRoutes {
                 expires: Instant::now() + ttl,
             },
         );
-        self.registered.notify_one();
     }
 
     pub fn remove(&self, login_id: &str) {
@@ -54,15 +45,6 @@ impl CallbackRoutes {
 
     pub fn is_registered(&self, login_id: &str) -> bool {
         self.routes.lock().unwrap().contains_key(login_id)
-    }
-
-    pub(crate) fn any_live(&self) -> bool {
-        let now = Instant::now();
-        self.routes
-            .lock()
-            .unwrap()
-            .values()
-            .any(|route| route.expires > now)
     }
 
     pub fn port_for(&self, login_id: &str, peer: &str) -> anyhow::Result<u16> {
@@ -198,14 +180,6 @@ impl CallbackTunnels {
 
     pub fn close(&self, login_id: &str) {
         self.0.lock().unwrap().remove(login_id);
-    }
-
-    pub(crate) fn any_live(&self) -> bool {
-        self.0
-            .lock()
-            .unwrap()
-            .values()
-            .any(|forwarder| !forwarder.stop.is_cancelled())
     }
 }
 
@@ -388,34 +362,6 @@ mod tests {
         assert!(
             message.contains(&format!("Port {port} is already in use")),
             "{message}"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_sign_in_counts_as_live_only_while_it_can_be_reached() {
-        let registered = Arc::new(Notify::new());
-        let routes = CallbackRoutes::notifying(registered.clone());
-        assert!(!routes.any_live());
-        routes.register("login-1", 1234, "device-a", Duration::from_secs(60));
-        assert!(routes.any_live());
-        tokio::time::timeout(Duration::from_secs(1), registered.notified())
-            .await
-            .expect("a new route wakes signaling");
-        routes.remove("login-1");
-        routes.register("login-2", 1234, "device-a", Duration::ZERO);
-        assert!(!routes.any_live(), "an expired route is no sign-in");
-
-        let tunnels = CallbackTunnels::default();
-        let open: Opener = Arc::new(|| Box::pin(async { anyhow::bail!("never dialed") }));
-        let forwarder = CallbackForwarder::bind(0, Duration::from_millis(50), open)
-            .await
-            .unwrap();
-        tunnels.insert("login-1", forwarder);
-        assert!(tunnels.any_live());
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(
-            !tunnels.any_live(),
-            "a forwarder past its lifetime is no sign-in"
         );
     }
 

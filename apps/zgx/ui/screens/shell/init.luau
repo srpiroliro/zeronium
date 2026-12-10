@@ -2,7 +2,6 @@
 
 local ds = require("@ds")
 local material = require("@ds/material")
-local auth = require("@account/auth")
 local activity = require("@app/screens/shell/activity")
 local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
@@ -82,13 +81,6 @@ return function(): Node
 	end
 	runs["shell.settings"] = function()
 		route.settings()
-	end
-	runs["shell.check_updates"] = function()
-		route.settings("about")
-		local about: any = boundary.load("@app/screens/settings/about")
-		if about and about.check then
-			about.check()
-		end
 	end
 	runs["shell.toggle_sidebar"] = function()
 		fit.toggle_sidebar()
@@ -276,16 +268,6 @@ return function(): Node
 		seen_told = id
 		if id then
 			sessions.seen(id)
-		end
-	end)
-	local was_signed_in = auth.signed_in:peek()
-	ui.effect(function()
-		local state = auth.state:get()
-		if state == "signed_in" then
-			was_signed_in = true
-		elseif state == "signed_out" and was_signed_in then
-			was_signed_in = false
-			ui.invoke("app.onboard")
 		end
 	end)
 

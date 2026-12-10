@@ -216,7 +216,7 @@ fn registry_with(harness: Arc<dyn Harness>) -> Arc<HarnessRegistry> {
 }
 
 fn assemble(dir: &std::path::Path, harness: Arc<dyn Harness>) -> EngineCore {
-    EngineCore::assemble(dir, registry_with(harness), HarnessId::Mock, None)
+    EngineCore::assemble(dir, registry_with(harness), HarnessId::Mock)
         .expect("engine core assembles")
 }
 
@@ -277,7 +277,7 @@ async fn update_deferred_steering_preserves_the_active_turn_and_queued_prompt() 
     });
     let registry = registry_with(harness.clone());
     let dir = tempfile::tempdir().unwrap();
-    let core = EngineCore::assemble(dir.path(), registry.clone(), HarnessId::Mock, None).unwrap();
+    let core = EngineCore::assemble(dir.path(), registry.clone(), HarnessId::Mock).unwrap();
     let handle = core.doc_host.open(CHAT).unwrap();
     core.sessions
         .dispatch(
@@ -408,7 +408,7 @@ async fn pending_update_does_not_block_dispatch_or_other_harnesses() {
         registry.register(Arc::new(RecordingHarness(id, started.clone())));
     }
     let core =
-        EngineCore::assemble(dir.path(), registry.clone(), HarnessId::ClaudeCode, None).unwrap();
+        EngineCore::assemble(dir.path(), registry.clone(), HarnessId::ClaudeCode).unwrap();
     let active_turn = registry.execution_lease(HarnessId::ClaudeCode).await;
     registry.begin_update(HarnessId::ClaudeCode);
     tokio::time::timeout(
@@ -739,7 +739,7 @@ async fn interrupt_stamps_streaming_entry_aborted() {
         command_status(&core, "cmd-int-1"),
         Some((SessionCommandStatus::Applied, None))
     );
-    let journal = RunJournal::open(dir.path().join("orgs/dev-org/dev-user/journals")).unwrap();
+    let journal = RunJournal::open(dir.path().join("profiles/local/journals")).unwrap();
     assert!(journal.stale_sessions().unwrap().is_empty());
     assert_eq!(
         core.sessions.session_status(CHAT).map(|s| s.status),
@@ -1054,7 +1054,7 @@ async fn processed_commands_are_skipped_on_redelivery() {
     let dir = tempfile::tempdir().unwrap();
 
     {
-        let store = DocsStore::open(dir.path().join("orgs/dev-org/dev-user")).unwrap();
+        let store = DocsStore::open(dir.path().join("profiles/local")).unwrap();
         assert!(store.mark_processed("cmd-crashed").unwrap());
     }
 
@@ -1091,7 +1091,7 @@ async fn processed_commands_are_skipped_on_redelivery() {
     .await;
     assert!(core.sessions.session_status(CHAT).is_none());
 
-    let store = DocsStore::open(dir.path().join("orgs/dev-org/dev-user")).unwrap();
+    let store = DocsStore::open(dir.path().join("profiles/local")).unwrap();
     let commands = handle.doc().read_commands().unwrap();
     let entry = commands.iter().find(|c| c.id == "cmd-crashed").unwrap();
     let is_processed = |id: &str| store.is_processed(id).unwrap_or(false);
@@ -1113,7 +1113,7 @@ async fn processed_commands_are_skipped_on_redelivery() {
 async fn retry_reissues_a_swallowed_send() {
     let dir = tempfile::tempdir().unwrap();
     {
-        let store = DocsStore::open(dir.path().join("orgs/dev-org/dev-user")).unwrap();
+        let store = DocsStore::open(dir.path().join("profiles/local")).unwrap();
         assert!(store.mark_processed("cmd-dead").unwrap());
     }
     let core = assemble(
@@ -1192,7 +1192,7 @@ async fn recover_stale_journal_stamps_aborted_on_boot() {
     std::fs::write(dir.path().join("device-id"), device_id).unwrap();
 
     {
-        let journal = RunJournal::open(dir.path().join("orgs/dev-org/dev-user/journals")).unwrap();
+        let journal = RunJournal::open(dir.path().join("profiles/local/journals")).unwrap();
         journal
             .append(
                 CHAT,
@@ -1224,7 +1224,7 @@ async fn recover_stale_journal_stamps_aborted_on_boot() {
                 text: "doomed".into(),
             }])
             .unwrap();
-        let store = DocsStore::open(dir.path().join("orgs/dev-org/dev-user")).unwrap();
+        let store = DocsStore::open(dir.path().join("profiles/local")).unwrap();
         store
             .save_snapshot(CHAT, &doc.export_snapshot().unwrap())
             .unwrap();
@@ -1246,7 +1246,7 @@ async fn recover_stale_journal_stamps_aborted_on_boot() {
         other => panic!("unexpected part {other:?}"),
     }
 
-    let journal = RunJournal::open(dir.path().join("orgs/dev-org/dev-user/journals")).unwrap();
+    let journal = RunJournal::open(dir.path().join("profiles/local/journals")).unwrap();
     assert!(journal.stale_sessions().unwrap().is_empty());
     let (_, last) = journal.last_event(CHAT).unwrap().unwrap();
     assert!(matches!(
@@ -1296,7 +1296,7 @@ async fn recover_stale_journal_settles_chips_in_completed_local_entries() {
     let dir = tempfile::tempdir().unwrap();
     let device_id = "dev-host-fixed";
     std::fs::write(dir.path().join("device-id"), device_id).unwrap();
-    let journal = RunJournal::open(dir.path().join("orgs/dev-org/dev-user/journals")).unwrap();
+    let journal = RunJournal::open(dir.path().join("profiles/local/journals")).unwrap();
     journal
         .append(
             CHAT,
@@ -1326,7 +1326,7 @@ async fn recover_stale_journal_settles_chips_in_completed_local_entries() {
         })
         .unwrap();
     }
-    let store = DocsStore::open(dir.path().join("orgs/dev-org/dev-user")).unwrap();
+    let store = DocsStore::open(dir.path().join("profiles/local")).unwrap();
     store
         .save_snapshot(CHAT, &doc.export_snapshot().unwrap())
         .unwrap();
@@ -2460,7 +2460,6 @@ async fn real_claude_sees_uploaded_image_inline() {
         &dir,
         Arc::new(zeronium_engine::default_registry()),
         HarnessId::ClaudeCode,
-        None,
     )
     .expect("engine core assembles");
     core.workspace
@@ -3137,7 +3136,6 @@ async fn generated_image_is_materialized_before_publication_and_survives_reopen(
         DocHostConfig {
             device_id: "host".into(),
             default_harness: HarnessId::Mock,
-            edge: None,
         },
     );
     sessions.set_doc_host(host.clone());
@@ -3229,7 +3227,6 @@ async fn real_image_generation_profile_smoke() {
         dir.path(),
         registry_with(Arc::new(zeronium_harness::CodexHarness::new())),
         HarnessId::Codex,
-        None,
     )
     .unwrap();
     core.sessions

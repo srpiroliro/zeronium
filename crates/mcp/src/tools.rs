@@ -23,19 +23,6 @@ pub use plugins::ListedTool;
 pub(crate) use plugins::is_plugin_tool_name;
 
 const MAX_BATCH: usize = 32;
-const CLOUD_HARNESSES: &[HarnessId] = &[
-    HarnessId::ClaudeCode,
-    HarnessId::Codex,
-    HarnessId::Cursor,
-    HarnessId::Devin,
-    HarnessId::Grok,
-    HarnessId::Hermes,
-    HarnessId::Fx,
-    HarnessId::Pi,
-    HarnessId::Opencode,
-    HarnessId::Antigravity,
-    HarnessId::Muse,
-];
 const DEFAULT_WAIT: Duration = Duration::from_secs(600);
 const ONLINE_SECS: i64 = 70;
 const MAX_WAIT: Duration = Duration::from_secs(3600);
@@ -206,7 +193,6 @@ fn catalog() -> Vec<ToolDef> {
                     "title": { "type": "string", "description": "Sidebar title. Otherwise the engine titles it from the first exchange." },
                     "branch": { "type": "string", "description": "Branch label to record on the chat." },
                     "cwd": { "type": "string", "description": "Working directory override (an existing worktree path). Defaults to the project folder." },
-                    "cloud": { "type": "boolean", "default": false, "description": "Run on a Cloud machine of its own (cloning the project's GitHub repository) instead of the project's device. From a Cloud chat, the child clones the same repository; without cloud it shares this machine, unless device or project names another of the person's devices." },
                     "prompt": { "type": "string", "description": "First message to send right away." },
                     "wait": { "type": "boolean", "default": false, "description": "With prompt: block until the first turn finishes and return the reply." },
                     "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 600 }
@@ -811,8 +797,6 @@ struct CreateChatArgs {
     title: Option<String>,
     branch: Option<String>,
     cwd: Option<String>,
-    #[serde(default)]
-    cloud: bool,
     prompt: Option<String>,
     #[serde(default)]
     wait: bool,
@@ -1723,7 +1707,7 @@ impl Tools {
         let inherited = own
             .filter(|_| kind == ChatKind::Subagent && self.delegation() == Delegation::Parent)
             .filter(|own| {
-                args.project.is_none() && !args.cloud && own.device_id == device_id && parent_chat_id.as_deref() == Some(own.id.as_str())
+                args.project.is_none() && own.device_id == device_id && parent_chat_id.as_deref() == Some(own.id.as_str())
             });
         let space = match inherited.as_ref().and_then(|own| own.space_id.as_deref()) {
             Some(id) if space.is_none() => self.zeronium.spaces().await?.into_iter().find(|s| s.id == id),
@@ -1731,15 +1715,6 @@ impl Tools {
         };
         let harnesses = self.zeronium.harnesses_on(Some(&device_id)).await?;
         let harness = match args.harness.as_deref() {
-            Some(raw) if args.cloud => {
-                let id: HarnessId = parse_enum("harness", raw).map_err(anyhow::Error::msg)?;
-                anyhow::ensure!(
-                    CLOUD_HARNESSES.contains(&id),
-                    "Cloud doesn't run {raw}: it runs the built-in agents only"
-                );
-                id
-            }
-            None if args.cloud => CLOUD_HARNESSES[0],
             Some(raw) => {
                 let id: HarnessId = parse_enum("harness", raw).map_err(anyhow::Error::msg)?;
                 anyhow::ensure!(
@@ -1750,7 +1725,7 @@ impl Tools {
             }
             None => default_harness(&harnesses).with_context(|| format!("device {device_id}"))?,
         };
-        if let Some(model) = args.model.as_deref().filter(|_| !args.cloud) {
+        if let Some(model) = args.model.as_deref() {
             let models = self.zeronium.models_on(harness, Some(&device_id)).await?;
             anyhow::ensure!(
                 models.iter().any(|m| m.id == model),
@@ -1764,7 +1739,6 @@ impl Tools {
         }
         let model = match args.model.clone() {
             Some(model) => Some(model),
-            None if args.cloud => None,
             None => match own_model
                 .filter(|(own_harness, _)| *own_harness == harness)
                 .and_then(|(_, model)| model)
@@ -1790,7 +1764,6 @@ impl Tools {
         let modes = harnesses
             .iter()
             .find(|h| h.id == harness)
-            .filter(|_| !args.cloud)
             .map(|info| info.access_modes.as_slice())
             .unwrap_or_default();
         let asked_access: AccessMode = match args.access.as_deref() {
@@ -1810,7 +1783,7 @@ impl Tools {
                 asked_sandbox.label(),
             )
         });
-        if let Some(info) = harnesses.iter().find(|h| h.id == harness).filter(|_| !args.cloud) {
+        if let Some(info) = harnesses.iter().find(|h| h.id == harness) {
             let modes = &info.access_modes;
             anyhow::ensure!(
                 access.is_full_access() || modes.contains(&access),
@@ -1867,7 +1840,6 @@ impl Tools {
             .or_else(|| inherited.as_ref().and_then(|own| own.cwd.clone()));
         if space.is_none()
             && cwd.is_none()
-            && !args.cloud
             && self.zeronium.devices().await?.iter().any(|d| {
                 d.id == device_id
                     && d.capabilities
@@ -1883,21 +1855,7 @@ impl Tools {
         if let Some(cwd) = &cwd {
             mutate["cwd"] = json!(cwd);
         }
-        if args.cloud {
-            mutate["cloud"] = json!(true);
-        }
-        let created = self.zeronium.mutate(mutate).await?;
-        let (device_id, cwd) = if args.cloud {
-            (
-                created["deviceId"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .context("the engine didn't name the Cloud machine")?,
-                created["cwd"].as_str().map(str::to_owned).or(cwd),
-            )
-        } else {
-            (device_id, cwd)
-        };
+        let _created = self.zeronium.mutate(mutate).await?;
         if let Some(title) = args
             .title
             .as_deref()
@@ -2757,18 +2715,10 @@ mod tests {
                     RpcReply::Value(json!({ "id": "img:1", "name": params["name"] }))
                 }
                 methods::MUTATE | methods::QUEUE_COMMAND | methods::QUEUE_MESSAGE => {
-                    let cloud_create = method == methods::MUTATE
-                        && params["op"] == "createChat"
-                        && params["cloud"] == true;
                     self.writes
                         .lock()
                         .unwrap()
                         .push((method.to_owned(), params));
-                    if cloud_create {
-                        return Ok(RpcReply::Value(json!({
-                            "ok": true, "deviceId": "cloud-child", "cwd": "/home/user/app",
-                        })));
-                    }
                     if method == methods::QUEUE_COMMAND
                         && let Some(barrier) = &self.dispatch_barrier
                     {
@@ -3719,36 +3669,6 @@ mod tests {
                 .iter()
                 .all(|(_, w)| w["parentChatId"] != "chat-beta-2")
         );
-    }
-
-    #[tokio::test]
-    async fn a_cloud_child_runs_on_its_own_machine_with_clouds_agents() {
-        let world = Arc::new(World::default());
-        let alpha = tools(world.clone(), origin("chat-alpha-1"));
-        let created = alpha
-            .call("create_chat", json!({"cloud": true}))
-            .await
-            .unwrap();
-        assert_eq!(created["deviceId"], "cloud-child");
-        assert_eq!(
-            created["harness"], "claude-code",
-            "Cloud's first agent by default"
-        );
-        let sent = world
-            .writes
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|(method, w)| method == methods::MUTATE && w["op"] == "createChat")
-            .map(|(_, w)| w.clone())
-            .unwrap();
-        assert_eq!(sent["cloud"], true);
-        assert_eq!(sent["parentChatId"], "chat-alpha-1");
-        let refused = alpha
-            .call("create_chat", json!({"cloud": true, "harness": "acp.gemini"}))
-            .await
-            .unwrap_err();
-        assert!(refused.contains("built-in agents only"), "{refused}");
     }
 
     #[tokio::test]

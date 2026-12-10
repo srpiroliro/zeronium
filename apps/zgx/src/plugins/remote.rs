@@ -190,13 +190,13 @@ pub fn addressed(device: Option<&str>, mut params: Json) -> Json {
 }
 
 pub fn device_of(arg: &Value) -> Option<String> {
-    arg.field("device").map(crate::auth::text).filter(|d| !d.is_empty())
+    arg.field("device").map(crate::host_util::text).filter(|d| !d.is_empty())
 }
 
 pub fn id_and_device(arg: &Value) -> (String, Option<String>) {
     match arg.field("id") {
-        Some(id) => (crate::auth::text(id), device_of(arg)),
-        None => (crate::auth::text(arg), None),
+        Some(id) => (crate::host_util::text(id), device_of(arg)),
+        None => (crate::host_util::text(arg), None),
     }
 }
 

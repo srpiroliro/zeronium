@@ -38,7 +38,6 @@ async fn native_core(temp: &tempfile::TempDir) -> EngineCore {
         EngineProfile::local(&temp.path().join("data")).unwrap(),
         registry,
         HarnessId::Codex,
-        None,
     )
     .unwrap();
     let config =
@@ -345,15 +344,11 @@ async fn remote_cancel_before_prepare_and_owner_drop_preserve_other_calls() {
 }
 
 #[cfg(unix)]
-#[path = "support/voice_relay.rs"]
-mod voice_relay;
-
-#[cfg(unix)]
 #[tokio::test]
 async fn remote_voice_crosses_two_engines_and_owner_drop_releases_host() {
     use std::{sync::Arc, time::Duration};
     use zeronium_proto::voice::{VoiceEvent, remote as wire};
-    use zeronium_rpc::{HostRelay, HostRelayConfig, LinkCache, LinkCacheConfig, StaticToken};
+    use zeronium_rpc::LinkCache;
     let temp = tempfile::tempdir().unwrap();
     let host = native_core(&temp).await;
     std::fs::remove_file(
@@ -361,27 +356,19 @@ async fn remote_voice_crosses_two_engines_and_owner_drop_releases_host() {
             .join("codex-package/codex-resources/voice/bin/codex-voice-host"),
     )
     .unwrap();
-    let (url, room) = voice_relay::fake_device_room().await;
-    let relay = HostRelay::spawn(
-        HostRelayConfig::new(
-            &url,
-            host.device_id.clone(),
-            Arc::new(StaticToken("test".into())),
-        ),
-        host.rpc_service(),
-        Arc::new(|_| true),
-    );
     let viewer_dir = tempfile::tempdir().unwrap();
     let viewer = EngineCore::assemble_with_profile(
         EngineProfile::local(viewer_dir.path()).unwrap(),
         Arc::new(HarnessRegistry::new()),
         HarnessId::Codex,
-        None,
     )
     .unwrap();
-    let mut links = LinkCacheConfig::new(url, Arc::new(StaticToken("test".into())));
-    links.probe_timeout = Duration::from_secs(3);
-    viewer.set_links(LinkCache::new(links));
+    viewer.set_links(LinkCache::from_services(std::collections::HashMap::from([
+        (
+            host.device_id.clone(),
+            host.rpc_service() as Arc<dyn zeronium_rpc::RpcService>,
+        ),
+    ])));
     let client = zeronium_rpc::memory_client(viewer.rpc_service());
     let wrap = |p: serde_json::Value| json!({"targetDeviceId":host.device_id,"payload":p});
     tokio::time::timeout(Duration::from_secs(12), async {
@@ -478,8 +465,6 @@ async fn remote_voice_crosses_two_engines_and_owner_drop_releases_host() {
         .await
         .unwrap();
     assert!(!temp.path().join("codex-package/helper-wire.jsonl").exists());
-    drop(relay);
-    room.abort();
     host.sessions.shutdown().await;
     viewer.sessions.shutdown().await;
 }

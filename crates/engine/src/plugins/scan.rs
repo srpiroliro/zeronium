@@ -92,14 +92,14 @@ pub fn inspect(dir: &Path, under_plugins: bool) -> Inspected {
             return fail(inspected, super::files::LINK_ERROR.into());
         }
         Ok(meta) if meta.is_file() => {}
-        Err(e) if zeronium_update::is_transient_io_error(&e) => {
+        Err(e) if zeronium_launch::package::is_transient_io_error(&e) => {
             return fail_transient(inspected, "Its zeronium-plugin.json can't be read".into());
         }
         _ => return fail(inspected, "It has no zeronium-plugin.json".into()),
     }
     let bytes = match std::fs::read(&manifest_path) {
         Ok(bytes) => bytes,
-        Err(e) if zeronium_update::is_transient_io_error(&e) => {
+        Err(e) if zeronium_launch::package::is_transient_io_error(&e) => {
             return fail_transient(inspected, "Its zeronium-plugin.json can't be read".into());
         }
         Err(_) => return fail(inspected, "Its zeronium-plugin.json can't be read".into()),

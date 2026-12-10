@@ -54,7 +54,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
 }
 
 fn text(value: Option<&Value>) -> String {
-    value.map(crate::auth::text).unwrap_or_default()
+    value.map(crate::host_util::text).unwrap_or_default()
 }
 
 fn opt_text(value: Option<&Value>) -> Option<String> {

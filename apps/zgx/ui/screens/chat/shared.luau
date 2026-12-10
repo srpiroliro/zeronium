@@ -4,7 +4,6 @@ local Quote = require("@ds/quote")
 local Annotation = require("@ds/annotation")
 local sessions = require("@account/sessions")
 local agents = require("@account/agents")
-local cloud = require("@account/cloud")
 local locale = require("@ds/locale")
 local toast = require("@ds/toast")
 local ChatLinks = require("@app/screens/chat/chat_links")
@@ -1065,9 +1064,6 @@ end)
 local function account_key(device: string?): string
 	if device == nil or device == here_device:get() then
 		return ""
-	end
-	if cloud.on_device(device) or device == cloud.device() then
-		return "cloud"
 	end
 	return device
 end

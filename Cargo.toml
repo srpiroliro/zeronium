@@ -19,7 +19,6 @@ members = [
     "crates/harness",
     "crates/engine",
     "crates/rpc",
-    "crates/update",
     "crates/cli",
     "crates/launch",
     "crates/notify",
@@ -60,7 +59,6 @@ zeronium-sync = { path = "crates/sync" }
 zeronium-harness = { path = "crates/harness" }
 zeronium-engine = { path = "crates/engine" }
 zeronium-rpc = { path = "crates/rpc" }
-zeronium-update = { path = "crates/update" }
 zeronium-cli = { path = "crates/cli" }
 zeronium-launch = { path = "crates/launch" }
 zeronium-notify = { path = "crates/notify" }
@@ -77,7 +75,6 @@ zeronium-visual-gpu = { path = "crates/visual-gpu" }
 zeronium-plugin-guard = { path = "crates/plugin-guard" }
 
 loro = "1.17"
-loro-protocol = "0.3"
 
 similar = "2"
 

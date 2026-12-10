@@ -124,7 +124,7 @@ impl Plugins {
                                     || msg == super::STATE_UNREADABLE_ERROR
                         );
                         if root_or_state_error
-                            || !zeronium_update::is_real_dir(&self.inner.plugins_dir)
+                            || !zeronium_launch::package::is_real_dir(&self.inner.plugins_dir)
                             || self
                                 .inner
                                 .state_unreadable

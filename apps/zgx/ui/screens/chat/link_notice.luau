@@ -14,7 +14,6 @@ export type Link = {
 	host_unreachable: boolean?,
 	host: string?,
 	intent: boolean?,
-	cloud: { line: Notice? }?,
 }
 
 export type Notice = { text: string, tone: string?, spinner: boolean?, action: string? }
@@ -37,9 +36,6 @@ function M.of(link: Link): Notice?
 				else say("reconnecting", "Reconnecting…"),
 			spinner = true,
 		}
-	end
-	if link.cloud then
-		return link.cloud.line
 	end
 	if link.host_unreachable and intent then
 		local host = link.host or say("the_host", "the host")

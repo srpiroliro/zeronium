@@ -12,7 +12,6 @@ local prefs = require("@app/screens/settings/prefs")
 local registry = require("@account/registry")
 local add_agent = require("@app/screens/settings/add_agent")
 local sign_in_terminal = require("@app/screens/settings/sign_in_terminal")
-local cloud = require("@account/cloud")
 
 local M = {}
 
@@ -123,24 +122,11 @@ local function here(): string?
 	end
 	return nil
 end
-local CLOUD = "cloud"
-local function on_cloud(): boolean
-	return now().target == CLOUD
-end
-local function cloud_choice(): { any }
-	if cloud.on() or on_cloud() then
-		return { { value = CLOUD, label = ui.t("settings.providers.cloud"):get(), icon = "cloud" } }
-	end
-	return {}
-end
 local function shown_device(): string?
 	return now().target or here()
 end
 local function device_name(): string
 	local id = shown_device()
-	if id == CLOUD then
-		return ui.t("settings.providers.cloud"):get()
-	end
 	for _, d in computers() do
 		if d.id == id then
 			return if d.here then ui.t("settings.providers.this_mac"):get() else d.name
@@ -159,9 +145,7 @@ local function remote_name(): string
 end
 local function choose_device(id: string)
 	agents.target(if id == here() then nil else id)
-	if id ~= CLOUD then
-		registry.load()
-	end
+	registry.load()
 end
 
 local view = ui.state("settings_providers_view", "agents")
@@ -186,7 +170,7 @@ local function kind(): string
 	if s == "looking" or s == "unavailable" then
 		return s
 	end
-	return if now().target == "cloud" then "cloud" else "found"
+	return "found"
 end
 
 local open_settings = ui.state("settings_agent_open", "")
@@ -299,7 +283,6 @@ local function card(row: State<agents.Agent>): Node
 	local first = row:peek()
 	local id = first.id
 	local from_registry = (first :: any).registry == true
-	local cloud_card = on_cloud()
 	local on = ui.use_state(first.enabled)
 	local engine_said = first.enabled
 	ui.effect(function()
@@ -309,7 +292,7 @@ local function card(row: State<agents.Agent>): Node
 			if flipped ~= said then
 				on:set(said)
 			end
-		elseif flipped ~= said and not cloud_card then
+		elseif flipped ~= said then
 			agents.set_enabled(id, flipped)
 		end
 	end)
@@ -325,7 +308,7 @@ local function card(row: State<agents.Agent>): Node
 			return (row:get() :: any).updating == true
 		end,
 		sign_in_only = from_registry,
-		fixed = cloud_card,
+		fixed = false,
 		login_note = function(): string?
 			return (row:get() :: any).login_note
 		end,
@@ -438,9 +421,7 @@ local function card(row: State<agents.Agent>): Node
 			return agents.rename(id, acc.id, name)
 		end,
 		keys_kept = function(): string?
-			if on_cloud() then
-				return ui.t("settings.providers.cloud_key_kept"):get()
-			elseif now().target then
+			if now().target then
 				return ui.t("settings.providers.remote_key_kept", { device = remote_name(), agent = first.name }):get()
 			end
 			return nil
@@ -578,9 +559,6 @@ local function body(k: string): Node
 		return ds.ProviderCard.Unavailable(function()
 			return device_name()
 		end, agents.load)
-	end
-	if k == "cloud" then
-		return ui.column { w_full = true, gap = "$space.6", cards() }
 	end
 	return ui.column { w_full = true, gap = "$space.6", cards(), more() }
 end
@@ -741,9 +719,7 @@ local function settings_dialog(): Node
 		open = open,
 		title = ui.t("settings.providers.agent_settings"),
 		body = (function(): string
-			return if on_cloud()
-				then ui.t("settings.providers.dialog_body_cloud"):get()
-				else ui.t("settings.providers.dialog_body", { device = device_name() }):get()
+			return ui.t("settings.providers.dialog_body", { device = device_name() }):get()
 		end) :: any,
 		size = "md",
 		cancel = false,
@@ -855,7 +831,7 @@ local function settings_dialog(): Node
 					control = ds.Switch { value = separate, label = ui.t("settings.providers.skills_separate.label"), on_change = completion("separate") },
 				},
 				later(function()
-					return not own() and not on_cloud()
+					return not own()
 				end, ds.Settings.Row {
 					label = ui.t("settings.providers.updates"),
 					description = function()
@@ -920,7 +896,7 @@ local function agents_page(): Node
 	return ds.Settings.Page {
 		title = ui.t("settings.providers.title"),
 		description = ui.t("settings.providers.description"),
-		trail = devices_page.picker(shown_device, choose_device, cloud_choice),
+		trail = devices_page.picker(shown_device, choose_device),
 		trail_top = true,
 		ui.presence(kind, body, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
 	}
@@ -941,9 +917,6 @@ end
 
 function M.view(): Node
 	visits.once("providers", function()
-		if cloud.now:peek().phase == "unknown" then
-			cloud.load()
-		end
 		agents.load()
 		registry.load()
 		if view:peek() ~= "agents" then

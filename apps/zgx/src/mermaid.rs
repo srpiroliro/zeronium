@@ -109,7 +109,7 @@ pub struct Request {
 
 impl Request {
     fn from_value(arg: &Value) -> Result<Request, String> {
-        let text = |v: Option<&Value>| v.map(crate::auth::text).unwrap_or_default();
+        let text = |v: Option<&Value>| v.map(crate::host_util::text).unwrap_or_default();
         let source = text(arg.field("source"));
         let dark = arg.field("dark").is_some_and(Value::truthy);
         let colors = arg.field("colors");

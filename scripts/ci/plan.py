@@ -50,7 +50,7 @@ ZGX_PATHS = ["apps/zgx/**", "scripts/ci/nextest.toml", "scripts/ci/test-zgx.sh",
 ZGX_CORE = [
     "crates/engine/**", "crates/plugin-guard/**", "crates/zatex/**", "crates/theme/**",
     "crates/preview-label/**", "crates/cli/**", "crates/launch/**", "crates/notify/**",
-    "crates/proto/**", "crates/update/**", "crates/visual/**", "crates/visual-gpu/**",
+    "crates/proto/**", "crates/visual/**", "crates/visual-gpu/**",
 ]
 
 BROAD: dict[str, list[str]] = {
@@ -74,9 +74,9 @@ FAST_PATHS: dict[str, list[str]] = {
     "voice": VOICE_PATHS,
     "windows": CARGO + ["apps/zeronium/**", "dist/windows/**", "scripts/test-windows-*.ps1",
                         "scripts/package-windows.ps1", ".github/actions/windows-ci-setup/**",
-                        ".github/workflows/windows.yml", "crates/update/**", "crates/cli/**",
+                        ".github/workflows/windows.yml", "crates/cli/**",
                         "crates/launch/**"],
-    "macos": CARGO + ["apps/zeronium/**", "crates/update/**", "crates/cli/**", "crates/launch/**",
+    "macos": CARGO + ["apps/zeronium/**", "crates/cli/**", "crates/launch/**",
                       "crates/preview/**", "crates/text/**",
                       "dist/macos/Info.plist", ".github/workflows/macos.yml"],
 }
@@ -84,7 +84,7 @@ FAST_PATHS: dict[str, list[str]] = {
 JOB_PATHS: dict[tuple[str, str], list[str]] = {
     ("windows", "app"): CARGO + ["apps/zeronium/**", "dist/windows/**", "scripts/test-windows-*.ps1",
                                  "scripts/package-windows.ps1", ".github/actions/windows-ci-setup/**",
-                                 ".github/workflows/windows.yml", "crates/update/**"],
+                                 ".github/workflows/windows.yml"],
     ("ios", "ios-tests"): CARGO + ["apps/ios/**", "scripts/ios/**", "crates/mobile/**", "crates/mobile-bindgen/**",
                                    "crates/client/**", ".github/workflows/macos.yml"],
 }

@@ -36,6 +36,7 @@ fn the_footer_wears_each_schemes_ink() {
         host.shared("onboarding.start", "appearance");
         host.shared("onboarding.arrived", true);
         host.action("appearance", |_| {});
+        host.action("agents.load", |_| {});
         host
     });
     app.ui.scene.borrow_mut().resize(1205., 705.);
@@ -50,10 +51,13 @@ fn the_footer_wears_each_schemes_ink() {
             Some(theme.color_untracked(tok::TEXT_PRIMARY)),
             "after {scheme}: Continue's words in the scheme's text.primary"
         );
-        assert_eq!(
-            words(&mut app, "Back"),
-            Some(theme.color_untracked(tok::TEXT_SECONDARY)),
-            "after {scheme}: Back's words at rest in the scheme's text.secondary"
-        );
     }
+    app.click("role:button \"Continue\"");
+    app.frames(30);
+    let theme = app.ui.theme().root().clone();
+    assert_eq!(
+        words(&mut app, "Back"),
+        Some(theme.color_untracked(tok::TEXT_SECONDARY)),
+        "on providers: Back's words at rest in the scheme's text.secondary"
+    );
 }

@@ -1338,28 +1338,6 @@ pub struct CheckoutFileDiffText {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct UserProfile {
-    pub id: String,
-    pub email: String,
-    pub name: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "camelCase")]
-pub enum AuthState {
-    SignedOut,
-    NeedsOrganization {
-        user: UserProfile,
-    },
-    #[serde(rename_all = "camelCase")]
-    SignedIn {
-        user: UserProfile,
-        org_id: Option<String>,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct AgentAccount {
     pub id: String,
     pub harness: HarnessId,
@@ -1581,21 +1559,6 @@ pub struct TransferProgress {
     pub file_name: String,
     pub done: u64,
     pub total: u64,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HeldSendStatus {
-    pub id: String,
-    pub chat_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message_id: Option<String>,
-    pub prompt: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub queue_row: bool,
-    pub created_at: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub failure: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -24,7 +24,6 @@ local function open(): any
 	local app = mount("mcp_page_fixture.luau")
 	app:resize(1200, 900)
 	app:frames(30)
-	app:command("settings_stub.sign_in")
 	app:command("shell.settings")
 	app:frames(20)
 	app:click(`{NAV} >> role:tab "MCP"`)

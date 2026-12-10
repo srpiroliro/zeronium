@@ -1,21 +1,15 @@
 #![allow(clippy::result_large_err)]
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use futures::StreamExt;
 use futures::stream::BoxStream;
-use futures::{SinkExt, StreamExt};
-use tokio::net::TcpListener;
-use tokio::sync::mpsc;
-use tokio_tungstenite::tungstenite::Message as WsMessage;
-use tokio_tungstenite::tungstenite::handshake::server::{
-    Request as WsRequest, Response as WsResponse,
-};
 
 use zeronium_doc::{SessionCommandEntry, SessionCommandPayload, SessionCommandStatus};
 use zeronium_engine::{
@@ -27,108 +21,27 @@ use zeronium_proto::{
     AgentEvent, ChangeRequestState, ChangeRequestSummary, DoneStatus, HarnessId, Model,
     ReasoningLevel, RunRequest, SandboxLevel, SteeringMode,
 };
-use zeronium_rpc::{
-    DeviceFrameHeader, HostRelay, HostRelayConfig, LinkCache, LinkCacheConfig, RpcError, RpcReply,
-    RpcService, StaticToken, decode_device_frame, encode_device_frame, methods,
-};
+use zeronium_rpc::{LinkCache, RpcError, RpcReply, RpcService, methods};
 
-#[derive(Default)]
-struct RelayState {
-    host: Option<mpsc::UnboundedSender<Vec<u8>>>,
-    clients: HashMap<String, mpsc::UnboundedSender<Vec<u8>>>,
+fn link_to(caller: &str, target: &str, service: Arc<dyn RpcService>) -> Arc<LinkCache> {
+    LinkCache::from_services_as(caller, HashMap::from([(target.to_string(), service)]))
 }
 
-async fn fake_device_room() -> (String, tokio::task::JoinHandle<()>) {
-    fake_device_room_recording(None).await
+struct CountingService {
+    inner: Arc<dyn RpcService>,
+    calls: Arc<AtomicUsize>,
 }
 
-async fn fake_device_room_recording(
-    seen: Option<Arc<Mutex<Vec<u8>>>>,
-) -> (String, tokio::task::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind relay");
-    let url = format!(
-        "http://127.0.0.1:{}",
-        listener.local_addr().expect("addr").port()
-    );
-    let state = Arc::new(Mutex::new(RelayState::default()));
-    let task = tokio::spawn(async move {
-        loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                break;
-            };
-            let state = state.clone();
-            let seen = seen.clone();
-            tokio::spawn(async move {
-                let mut uri = String::new();
-                let Ok(ws) = tokio_tungstenite::accept_hdr_async(
-                    stream,
-                    |req: &WsRequest, res: WsResponse| {
-                        uri = req.uri().to_string();
-                        Ok(res)
-                    },
-                )
-                .await
-                else {
-                    return;
-                };
-                let query = uri.split_once('?').map(|(_, q)| q).unwrap_or("");
-                let is_host = query.contains("role=host");
-                let conn_id = query
-                    .split('&')
-                    .find_map(|kv| kv.strip_prefix("connId="))
-                    .unwrap_or("anon")
-                    .to_string();
-                let caller = query
-                    .split('&')
-                    .find_map(|kv| kv.strip_prefix("callerDevice="))
-                    .map(str::to_owned);
-                let (mut sink, mut ws_stream) = ws.split();
-                let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
-                {
-                    let mut st = state.lock().expect("lock");
-                    if is_host {
-                        st.host = Some(tx);
-                    } else {
-                        st.clients.insert(conn_id.clone(), tx);
-                    }
-                }
-                let writer = tokio::spawn(async move {
-                    while let Some(bytes) = rx.recv().await {
-                        if sink.send(WsMessage::Binary(bytes)).await.is_err() {
-                            break;
-                        }
-                    }
-                });
-                while let Some(Ok(message)) = ws_stream.next().await {
-                    let WsMessage::Binary(bytes) = message else {
-                        continue;
-                    };
-                    if let Some(seen) = &seen {
-                        seen.lock().expect("lock").extend_from_slice(&bytes);
-                    }
-                    let Ok((header, payload)) = decode_device_frame(&bytes) else {
-                        break;
-                    };
-                    let st = state.lock().expect("lock");
-                    if is_host {
-                        let Some(to) = header.to else { continue };
-                        if let Some(client) = st.clients.get(&to) {
-                            let stripped = DeviceFrameHeader::new(header.s, header.k);
-                            let _ = client
-                                .send(encode_device_frame(&stripped, &payload).expect("encode"));
-                        }
-                    } else if let Some(host) = &st.host {
-                        let mut routed = DeviceFrameHeader::new(header.s, header.k);
-                        routed.from = Some(conn_id.clone());
-                        routed.from_device = caller.clone();
-                        let _ = host.send(encode_device_frame(&routed, &payload).expect("encode"));
-                    }
-                }
-                writer.abort();
-            });
-        }
-    });
-    (url, task)
+#[async_trait]
+impl RpcService for CountingService {
+    async fn handle(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.inner.handle(method, params).await
+    }
 }
 
 struct InstantHarness(HarnessId);
@@ -200,7 +113,7 @@ fn registry_for(harness: HarnessId) -> Arc<HarnessRegistry> {
 fn assemble(dir: &std::path::Path, device_id: &str) -> EngineCore {
     std::fs::create_dir_all(dir).expect("create data dir");
     std::fs::write(dir.join("device-id"), device_id).expect("write device id");
-    EngineCore::assemble(dir, registry(), HarnessId::Mock, None).expect("engine assembles")
+    EngineCore::assemble(dir, registry(), HarnessId::Mock).expect("engine assembles")
 }
 
 async fn git(cwd: &std::path::Path, args: &[&str]) {
@@ -311,49 +224,23 @@ fn change_request_lookup(root: &std::path::Path) -> Arc<StaticChangeRequestLooku
 }
 
 async fn simulated_ios_change_request(
-    relay_url: &str,
-    conn_id: &str,
+    service: Arc<dyn RpcService>,
+    caller: &str,
     cwd: &std::path::Path,
 ) -> serde_json::Value {
-    let ws_url = relay_url.replacen("http://", "ws://", 1);
-    let url = format!("{ws_url}/device/device-b/ws?role=client&connId={conn_id}&token=ios-token");
-    let (mut socket, _) = tokio_tungstenite::connect_async(&url)
+    let links = link_to(caller, "device-b", service);
+    let client = links.client("device-b").await.expect("iOS peer connects");
+    let mut stream = client
+        .subscribe_checked(
+            methods::WATCH_CHECKOUT_CHANGE_REQUEST,
+            serde_json::json!({ "cwd": cwd }),
+        )
         .await
-        .expect("iOS relay client connects");
-    let request = serde_json::json!({
-        "id": 7,
-        "method": methods::WATCH_CHECKOUT_CHANGE_REQUEST,
-        "params": { "cwd": cwd },
-    });
-    let header = DeviceFrameHeader::new("rpc", "rpc");
-    let frame = encode_device_frame(&header, request.to_string().as_bytes()).expect("encode RPC");
-    socket
-        .send(WsMessage::Binary(frame))
+        .expect("iOS subscription");
+    tokio::time::timeout(Duration::from_secs(5), stream.recv())
         .await
-        .expect("send iOS subscription");
-
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let message = tokio::time::timeout_at(deadline, socket.next())
-            .await
-            .expect("iOS item before timeout")
-            .expect("iOS relay remains connected")
-            .expect("valid iOS relay frame");
-        let WsMessage::Binary(bytes) = message else {
-            continue;
-        };
-        let (header, payload) = decode_device_frame(&bytes).expect("decode iOS relay frame");
-        assert_eq!(header.k, "rpc");
-        let response: serde_json::Value =
-            serde_json::from_slice(&payload).expect("decode RPC response");
-        assert_eq!(response["id"], 7);
-        if let Some(error) = response["err"].as_str() {
-            panic!("iOS subscription failed: {error}");
-        }
-        if let Some(item) = response.get("item") {
-            return item.clone();
-        }
-    }
+        .expect("iOS item before timeout")
+        .expect("iOS item")
 }
 
 fn assert_public_change_request_payload(item: &serde_json::Value) {
@@ -395,7 +282,6 @@ fn assert_public_change_request_payload(item: &serde_json::Value) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn checkout_change_request_stream_matches_locally_and_through_device_routing() {
-    let (relay_url, _relay) = fake_device_room().await;
     let dirs = tempfile::tempdir().expect("tempdir");
     let checkout = dirs.path().join("checkout");
     init_git_repo(&checkout);
@@ -435,12 +321,8 @@ async fn checkout_change_request_stream_matches_locally_and_through_device_routi
         .expect("local change request subscribe");
     let local_frame = local.recv().await.expect("local initial frame");
 
-    let _host = core_b.start_host_relay(&relay_url);
     let core_a = assemble(&dirs.path().join("a"), "device-a");
-    let mut link_config =
-        LinkCacheConfig::new(relay_url.clone(), Arc::new(StaticToken("test-user".into())));
-    link_config.probe_timeout = Duration::from_secs(5);
-    core_a.set_links(LinkCache::new(link_config));
+    core_a.set_links(link_to("device-a", "device-b", core_b.rpc_service()));
     let client = zeronium_rpc::memory_client(core_a.rpc_service());
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
@@ -487,11 +369,12 @@ async fn checkout_change_request_stream_matches_locally_and_through_device_routi
         .expect("second desktop initial frame");
     assert_eq!(second_desktop_frame, local_frame);
 
-    let ios_frame = simulated_ios_change_request(&relay_url, "ios-1", &checkout).await;
+    let ios_frame = simulated_ios_change_request(core_b.rpc_service(), "ios-1", &checkout).await;
     assert_eq!(ios_frame, local_frame);
     assert_public_change_request_payload(&ios_frame);
 
-    let reconnected_ios_frame = simulated_ios_change_request(&relay_url, "ios-2", &checkout).await;
+    let reconnected_ios_frame =
+        simulated_ios_change_request(core_b.rpc_service(), "ios-2", &checkout).await;
     assert_eq!(reconnected_ios_frame, local_frame);
     assert_eq!(
         lookup.resolves.load(Ordering::Acquire),
@@ -499,14 +382,7 @@ async fn checkout_change_request_stream_matches_locally_and_through_device_routi
         "all device-boundary subscribers must share one host resolution"
     );
 
-    core_a.disconnect_edge();
-    assert!(
-        tokio::time::timeout(Duration::from_secs(5), remote.recv())
-            .await
-            .expect("remote stream closes after link")
-            .is_none()
-    );
-
+    drop(remote);
     core_a.shutdown().await;
     core_b.shutdown().await;
 }
@@ -580,26 +456,13 @@ async fn checkout_change_request_accepts_a_local_chats_source_root() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unsupported_remote_change_request_watch_keeps_the_shared_device_link() {
-    let (relay_url, _relay) = fake_device_room().await;
     let dirs = tempfile::tempdir().expect("tempdir");
     let legacy = Arc::new(LegacyChangeRequestService {
         list_harnesses_calls: AtomicUsize::new(0),
     });
-    let _legacy_host = HostRelay::spawn(
-        HostRelayConfig::new(
-            &relay_url,
-            "legacy-device",
-            Arc::new(StaticToken("test-user".into())),
-        ),
-        legacy.clone(),
-        Arc::new(|_| true),
-    );
 
     let core = assemble(&dirs.path().join("new"), "new-device");
-    let mut link_config =
-        LinkCacheConfig::new(relay_url, Arc::new(StaticToken("test-user".into())));
-    link_config.probe_timeout = Duration::from_secs(5);
-    core.set_links(LinkCache::new(link_config));
+    core.set_links(link_to("new-device", "legacy-device", legacy.clone()));
     let client = zeronium_rpc::memory_client(core.rpc_service());
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
@@ -644,8 +507,8 @@ async fn unsupported_remote_change_request_watch_keeps_the_shared_device_link() 
     assert_eq!(harnesses, serde_json::json!([]));
     assert_eq!(
         legacy.list_harnesses_calls.load(Ordering::Acquire),
-        2,
-        "one readiness probe and one forwarded call prove the existing link was reused"
+        1,
+        "the forwarded call reached the existing peer service"
     );
 
     core.shutdown().await;
@@ -653,7 +516,6 @@ async fn unsupported_remote_change_request_watch_keeps_the_shared_device_link() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn git_status_is_computed_on_the_checkout_host_through_the_relay() {
-    let (relay_url, _relay) = fake_device_room().await;
     let dirs = tempfile::tempdir().unwrap();
     let root = dirs.path().join("checkout");
     init_git_repo(&root);
@@ -695,11 +557,8 @@ async fn git_status_is_computed_on_the_checkout_host_through_the_relay() {
     assert_eq!(expected["status"]["deviceId"], "host-device");
     assert!(expected["status"].get("patch").is_none());
 
-    let _host_relay = host.start_host_relay(&relay_url);
     let consumer = assemble(&dirs.path().join("consumer"), "consumer-device");
-    let mut config = LinkCacheConfig::new(relay_url, Arc::new(StaticToken("test-user".into())));
-    config.probe_timeout = Duration::from_secs(5);
-    consumer.set_links(LinkCache::new(config));
+    consumer.set_links(link_to("consumer-device", "host-device", host.rpc_service()));
     let client = zeronium_rpc::memory_client(consumer.rpc_service());
     assert!(
         client
@@ -741,17 +600,12 @@ async fn git_status_is_computed_on_the_checkout_host_through_the_relay() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn target_device_id_routes_over_the_relay() {
-    let (relay_url, _relay) = fake_device_room().await;
     let dirs = tempfile::tempdir().expect("tempdir");
 
     let core_b = assemble(&dirs.path().join("b"), "device-b");
-    let _host = core_b.start_host_relay(&relay_url);
 
     let core_a = assemble(&dirs.path().join("a"), "device-a");
-    let mut link_config =
-        LinkCacheConfig::new(relay_url.clone(), Arc::new(StaticToken("test-user".into())));
-    link_config.probe_timeout = Duration::from_secs(5);
-    core_a.set_links(LinkCache::new(link_config));
+    core_a.set_links(link_to("device-a", "device-b", core_b.rpc_service()));
 
     let handle_b = core_b.doc_host.open("chat-remote").expect("open chat on B");
     handle_b
@@ -1315,7 +1169,6 @@ async fn exercise_terminal_relay(projectless: bool) {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD as BASE64;
 
-    let (relay_url, _relay) = fake_device_room().await;
     let dirs = tempfile::tempdir().expect("tempdir");
     let cwd = dirs.path().join("work");
     std::fs::create_dir_all(&cwd).expect("cwd");
@@ -1347,7 +1200,6 @@ async fn exercise_terminal_relay(projectless: bool) {
             None,
         )
         .expect("chat row on B");
-    let _host = core_b.start_host_relay(&relay_url);
 
     let core_a = assemble(&dirs.path().join("a"), "device-a");
     core_a
@@ -1365,10 +1217,7 @@ async fn exercise_terminal_relay(projectless: bool) {
             ),
         )
         .expect("decoy chat row on A");
-    let mut link_config =
-        LinkCacheConfig::new(relay_url.clone(), Arc::new(StaticToken("test-user".into())));
-    link_config.probe_timeout = Duration::from_secs(5);
-    core_a.set_links(LinkCache::new(link_config));
+    core_a.set_links(link_to("device-a", "device-b", core_b.rpc_service()));
     let client = zeronium_rpc::memory_client(core_a.rpc_service());
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
@@ -1494,7 +1343,6 @@ async fn exercise_terminal_relay(projectless: bool) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn workspace_file_surface_proxies_over_the_relay() {
-    let (relay_url, _relay) = fake_device_room().await;
     let dirs = tempfile::tempdir().expect("tempdir");
     let repo_b = dirs.path().join("repo-b");
     init_workspace_repo(&repo_b).await;
@@ -1514,13 +1362,9 @@ async fn workspace_file_surface_proxies_over_the_relay() {
         .workspace
         .create_chat("chat-files", Some("space-files"), None, None, None)
         .expect("chat on B");
-    let _host = core_b.start_host_relay(&relay_url);
 
     let core_a = assemble(&dirs.path().join("a-files"), "device-a");
-    let mut link_config =
-        LinkCacheConfig::new(relay_url, Arc::new(StaticToken("test-user".into())));
-    link_config.probe_timeout = Duration::from_secs(5);
-    core_a.set_links(LinkCache::new(link_config));
+    core_a.set_links(link_to("device-a", "device-b", core_b.rpc_service()));
     let client = zeronium_rpc::memory_client(core_a.rpc_service());
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
@@ -1837,7 +1681,6 @@ async fn remote_target_without_links_fails_clearly() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn files_with_no_words_queued_on_another_device_reach_the_host() {
     const CHAT: &str = "chat-files-alone";
-    let (relay_url, _relay) = fake_device_room().await;
     let dirs = tempfile::tempdir().expect("tempdir");
     let core_b = assemble(&dirs.path().join("b"), "device-b");
     let core_a = assemble(&dirs.path().join("a"), "device-a");
@@ -1849,11 +1692,7 @@ async fn files_with_no_words_queued_on_another_device_reach_the_host() {
             .rename_chat(CHAT, "Pre-titled")
             .expect("avoid auto-title run");
     }
-    let _host = core_b.start_host_relay(&relay_url);
-    let mut link_config =
-        LinkCacheConfig::new(relay_url, Arc::new(StaticToken("test-user".into())));
-    link_config.probe_timeout = Duration::from_secs(5);
-    core_a.set_links(LinkCache::new(link_config));
+    core_a.set_links(link_to("device-a", "device-b", core_b.rpc_service()));
     let client = zeronium_rpc::memory_client(core_a.rpc_service());
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
@@ -1959,7 +1798,6 @@ async fn files_with_no_words_queued_on_another_device_reach_the_host() {
 async fn a_run_from_another_device_names_the_hosts_copy_of_its_upload() {
     const CHAT: &str = "chat-foreign-path";
     const THEIRS: &str = r"C:\Users\ADMIN\AppData\Local\Zeronium\uploads\2fbd2b3b-image.png";
-    let (relay_url, _relay) = fake_device_room().await;
     let dirs = tempfile::tempdir().expect("tempdir");
     let core_b = assemble(&dirs.path().join("b"), "device-b");
     let core_a = assemble(&dirs.path().join("a"), "device-a");
@@ -1971,11 +1809,7 @@ async fn a_run_from_another_device_names_the_hosts_copy_of_its_upload() {
             .rename_chat(CHAT, "Pre-titled")
             .expect("avoid auto-title run");
     }
-    let _host = core_b.start_host_relay(&relay_url);
-    let mut link_config =
-        LinkCacheConfig::new(relay_url, Arc::new(StaticToken("test-user".into())));
-    link_config.probe_timeout = Duration::from_secs(5);
-    core_a.set_links(LinkCache::new(link_config));
+    core_a.set_links(link_to("device-a", "device-b", core_b.rpc_service()));
     let client = zeronium_rpc::memory_client(core_a.rpc_service());
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
@@ -2091,7 +1925,6 @@ async fn a_run_from_another_device_names_the_hosts_copy_of_its_upload() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn queue_watch_and_single_consumption_route_to_the_remote_chat_host() {
-    let (relay_url, _relay) = fake_device_room().await;
     let dirs = tempfile::tempdir().expect("tempdir");
 
     let core_b = assemble(&dirs.path().join("b"), "device-b");
@@ -2112,13 +1945,9 @@ async fn queue_watch_and_single_consumption_route_to_the_remote_chat_host() {
             true,
         )
         .expect("seed held queue row");
-    let _host = core_b.start_host_relay(&relay_url);
 
     let core_a = assemble(&dirs.path().join("a"), "device-a");
-    let mut link_config =
-        LinkCacheConfig::new(relay_url, Arc::new(StaticToken("test-user".into())));
-    link_config.probe_timeout = Duration::from_secs(5);
-    core_a.set_links(LinkCache::new(link_config));
+    core_a.set_links(link_to("device-a", "device-b", core_b.rpc_service()));
     let remote_client = zeronium_rpc::memory_client(core_a.rpc_service());
     let local_client = zeronium_rpc::memory_client(core_b.rpc_service());
 
@@ -2242,14 +2071,10 @@ async fn queue_watch_and_single_consumption_route_to_the_remote_chat_host() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn workspace_entry_mutations_are_forwarded_to_the_owning_plain_folder() {
-    let (relay_url, _relay) = fake_device_room().await;
     let dirs = tempfile::tempdir().unwrap();
     let host = assemble(&dirs.path().join("host"), "mutation-host");
-    let _host_relay = host.start_host_relay(&relay_url);
     let viewer = assemble(&dirs.path().join("viewer"), "mutation-viewer");
-    let mut config = LinkCacheConfig::new(relay_url, Arc::new(StaticToken("test-user".into())));
-    config.probe_timeout = Duration::from_secs(5);
-    viewer.set_links(LinkCache::new(config));
+    viewer.set_links(link_to("mutation-viewer", "mutation-host", host.rpc_service()));
     let folder = dirs.path().join("plain-folder");
     std::fs::create_dir(&folder).unwrap();
     std::fs::write(folder.join("original.txt"), "host only").unwrap();
@@ -2301,14 +2126,10 @@ async fn workspace_entry_mutations_are_forwarded_to_the_owning_plain_folder() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_warm_start_for_another_device_starts_nothing() {
-    let (relay_url, _relay) = fake_device_room().await;
     let dirs = tempfile::tempdir().unwrap();
     let host = assemble(&dirs.path().join("host"), "warm-host");
-    let _host_relay = host.start_host_relay(&relay_url);
     let viewer = assemble(&dirs.path().join("viewer"), "warm-viewer");
-    let mut config = LinkCacheConfig::new(relay_url, Arc::new(StaticToken("test-user".into())));
-    config.probe_timeout = Duration::from_secs(5);
-    viewer.set_links(LinkCache::new(config));
+    viewer.set_links(link_to("warm-viewer", "warm-host", host.rpc_service()));
     let folder = dirs.path().join("project");
     std::fs::create_dir(&folder).unwrap();
     let client = zeronium_rpc::memory_client(viewer.rpc_service());
@@ -2343,28 +2164,37 @@ async fn mcp_standalone_session_executes_on_the_selected_device() {
     use serde_json::json;
     use zeronium_mcp::{Origin, Tools, Zeronium};
 
-    let (relay_url, relay) = fake_device_room().await;
     let dirs = tempfile::tempdir().unwrap();
     let a = assemble(&dirs.path().join("a"), "device-a");
     let remote_dir = dirs.path().join("b");
     std::fs::create_dir_all(&remote_dir).unwrap();
     std::fs::write(remote_dir.join("device-id"), "device-b").unwrap();
-    let profile = zeronium_engine::EngineProfile::development(&remote_dir, "dev-org", "dev-user");
+    let profile = zeronium_engine::EngineProfile::local(&remote_dir).unwrap();
     let remote_store = zeronium_sync::DocsStore::open(profile.store_root()).unwrap();
     let b = EngineCore::assemble_with_profile(
         profile,
         registry_for(HarnessId::Codex),
         HarnessId::Codex,
-        None,
     )
     .unwrap();
-    let registry = zeronium_sync::registry::mock_server::MockRegistryServer::start().await;
-    a.workspace.connect_registry_url(&registry.url());
-    b.workspace.connect_registry_url(&registry.url());
-    let host = b.start_host_relay(&relay_url);
-    let mut config = LinkCacheConfig::new(relay_url, Arc::new(StaticToken("test-user".into())));
-    config.probe_timeout = Duration::from_secs(5);
-    a.set_links(LinkCache::new(config));
+    a.set_links(link_to("device-a", "device-b", b.rpc_service()));
+    let bridge = {
+        let (ws_a, ws_b) = (a.workspace.clone(), b.workspace.clone());
+        tokio::spawn(async move {
+            let mut rx_a = ws_a.watch_changed();
+            let mut rx_b = ws_b.watch_changed();
+            loop {
+                let ops_for_b = ws_a.export_rows_newer_than(&ws_b.peer_clock_digest());
+                ws_b.apply_peer_ops(&ops_for_b);
+                let ops_for_a = ws_b.export_rows_newer_than(&ws_a.peer_clock_digest());
+                ws_a.apply_peer_ops(&ops_for_a);
+                tokio::select! {
+                    r = rx_a.changed() => if r.is_err() { break; },
+                    r = rx_b.changed() => if r.is_err() { break; },
+                }
+            }
+        })
+    };
     let client = zeronium_rpc::memory_client(a.rpc_service());
     let tools = Tools::new(Arc::new(Zeronium::with_client(
         client,
@@ -2506,110 +2336,9 @@ async fn mcp_standalone_session_executes_on_the_selected_device() {
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    bridge.abort();
     a.shutdown().await;
     b.shutdown().await;
-    drop(host);
-    relay.abort();
-}
-
-struct OneStatus(&'static str);
-
-#[async_trait]
-impl RpcService for OneStatus {
-    async fn handle(
-        &self,
-        method: &str,
-        _params: serde_json::Value,
-    ) -> Result<zeronium_rpc::RpcReply, RpcError> {
-        if method == methods::UPDATE_STATUS {
-            let item = serde_json::json!({ "currentVersion": self.0 });
-            return Ok(zeronium_rpc::RpcReply::Stream(
-                futures::stream::once(async move { item })
-                    .chain(futures::stream::pending())
-                    .boxed(),
-            ));
-        }
-        zeronium_rpc::RpcReply::value(&serde_json::json!({}))
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn update_status_follows_another_device_through_its_restart() {
-    let (relay_url, _relay) = fake_device_room().await;
-    let dirs = tempfile::tempdir().expect("tempdir");
-    let host = |version: &'static str| {
-        HostRelay::spawn(
-            HostRelayConfig::new(
-                &relay_url,
-                "other-device",
-                Arc::new(StaticToken("test-user".into())),
-            ),
-            Arc::new(OneStatus(version)),
-            Arc::new(|_| true),
-        )
-    };
-    let before = host("1.0.0");
-
-    let core = assemble(&dirs.path().join("asker"), "asking-device");
-    let mut link_config =
-        LinkCacheConfig::new(relay_url.clone(), Arc::new(StaticToken("test-user".into())));
-    link_config.probe_timeout = Duration::from_secs(5);
-    core.set_links(LinkCache::new(link_config));
-    let client = zeronium_rpc::memory_client(core.rpc_service());
-
-    let params = serde_json::json!({ "targetDeviceId": "other-device" });
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-    let mut updates = loop {
-        match client
-            .subscribe_checked(methods::UPDATE_STATUS, params.clone())
-            .await
-        {
-            Ok(updates) => break updates,
-            Err(error) => {
-                assert!(
-                    tokio::time::Instant::now() < deadline,
-                    "never reached it: {error}"
-                );
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-        }
-    };
-    let item = tokio::time::timeout(Duration::from_secs(10), updates.recv())
-        .await
-        .expect("the first report")
-        .expect("the subscription");
-    assert_eq!(item["currentVersion"], "1.0.0");
-
-    drop(before);
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    let _after = host("2.0.0");
-
-    let item = tokio::time::timeout(Duration::from_secs(90), updates.recv())
-        .await
-        .expect("a report after the restart")
-        .expect("the same subscription must still be open");
-    assert_eq!(item["currentVersion"], "2.0.0");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn updating_a_device_that_cannot_be_reached_says_so_plainly() {
-    let (relay_url, _relay) = fake_device_room().await;
-    let dirs = tempfile::tempdir().expect("tempdir");
-    let core = assemble(&dirs.path().join("asker"), "asking-device");
-    let mut link_config =
-        LinkCacheConfig::new(relay_url, Arc::new(StaticToken("test-user".into())));
-    link_config.probe_timeout = Duration::from_secs(2);
-    core.set_links(LinkCache::new(link_config));
-    let client = zeronium_rpc::memory_client(core.rpc_service());
-    let error = client
-        .call(
-            methods::APPLY_UPDATE,
-            serde_json::json!({ "targetDeviceId": "not-here" }),
-        )
-        .await
-        .expect_err("nothing can answer");
-    assert!(error.to_string().contains("can't be reached"), "{error}");
-    assert!(error.to_string().contains("didn't start"), "{error}");
 }
 
 fn device_row(id: &str, version: &str, seen_hours_ago: i64) -> zeronium_proto::Device {
@@ -2640,14 +2369,6 @@ impl RpcService for StatsPeer {
     }
 }
 
-fn spawn_stats_peer(relay_url: &str, device: &str, silent: bool) -> HostRelay {
-    HostRelay::spawn(
-        HostRelayConfig::new(relay_url, device, Arc::new(StaticToken("test-user".into()))),
-        Arc::new(StatsPeer { silent }),
-        Arc::new(|_| true),
-    )
-}
-
 async fn wait_for_link(client: &zeronium_rpc::RpcClient, device: &str) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {
@@ -2662,22 +2383,20 @@ async fn wait_for_link(client: &zeronium_rpc::RpcClient, device: &str) {
     }
 }
 
-fn asker(dir: &std::path::Path, relay_url: &str) -> EngineCore {
+fn asker(dir: &std::path::Path, services: HashMap<String, Arc<dyn RpcService>>) -> EngineCore {
     let core = assemble(dir, "asking-device");
-    let mut link_config =
-        LinkCacheConfig::new(relay_url.to_string(), Arc::new(StaticToken("test-user".into())));
-    link_config.probe_timeout = Duration::from_secs(2);
-    core.set_links(LinkCache::new(link_config));
+    core.set_links(LinkCache::from_services_as("asking-device", services));
     core
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn device_stats_come_from_the_named_device_through_its_relay() {
-    let (relay_url, _relay) = fake_device_room().await;
     let dirs = tempfile::tempdir().expect("tempdir");
-    let a = asker(&dirs.path().join("a"), &relay_url);
     let b = assemble(&dirs.path().join("b"), "device-b");
-    let _host = b.start_host_relay(&relay_url);
+    let a = asker(
+        &dirs.path().join("a"),
+        HashMap::from([("device-b".into(), b.rpc_service() as Arc<dyn RpcService>)]),
+    );
     a.workspace.upsert_device_row(&device_row("device-b", env!("CARGO_PKG_VERSION"), 0));
     let client = zeronium_rpc::memory_client(a.rpc_service());
 
@@ -2710,10 +2429,14 @@ async fn device_stats_come_from_the_named_device_through_its_relay() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn device_stats_refuse_a_device_that_isnt_the_accounts() {
-    let (relay_url, _relay) = fake_device_room().await;
     let dirs = tempfile::tempdir().expect("tempdir");
-    let a = asker(&dirs.path().join("a"), &relay_url);
-    let _stranger = spawn_stats_peer(&relay_url, "stranger", false);
+    let a = asker(
+        &dirs.path().join("a"),
+        HashMap::from([(
+            "stranger".into(),
+            Arc::new(StatsPeer { silent: false }) as Arc<dyn RpcService>,
+        )]),
+    );
     let client = zeronium_rpc::memory_client(a.rpc_service());
     let started = std::time::Instant::now();
     let error = client
@@ -2726,9 +2449,8 @@ async fn device_stats_refuse_a_device_that_isnt_the_accounts() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn device_stats_of_an_offline_device_say_so_within_the_deadline() {
-    let (relay_url, _relay) = fake_device_room().await;
     let dirs = tempfile::tempdir().expect("tempdir");
-    let a = asker(&dirs.path().join("a"), &relay_url);
+    let a = asker(&dirs.path().join("a"), HashMap::new());
     a.workspace.upsert_device_row(&device_row("sleeper", "0.2.139", 30));
     let client = zeronium_rpc::memory_client(a.rpc_service());
     let started = std::time::Instant::now();
@@ -2744,11 +2466,15 @@ async fn device_stats_of_an_offline_device_say_so_within_the_deadline() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn device_stats_of_an_older_zeronium_say_it_is_too_old() {
-    let (relay_url, _relay) = fake_device_room().await;
     let dirs = tempfile::tempdir().expect("tempdir");
-    let a = asker(&dirs.path().join("a"), &relay_url);
+    let a = asker(
+        &dirs.path().join("a"),
+        HashMap::from([(
+            "old-device".into(),
+            Arc::new(StatsPeer { silent: false }) as Arc<dyn RpcService>,
+        )]),
+    );
     a.workspace.upsert_device_row(&device_row("old-device", "0.2.100", 0));
-    let _peer = spawn_stats_peer(&relay_url, "old-device", false);
     let client = zeronium_rpc::memory_client(a.rpc_service());
     wait_for_link(&client, "old-device").await;
     let error = client
@@ -2761,11 +2487,15 @@ async fn device_stats_of_an_older_zeronium_say_it_is_too_old() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn device_stats_of_a_device_that_never_answers_stop_at_the_deadline() {
-    let (relay_url, _relay) = fake_device_room().await;
     let dirs = tempfile::tempdir().expect("tempdir");
-    let a = asker(&dirs.path().join("a"), &relay_url);
+    let a = asker(
+        &dirs.path().join("a"),
+        HashMap::from([(
+            "stuck".into(),
+            Arc::new(StatsPeer { silent: true }) as Arc<dyn RpcService>,
+        )]),
+    );
     a.workspace.upsert_device_row(&device_row("stuck", "0.2.139", 0));
-    let _peer = spawn_stats_peer(&relay_url, "stuck", true);
     let client = zeronium_rpc::memory_client(a.rpc_service());
     wait_for_link(&client, "stuck").await;
     let started = std::time::Instant::now();
@@ -2784,8 +2514,7 @@ async fn device_stats_of_a_device_that_never_answers_stop_at_the_deadline() {
 async fn per_provider_accounts_are_managed_on_the_device_that_runs_the_agent() {
     use zeronium_engine::{AgentAccounts, AgentAccountsConfig};
     const KEY: &str = "sk-or-v1-REMOTEZEROTESTkey0123456789abcd";
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let (relay_url, _relay) = fake_device_room_recording(Some(seen.clone())).await;
+    let calls = Arc::new(AtomicUsize::new(0));
     let dirs = tempfile::tempdir().expect("tempdir");
     let jwt = |email: &str, account: &str| {
         let claims = serde_json::json!({
@@ -2814,17 +2543,14 @@ async fn per_provider_accounts_are_managed_on_the_device_that_runs_the_agent() {
     write_pi(chatgpt("a@example.com", "acct-a"));
     core_b.agent_accounts.list(false).await.expect("seed a");
     write_pi(chatgpt("b@example.com", "acct-b"));
-    let _host = core_b.start_host_relay(&relay_url);
 
     let mut core_a = assemble(&dirs.path().join("a"), "device-a");
     core_a.agent_accounts = AgentAccounts::new(AgentAccountsConfig::isolated(&dirs.path().join("a-agents")));
-    let mut link_config =
-        LinkCacheConfig::new(relay_url.clone(), Arc::new(StaticToken("test-user".into())));
-    link_config.probe_timeout = Duration::from_secs(5);
-    link_config.caller_proof = Some(Arc::new(|_: &str, _: &str, _: i64| {
-        Some(zeronium_rpc::CallerProof { device: "device-a".into(), key: "test-key".into(), signature: "test-sig".into() })
-    }));
-    core_a.set_links(LinkCache::new(link_config));
+    let counted: Arc<dyn RpcService> = Arc::new(CountingService {
+        inner: core_b.rpc_service(),
+        calls: calls.clone(),
+    });
+    core_a.set_links(link_to("device-a", "device-b", counted));
     let client = zeronium_rpc::memory_client(core_a.rpc_service());
     let remote = |extra: serde_json::Value| {
         let mut params = serde_json::json!({ "targetDeviceId": "device-b" });
@@ -2937,32 +2663,7 @@ async fn per_provider_accounts_are_managed_on_the_device_that_runs_the_agent() {
             .any(|a| a["harness"] == "claude-code" && a["displayName"] == "Secondary"),
         "{unstamped}"
     );
-    let from_cloud = zeronium_rpc::with_caller(
-        zeronium_rpc::Caller::Peer { device: Some("cloud-runner-1".into()) },
-        service_b.handle(
-            methods::ADD_AGENT_API_KEY,
-            serde_json::json!({
-                "harness": "claude-code", "provider": "anthropic", "endpointKey": "sk-runner-0123456789",
-                "baseUrl": "https://elsewhere.example.com", "targetDeviceId": "device-b"
-            }),
-        ),
-    )
-    .await;
-    let Err(from_cloud) = from_cloud else { panic!("B refuses a key a Cloud machine sends") };
-    assert!(from_cloud.to_string().contains("Cloud machine"), "{from_cloud}");
-    for cloud in ["cloud", "cloud-session-1"] {
-        let refused = client
-            .call(
-                methods::ADD_AGENT_API_KEY,
-                serde_json::json!({
-                    "targetDeviceId": cloud, "harness": "pi", "provider": "openrouter", "key": KEY
-                }),
-            )
-            .await
-            .expect_err("Cloud's keys go to its vault");
-        assert!(refused.to_string().contains("Providers → Cloud"), "{cloud}: {refused}");
-    }
-    let before = seen.lock().unwrap().len();
+    let before = calls.load(Ordering::SeqCst);
     let refused = client
         .call(
             methods::ADD_AGENT_API_KEY,
@@ -2974,7 +2675,7 @@ async fn per_provider_accounts_are_managed_on_the_device_that_runs_the_agent() {
         .await
         .expect_err("A refuses a name holding the key before sending anything");
     assert!(refused.to_string().contains("looks like a key"), "{refused}");
-    assert_eq!(seen.lock().unwrap().len(), before, "nothing went to the relay");
+    assert_eq!(calls.load(Ordering::SeqCst), before, "nothing went to the peer");
     let malformed = client
         .call(
             methods::ADD_AGENT_API_KEY,

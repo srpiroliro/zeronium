@@ -1675,7 +1675,7 @@ fn repo_builtins_snapshot() -> &'static RepoBuiltinsSnapshot {
 fn write_packaged_desktop_resources(resource_root: &Path, manifest_engine_version: Option<&str>) {
     let ui = resource_root.join("ui");
     std::fs::create_dir_all(&ui).unwrap();
-    for file in zeronium_update::REQUIRED_UI_FILES {
+    for file in zeronium_launch::package::REQUIRED_UI_FILES {
         std::fs::write(ui.join(file), "return {}").unwrap();
     }
     let snapshot = repo_builtins_snapshot();
@@ -1700,10 +1700,10 @@ fn write_packaged_desktop_resources(resource_root: &Path, manifest_engine_versio
     }
     if let Some(ver) = manifest_engine_version {
         std::fs::write(
-            resource_root.join(zeronium_update::PACKAGE_MANIFEST_FILE),
+            resource_root.join(zeronium_launch::package::PACKAGE_MANIFEST_FILE),
             serde_json::json!({
                 "engine_version": ver,
-                "ui": zeronium_update::REQUIRED_UI_FILES,
+                "ui": zeronium_launch::package::REQUIRED_UI_FILES,
                 "builtins": builtins_map,
                 "builtins_sha256": builtins_sha256_map,
             })
@@ -1840,7 +1840,6 @@ fn plugins_bundled_builtin_dir_resolves_only_verified_packaged_layouts() {
     let win_install = root.join("win");
     std::fs::create_dir_all(win_install.join("beta/0.3.23/engine")).unwrap();
     std::fs::write(win_install.join("zeronium.exe"), "").unwrap();
-    std::fs::write(win_install.join("zeronium-update.json"), "{}").unwrap();
     write_packaged_desktop_resources(&win_install.join("beta/0.3.23"), Some("0.3.23"));
     let win_exe = win_install.join("beta/0.3.23/engine/zeronium.exe");
     std::fs::write(&win_exe, "").unwrap();
@@ -1976,7 +1975,7 @@ fn plugins_bundled_builtin_dir_resolves_only_verified_packaged_layouts() {
     assert_eq!(super::bundled_builtin_dir_for(&linux_beta_exe, "linux", "0.3.23-beta.1"), None);
     assert_eq!(super::bundled_builtin_dir_for(&linux_beta_exe, "linux", "0.3.23"), None);
     // Unversioned Linux folder without package-manifest.json is REJECTED.
-    std::fs::remove_file(linux_pkg.join(zeronium_update::PACKAGE_MANIFEST_FILE)).unwrap();
+    std::fs::remove_file(linux_pkg.join(zeronium_launch::package::PACKAGE_MANIFEST_FILE)).unwrap();
     assert_eq!(super::bundled_builtin_dir_for(&linux_exe, "linux", "0.3.23"), None);
     // Versioned Linux folder without package-manifest.json is detected as a bundled install
     // location (so restart can report integrity failure) but fails strict package verification.
@@ -2013,7 +2012,7 @@ fn plugins_bundled_builtin_dir_resolves_only_verified_packaged_layouts() {
         std::fs::write(&linked_exe, "").unwrap();
         let ui = linked_pkg.join("ui");
         std::fs::create_dir_all(&ui).unwrap();
-        for file in zeronium_update::REQUIRED_UI_FILES {
+        for file in zeronium_launch::package::REQUIRED_UI_FILES {
             std::fs::write(ui.join(file), "return {}").unwrap();
         }
         std::os::unix::fs::symlink(
@@ -2168,7 +2167,7 @@ async fn plugins_unavailable_user_root_recomputes_key_revocation_and_clears_snap
 #[tokio::test]
 async fn plugins_set_builtin_enforces_packaged_verification_and_gates_dev_roots() {
     let f = fixture();
-    let cur = zeronium_update::current_version();
+    let cur = zeronium_launch::current_version();
 
     // Helper to build a platform-valid desktop package root for the current OS.
     let make_host_package = |label: &str, engine_ver: &str| -> PathBuf {
@@ -2193,7 +2192,6 @@ async fn plugins_set_builtin_enforces_packaged_verification_and_gates_dev_roots(
                 let res = install.join("beta").join(engine_ver);
                 std::fs::create_dir_all(res.join("engine")).unwrap();
                 std::fs::write(install.join("zeronium.exe"), "").unwrap();
-                std::fs::write(install.join("zeronium-update.json"), "{}").unwrap();
                 std::fs::write(res.join("engine/zeronium.exe"), "").unwrap();
                 write_packaged_desktop_resources(&res, Some(engine_ver));
                 res
@@ -2262,7 +2260,7 @@ async fn plugins_set_builtin_enforces_packaged_verification_and_gates_dev_roots(
     );
 
     // 4. Corrupt package-manifest.json beside plugins-builtin fails closed.
-    std::fs::write(pkg.join(zeronium_update::PACKAGE_MANIFEST_FILE), "{not valid json").unwrap();
+    std::fs::write(pkg.join(zeronium_launch::package::PACKAGE_MANIFEST_FILE), "{not valid json").unwrap();
     let err = call(&f.plugins, methods::SET_BUILTIN_PLUGINS, serde_json::json!({ "dir": builtins }))
         .await
         .unwrap_err();
@@ -2332,7 +2330,7 @@ async fn plugins_set_builtin_enforces_packaged_verification_and_gates_dev_roots(
     .unwrap();
     assert_eq!(
         own_res.packaged.as_ref().map(|p| p.allowlist.len()),
-        Some(zeronium_update::REQUIRED_BUILTIN_PLUGINS.len()),
+        Some(zeronium_launch::package::REQUIRED_BUILTIN_PLUGINS.len()),
     );
     let own_install = super::BundledInstallSpec {
         resource_root: mac_own.join("Contents/Resources"),
@@ -2519,7 +2517,7 @@ async fn plugins_temporarily_missing_user_root_marks_unready_and_preserves_grant
 #[tokio::test]
 async fn plugins_packaged_builtin_integrity_is_rechecked_on_every_rescan() {
     let f = fixture();
-    let cur = zeronium_update::current_version();
+    let cur = zeronium_launch::current_version();
 
     let pkg = match std::env::consts::OS {
         "macos" => {
@@ -2542,7 +2540,6 @@ async fn plugins_packaged_builtin_integrity_is_rechecked_on_every_rescan() {
             let res = install.join("beta").join(cur);
             std::fs::create_dir_all(res.join("engine")).unwrap();
             std::fs::write(install.join("zeronium.exe"), "").unwrap();
-            std::fs::write(install.join("zeronium-update.json"), "{}").unwrap();
             std::fs::write(res.join("engine/zeronium.exe"), "").unwrap();
             write_packaged_desktop_resources(&res, Some(cur));
             res
@@ -2591,7 +2588,7 @@ async fn plugins_packaged_builtin_integrity_is_rechecked_on_every_rescan() {
     // 2. Editing an existing built-in file in place (same filename, same directory identity)
     //    fails SHA-256 verification on rescan AND signals builtin_integrity_failed.
     let orig_init = std::fs::read(builtins.join("git/init.luau")).unwrap();
-    let orig_manifest = std::fs::read(pkg.join(zeronium_update::PACKAGE_MANIFEST_FILE)).unwrap();
+    let orig_manifest = std::fs::read(pkg.join(zeronium_launch::package::PACKAGE_MANIFEST_FILE)).unwrap();
     std::fs::write(builtins.join("git/init.luau"), "return 'in-place-edit'").unwrap();
     f.plugins.rescan().await;
     let edited = call(&f.plugins, methods::LIST_PLUGINS, serde_json::json!({})).await.unwrap();
@@ -2607,7 +2604,7 @@ async fn plugins_packaged_builtin_integrity_is_rechecked_on_every_rescan() {
     mf["builtins_sha256"]["git"]["init.luau"] =
         serde_json::json!(super::signing::sha256_hex(b"return 'in-place-edit'"));
     std::fs::write(
-        pkg.join(zeronium_update::PACKAGE_MANIFEST_FILE),
+        pkg.join(zeronium_launch::package::PACKAGE_MANIFEST_FILE),
         mf.to_string(),
     )
     .unwrap();
@@ -2624,7 +2621,7 @@ async fn plugins_packaged_builtin_integrity_is_rechecked_on_every_rescan() {
 
     // Restoring original bytes recovers cleanly.
     std::fs::write(builtins.join("git/init.luau"), &orig_init).unwrap();
-    std::fs::write(pkg.join(zeronium_update::PACKAGE_MANIFEST_FILE), &orig_manifest).unwrap();
+    std::fs::write(pkg.join(zeronium_launch::package::PACKAGE_MANIFEST_FILE), &orig_manifest).unwrap();
     f.plugins.rescan().await;
     let restored = call(&f.plugins, methods::LIST_PLUGINS, serde_json::json!({})).await.unwrap();
     assert_eq!(restored["roots"]["builtin"], true);
@@ -2792,7 +2789,7 @@ async fn plugins_update_state_while_user_root_missing_does_not_recreate_user_roo
 #[tokio::test]
 async fn plugins_failed_builtin_integrity_keeps_reserved_user_ids_broken() {
     let f = fixture();
-    let cur = zeronium_update::current_version();
+    let cur = zeronium_launch::current_version();
 
     // First authorize a user plugin under `<data>/plugins/git` with `tools` permission
     // BEFORE registering built-ins (simulating a pre-existing authorized squatting folder).
@@ -2847,7 +2844,6 @@ async fn plugins_failed_builtin_integrity_keeps_reserved_user_ids_broken() {
             let res = install.join("beta").join(cur);
             std::fs::create_dir_all(res.join("engine")).unwrap();
             std::fs::write(install.join("zeronium.exe"), "").unwrap();
-            std::fs::write(install.join("zeronium-update.json"), "{}").unwrap();
             std::fs::write(res.join("engine/zeronium.exe"), "").unwrap();
             write_packaged_desktop_resources(&res, Some(cur));
             res
@@ -2899,7 +2895,7 @@ async fn plugins_failed_builtin_integrity_keeps_reserved_user_ids_broken() {
 async fn plugins_restarted_engine_with_damaged_package_publishes_integrity_failure_and_keeps_pin() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
-    let cur = zeronium_update::current_version();
+    let cur = zeronium_launch::current_version();
 
     // Build a damaged desktop package BEFORE constructing `Plugins` (simulating restart).
     let (pkg, exe_path, os_name) = match std::env::consts::OS {
@@ -2923,7 +2919,6 @@ async fn plugins_restarted_engine_with_damaged_package_publishes_integrity_failu
             let res = install.join("beta").join(cur);
             std::fs::create_dir_all(res.join("engine")).unwrap();
             std::fs::write(install.join("zeronium.exe"), "").unwrap();
-            std::fs::write(install.join("zeronium-update.json"), "{}").unwrap();
             let exe = res.join("engine/zeronium.exe");
             std::fs::write(&exe, "").unwrap();
             write_packaged_desktop_resources(&res, Some(cur));
@@ -2941,7 +2936,7 @@ async fn plugins_restarted_engine_with_damaged_package_publishes_integrity_failu
         }
     };
     let orig_init = std::fs::read(pkg.join("plugins-builtin/git/init.luau")).unwrap();
-    let orig_manifest = std::fs::read(pkg.join(zeronium_update::PACKAGE_MANIFEST_FILE)).unwrap();
+    let orig_manifest = std::fs::read(pkg.join(zeronium_launch::package::PACKAGE_MANIFEST_FILE)).unwrap();
 
     // Verify startup discovery still recognizes packaged installs (never standalone)
     // when `package-manifest.json` has a wrong `engine_version` on Windows & Linux,
@@ -2951,7 +2946,6 @@ async fn plugins_restarted_engine_with_damaged_package_publishes_integrity_failu
         let win_beta_dir = win_mixed.join("beta/9.9.9-beta.1");
         std::fs::create_dir_all(win_beta_dir.join("engine")).unwrap();
         std::fs::write(win_mixed.join("zeronium.exe"), "").unwrap();
-        std::fs::write(win_mixed.join("zeronium-update.json"), "{}").unwrap();
         let win_exe = win_beta_dir.join("engine/zeronium.exe");
         std::fs::write(&win_exe, "").unwrap();
         write_packaged_desktop_resources(&win_beta_dir, Some("0.0.1-wrong"));
@@ -2959,7 +2953,7 @@ async fn plugins_restarted_engine_with_damaged_package_publishes_integrity_failu
             super::detect_bundled_install_for(&win_exe, "windows", cur).is_some(),
             "Windows install with wrong manifest engine_version must still be detected as packaged"
         );
-        std::fs::remove_file(win_beta_dir.join(zeronium_update::PACKAGE_MANIFEST_FILE)).unwrap();
+        std::fs::remove_file(win_beta_dir.join(zeronium_launch::package::PACKAGE_MANIFEST_FILE)).unwrap();
         assert!(
             super::detect_bundled_install_for(&win_exe, "windows", cur).is_some(),
             "Windows mixed-version beta install missing manifest must still be detected as packaged"
@@ -3035,7 +3029,7 @@ async fn plugins_restarted_engine_with_damaged_package_publishes_integrity_failu
     swapped_manifest["builtins_sha256"]["git"]["init.luau"] =
         serde_json::json!(super::signing::sha256_hex(swapped_init));
     std::fs::write(
-        pkg.join(zeronium_update::PACKAGE_MANIFEST_FILE),
+        pkg.join(zeronium_launch::package::PACKAGE_MANIFEST_FILE),
         swapped_manifest.to_string(),
     )
     .unwrap();
@@ -3058,7 +3052,7 @@ async fn plugins_cold_start_damaged_manifest_reserves_embedded_ids_and_ignores_u
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
     std::fs::create_dir_all(data.join("plugins")).unwrap();
-    let cur = zeronium_update::current_version();
+    let cur = zeronium_launch::current_version();
 
     // Linux install whose manifest fails verification (`builtins_sha256` is empty)
     // and names an unauthenticated ID `"unverified-manifest-id"` alongside the
@@ -3071,10 +3065,10 @@ async fn plugins_cold_start_damaged_manifest_reserves_embedded_ids_and_ignores_u
     std::fs::write(&exe, "").unwrap();
     write_packaged_desktop_resources(&pkg, Some(cur));
     std::fs::write(
-        pkg.join(zeronium_update::PACKAGE_MANIFEST_FILE),
+        pkg.join(zeronium_launch::package::PACKAGE_MANIFEST_FILE),
         serde_json::json!({
             "engine_version": cur,
-            "ui": zeronium_update::REQUIRED_UI_FILES,
+            "ui": zeronium_launch::package::REQUIRED_UI_FILES,
             "builtins": {
                 "git": ["init.luau", "zeronium-plugin.json"],
                 "github": ["init.luau", "zeronium-plugin.json"],
@@ -3142,7 +3136,7 @@ async fn plugins_cold_start_damaged_manifest_reserves_embedded_ids_and_ignores_u
     // Removing the damaged manifest completely and scanning a second time must
     // still reserve every embedded built-in ID while keeping the unrelated user
     // plugin runnable.
-    std::fs::remove_file(pkg.join(zeronium_update::PACKAGE_MANIFEST_FILE)).unwrap();
+    std::fs::remove_file(pkg.join(zeronium_launch::package::PACKAGE_MANIFEST_FILE)).unwrap();
     let second = call(&plugins, methods::LIST_PLUGINS, serde_json::json!({})).await.unwrap();
     assert_eq!(second["roots"]["builtin_integrity_failed"], true);
     let git_squat2 = second["plugins"]
@@ -3174,7 +3168,7 @@ async fn plugins_cold_start_damaged_manifest_reserves_embedded_ids_and_ignores_u
 #[tokio::test]
 async fn plugins_standalone_rejected_set_builtin_publishes_corrective_integrity_failure() {
     let f = fixture();
-    let cur = zeronium_update::current_version();
+    let cur = zeronium_launch::current_version();
     let pkg = match std::env::consts::OS {
         "macos" => {
             let app = f.data.join("StandaloneCorrective.app");
@@ -3194,7 +3188,6 @@ async fn plugins_standalone_rejected_set_builtin_publishes_corrective_integrity_
             let res = install.join("beta").join(cur);
             std::fs::create_dir_all(res.join("engine")).unwrap();
             std::fs::write(install.join("zeronium.exe"), "").unwrap();
-            std::fs::write(install.join("zeronium-update.json"), "{}").unwrap();
             std::fs::write(res.join("engine/zeronium.exe"), "").unwrap();
             write_packaged_desktop_resources(&res, Some(cur));
             res
@@ -3220,7 +3213,7 @@ async fn plugins_standalone_rejected_set_builtin_publishes_corrective_integrity_
     // Damage ONLY package-manifest.json (outside the watched `plugins-builtin/` directory),
     // then re-send SetBuiltinPlugins for the same root: must fail AND immediately publish a
     // corrective `builtin_integrity_failed = true` frame to subscribers.
-    std::fs::write(pkg.join(zeronium_update::PACKAGE_MANIFEST_FILE), "{broken").unwrap();
+    std::fs::write(pkg.join(zeronium_launch::package::PACKAGE_MANIFEST_FILE), "{broken").unwrap();
     assert!(
         call(&f.plugins, methods::SET_BUILTIN_PLUGINS, serde_json::json!({ "dir": builtins }))
             .await
@@ -3245,7 +3238,7 @@ async fn plugins_standalone_rejected_set_builtin_publishes_corrective_integrity_
 #[tokio::test]
 async fn plugins_legacy_linux_package_not_misclassified_as_damaged_zgx_package() {
     let dir = tempfile::tempdir().unwrap();
-    let cur = zeronium_update::current_version();
+    let cur = zeronium_launch::current_version();
 
     // 1. Healthy legacy (non-zgx) Linux package: has `zeronium`, `zeronium-engine`, and
     //    `zeronium.desktop`, with NO `zgx-package`, `ui/`, `plugins-builtin/`, or manifest.
@@ -3363,7 +3356,7 @@ async fn plugins_legacy_linux_package_not_misclassified_as_damaged_zgx_package()
 #[tokio::test]
 async fn plugins_packaged_builtin_dotfile_policy_matches_packaging_and_inspection() {
     let f = fixture();
-    let cur = zeronium_update::current_version();
+    let cur = zeronium_launch::current_version();
     let pkg = match std::env::consts::OS {
         "macos" => {
             let app = f.data.join("Dotfile.app");
@@ -3383,7 +3376,6 @@ async fn plugins_packaged_builtin_dotfile_policy_matches_packaging_and_inspectio
             let res = install.join("beta").join(cur);
             std::fs::create_dir_all(res.join("engine")).unwrap();
             std::fs::write(install.join("zeronium.exe"), "").unwrap();
-            std::fs::write(install.join("zeronium-update.json"), "{}").unwrap();
             std::fs::write(res.join("engine/zeronium.exe"), "").unwrap();
             write_packaged_desktop_resources(&res, Some(cur));
             res
@@ -3402,7 +3394,7 @@ async fn plugins_packaged_builtin_dotfile_policy_matches_packaging_and_inspectio
 
     // Clean packaged built-ins (with dotfiles excluded by packaging) pass both
     // package verification and engine scan cleanly.
-    assert!(zeronium_update::packaged_resources_complete(&pkg));
+    assert!(zeronium_launch::package::packaged_resources_complete(&pkg));
     call(&f.plugins, methods::SET_BUILTIN_PLUGINS, serde_json::json!({ "dir": builtins }))
         .await
         .unwrap();
@@ -3415,7 +3407,7 @@ async fn plugins_packaged_builtin_dotfile_policy_matches_packaging_and_inspectio
     let nested_dot = builtins.join("git/sub/.editorconfig");
     std::fs::create_dir_all(nested_dot.parent().unwrap()).unwrap();
     std::fs::write(&nested_dot, "root = true\n").unwrap();
-    assert!(!zeronium_update::packaged_resources_complete(&pkg));
+    assert!(!zeronium_launch::package::packaged_resources_complete(&pkg));
     f.plugins.rescan().await;
     let bad_list = call(&f.plugins, methods::LIST_PLUGINS, serde_json::json!({})).await.unwrap();
     assert_eq!(bad_list["roots"]["builtin_integrity_failed"], true);
@@ -3429,7 +3421,7 @@ async fn plugins_transient_child_read_error_does_not_trigger_builtin_integrity_f
     }
     use std::os::unix::fs::PermissionsExt as _;
     let f = fixture();
-    let cur = zeronium_update::current_version();
+    let cur = zeronium_launch::current_version();
     let pkg = match std::env::consts::OS {
         "macos" => {
             let app = f.data.join("Transient.app");
@@ -3520,7 +3512,7 @@ async fn plugins_transient_macos_info_plist_read_error_preserves_cached_builtins
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
     std::fs::create_dir_all(data.join("plugins")).unwrap();
-    let cur = zeronium_update::current_version();
+    let cur = zeronium_launch::current_version();
 
     let app = dir.path().join("PlistTransient.app");
     std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
@@ -3653,7 +3645,7 @@ async fn plugins_unreadable_state_json_is_not_overwritten_by_builtin_migration_a
     let data = dir.path().join("data");
     let plugins_dir = data.join("plugins");
     std::fs::create_dir_all(&plugins_dir).unwrap();
-    let cur = zeronium_update::current_version();
+    let cur = zeronium_launch::current_version();
 
     // Create a healthy packaged install matching the host Unix OS.
     let exe = match std::env::consts::OS {
@@ -3951,7 +3943,7 @@ async fn plugins_corrupt_state_json_is_preserved_and_withholds_runnable_plugins(
     let data = dir.path().join("data");
     let plugins_dir = data.join("plugins");
     std::fs::create_dir_all(&plugins_dir).unwrap();
-    let cur = zeronium_update::current_version();
+    let cur = zeronium_launch::current_version();
 
     let exe = match std::env::consts::OS {
         "macos" => {
@@ -3973,7 +3965,6 @@ async fn plugins_corrupt_state_json_is_preserved_and_withholds_runnable_plugins(
             let res = install.join("beta").join(cur);
             std::fs::create_dir_all(res.join("engine")).unwrap();
             std::fs::write(install.join("zeronium.exe"), "").unwrap();
-            std::fs::write(install.join("zeronium-update.json"), "{}").unwrap();
             let exe = res.join("engine/zeronium.exe");
             std::fs::write(&exe, "").unwrap();
             write_packaged_desktop_resources(&res, Some(cur));
@@ -7756,7 +7747,7 @@ async fn plugins_forged_manifest_rejected_on_fresh_restart_against_embedded_dige
     );
 
     let dir = tempfile::tempdir().unwrap();
-    let cur = zeronium_update::current_version();
+    let cur = zeronium_launch::current_version();
     let pkg = dir.path().join("linux-pkg");
     std::fs::create_dir_all(&pkg).unwrap();
     std::fs::write(pkg.join("zeronium"), "").unwrap();
@@ -7783,7 +7774,7 @@ async fn plugins_forged_manifest_rejected_on_fresh_restart_against_embedded_dige
     //    Even with zero prior runtime pin, the embedded engine digest MUST
     //    reject the forged manifest and fail closed!
     let orig_init = std::fs::read(pkg.join("plugins-builtin/git/init.luau")).unwrap();
-    let orig_manifest = std::fs::read(pkg.join(zeronium_update::PACKAGE_MANIFEST_FILE)).unwrap();
+    let orig_manifest = std::fs::read(pkg.join(zeronium_launch::package::PACKAGE_MANIFEST_FILE)).unwrap();
 
     let forged_init = b"return 'forged-builtin'";
     std::fs::write(pkg.join("plugins-builtin/git/init.luau"), forged_init).unwrap();
@@ -7791,7 +7782,7 @@ async fn plugins_forged_manifest_rejected_on_fresh_restart_against_embedded_dige
     forged_manifest["builtins_sha256"]["git"]["init.luau"] =
         serde_json::json!(super::signing::sha256_hex(forged_init));
     std::fs::write(
-        pkg.join(zeronium_update::PACKAGE_MANIFEST_FILE),
+        pkg.join(zeronium_launch::package::PACKAGE_MANIFEST_FILE),
         forged_manifest.to_string(),
     )
     .unwrap();
@@ -7838,7 +7829,7 @@ async fn plugins_forged_manifest_rejected_on_fresh_restart_against_embedded_dige
         "zeronium-plugin.json": super::signing::sha256_hex(rogue_manifest),
     });
     std::fs::write(
-        pkg.join(zeronium_update::PACKAGE_MANIFEST_FILE),
+        pkg.join(zeronium_launch::package::PACKAGE_MANIFEST_FILE),
         rogue_pkg_manifest.to_string(),
     )
     .unwrap();
@@ -8036,7 +8027,7 @@ fn plugins_dev_builtin_registration_aligns_release_checkout_opt_in_and_keeps_pac
         resource_root: dir.path().join("pkg"),
         builtins_dir: dir.path().join("pkg/plugins-builtin"),
         os: "linux".into(),
-        engine_version: zeronium_update::current_version().into(),
+        engine_version: zeronium_launch::current_version().into(),
     };
 
     // 1. Release unpackaged engine WITHOUT opt-in refuses `dev: true`.
@@ -8048,7 +8039,7 @@ fn plugins_dev_builtin_registration_aligns_release_checkout_opt_in_and_keeps_pac
             true,
             allow_default_release,
             "linux",
-            zeronium_update::current_version(),
+            zeronium_launch::current_version(),
             None,
             None,
             None,
@@ -8065,7 +8056,7 @@ fn plugins_dev_builtin_registration_aligns_release_checkout_opt_in_and_keeps_pac
         true,
         allow_release_dev,
         "linux",
-        zeronium_update::current_version(),
+        zeronium_launch::current_version(),
         None,
         None,
         None,
@@ -8092,7 +8083,7 @@ fn plugins_dev_builtin_registration_aligns_release_checkout_opt_in_and_keeps_pac
             true,
             true,
             "linux",
-            zeronium_update::current_version(),
+            zeronium_launch::current_version(),
             Some(&fake_bundled),
             None,
             None,

@@ -5,6 +5,8 @@ use tokio::sync::mpsc;
 use zeronium_doc::SessionDoc;
 use zeronium_sync::DocsStore;
 
+pub(crate) const CHAT2_DOC_EPOCH: u32 = 2;
+
 const SAVE_INTERVAL: Duration = Duration::from_secs(1);
 
 const DELTA_MIN_BUDGET: usize = 1024 * 1024;
@@ -75,7 +77,7 @@ impl ChatPersistence {
     ) -> Arc<Self> {
         let verified = store.snapshot_cursor_verified(&chat_id).unwrap_or(false);
         let adopted = store.adopt_loaded_base(&chat_id).filter(|loaded| {
-            loaded.epoch == super::chat2_host::CHAT2_DOC_EPOCH
+            loaded.epoch == CHAT2_DOC_EPOCH
                 && doc.doc().oplog_vv().includes_vv(&loaded.version)
         });
         let inherited = adopted.is_none()
@@ -366,7 +368,7 @@ impl ChatPersistence {
                             &self.chat_id,
                             &bytes,
                             cursor,
-                            super::chat2_host::CHAT2_DOC_EPOCH,
+                            CHAT2_DOC_EPOCH,
                         )
                         .map_err(|e| e.to_string())
                 });
@@ -624,7 +626,7 @@ mod tests {
                 "born",
                 &doc.export_snapshot().unwrap(),
                 0,
-                crate::chat2_host::CHAT2_DOC_EPOCH,
+                CHAT2_DOC_EPOCH,
             )
             .unwrap();
         let persistence = ChatPersistence::new(&doc, store.clone(), "born".into(), 0);
@@ -644,7 +646,7 @@ mod tests {
                 "born",
                 &doc.export_snapshot().unwrap(),
                 0,
-                crate::chat2_host::CHAT2_DOC_EPOCH,
+                CHAT2_DOC_EPOCH,
             )
             .unwrap();
         let persistence = ChatPersistence::new(&doc, store.clone(), "born".into(), 0);
@@ -722,7 +724,7 @@ mod tests {
 
     fn reopened(store: &DocsStore) -> (loro::LoroDoc, u64) {
         let (bytes, cursor, epoch) = store.load_snapshot_with_cursor("whale").unwrap().unwrap();
-        assert_eq!(epoch, super::super::chat2_host::CHAT2_DOC_EPOCH);
+        assert_eq!(epoch, CHAT2_DOC_EPOCH);
         let doc = loro::LoroDoc::new();
         doc.import(&bytes).unwrap();
         (doc, cursor)
@@ -1428,11 +1430,11 @@ mod tests {
             fresh.doc().commit();
             persistence.applied(1, false);
             assert_eq!(persistence.writes.load(Ordering::Relaxed), 1, "the fresh doc wrote deltas on a pre-chat2 row");
-            assert_eq!(store.snapshot_epoch("m3").unwrap(), super::super::chat2_host::CHAT2_DOC_EPOCH);
+            assert_eq!(store.snapshot_epoch("m3").unwrap(), super::CHAT2_DOC_EPOCH);
         }
         let store = DocsStore::open(dir.path()).unwrap();
         let (bytes, _, epoch) = store.load_snapshot_with_cursor("m3").unwrap().unwrap();
-        assert_eq!(epoch, super::super::chat2_host::CHAT2_DOC_EPOCH, "the reopen would discard it (M3)");
+        assert_eq!(epoch, super::CHAT2_DOC_EPOCH, "the reopen would discard it (M3)");
         let loaded = loro::LoroDoc::new();
         loaded.import(&bytes).unwrap();
         assert_eq!(loaded.get_text("t").to_string(), "the new lineage");

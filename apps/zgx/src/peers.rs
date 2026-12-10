@@ -4,7 +4,7 @@ use serde_json::{Value as Json, json};
 use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Shared, Value};
 
-use crate::auth::text;
+use crate::host_util::text;
 use crate::engine::{self, rpc::Watch};
 
 #[derive(Default)]

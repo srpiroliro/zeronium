@@ -1,7 +1,6 @@
 use crate::{
     catalog::Catalog,
     mux::{BoxIo, Mux},
-    peer::Peers,
 };
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
@@ -24,20 +23,21 @@ fn tunnel_slot() -> anyhow::Result<tokio::sync::SemaphorePermit<'static>> {
 pub struct Router {
     pub catalog: Catalog,
     pub local: Mux,
-    pub peers: Peers,
     pub peer_node: Arc<std::sync::OnceLock<zeronium_peer::PeerNode>>,
 }
 impl Router {
     async fn open(&self, device: &str, service: &str, websocket: bool) -> anyhow::Result<BoxIo> {
         if device == self.catalog.device_id() {
             Ok(Box::new(self.local.open(service, websocket).await?))
-        } else if let Some(node) = self.peer_node.get() {
+        } else {
+            let node = self
+                .peer_node
+                .get()
+                .ok_or_else(|| anyhow::anyhow!("peer transport not attached"))?;
             Ok(Box::new(
                 node.open_stream(device, zeronium_peer::StreamKind::Preview, service)
                     .await?,
             ))
-        } else {
-            Ok(Box::new(self.peers.open(device, service, websocket).await?))
         }
     }
     async fn connect_loopback(

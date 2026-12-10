@@ -22,7 +22,7 @@ use zeronium_preview::mux::BoxIo;
 use zeronium_term_link::remote::Direct;
 
 use crate::client::ClientInner;
-use crate::live::room::Persister;
+use crate::live::persister::Persister;
 use crate::{lock, now_ms};
 
 const PRESENCE_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
@@ -314,6 +314,21 @@ impl ClientPeerMesh {
             if let Some((_, tok)) = streams.remove(&key) {
                 tok.cancel();
             }
+        }
+    }
+
+    pub(crate) fn mark_doc_dirty(&self, chat_id: &str, urgent: bool) {
+        if let Some(reg) = lock(&self.registered_docs).get(chat_id) {
+            reg.persister.dirty(urgent);
+        }
+    }
+
+    pub(crate) fn flush_doc(&self, chat_id: &str) {
+        let persister = lock(&self.registered_docs)
+            .get(chat_id)
+            .map(|r| r.persister.clone());
+        if let Some(persister) = persister {
+            persister.flush();
         }
     }
 

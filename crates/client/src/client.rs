@@ -9,9 +9,8 @@ use zeronium_doc::RegistryDoc;
 use zeronium_proto::{Chat, ChatConfig, SidebarPinChange, SidebarSectionChange};
 
 use crate::attachments::{self, AttachmentCache};
-use crate::auth::TokenProvider;
 use crate::catalog::{self, HarnessInfo, ModelInfo};
-use crate::config::{AuthTokens, ClientConfig, Credentials};
+use crate::config::{ClientConfig, Credentials};
 use crate::connectivity::{
     Connectivity, ConnectivityState, ConnectivityTracker, RawConnectivity, SendState,
 };
@@ -27,7 +26,6 @@ use crate::{lock, now_ms, read, write};
 const ATTACHMENT_CACHE_BYTES: usize = 48 * 1024 * 1024;
 const TICK: Duration = Duration::from_secs(1);
 pub const WARM_SESSION_CAP: usize = 6;
-const SUSPENSION_CUTS_SOCKETS: std::time::Duration = std::time::Duration::from_secs(8);
 pub const PRELOAD_CAP: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,7 +53,6 @@ pub(crate) struct ClientInner {
     pub(crate) credentials: Credentials,
     pub(crate) events: Arc<EventPump>,
     pub(crate) workspace: WorkspaceStore,
-    pub(crate) tokens: TokenProvider,
     pub(crate) attachment_cache: AttachmentCache,
     backend: OnceLock<Backend>,
     sessions: Mutex<HashMap<String, Arc<SessionCore>>>,
@@ -63,16 +60,11 @@ pub(crate) struct ClientInner {
     connectivity_tracker: Mutex<ConnectivityTracker>,
     connectivity: RwLock<Connectivity>,
     path_online: AtomicBool,
-    path_report: tokio::sync::watch::Sender<Option<bool>>,
-    started_at: tokio::time::Instant,
     foreground: AtomicBool,
     synced: AtomicBool,
     pub(crate) harness_catalogs: Mutex<HashMap<String, Vec<HarnessInfo>>>,
-    pub(crate) cloud_repos: Mutex<HashMap<String, crate::cloud::CloudRepoRef>>,
-    pub(crate) cloud_stages: Mutex<crate::cloud_stage::CloudStages>,
     pub(crate) remote_terminals: zeronium_term_link::remote::RemoteTerminals,
     pub(crate) terminals_wake: Arc<tokio::sync::Notify>,
-    backgrounded_at: Mutex<Option<std::time::Instant>>,
 }
 
 impl Drop for ClientInner {
@@ -114,10 +106,6 @@ impl ClientInner {
 
     pub(crate) fn network_online(&self) -> bool {
         self.path_online.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn is_foreground(&self) -> bool {
-        self.foreground.load(Ordering::Acquire)
     }
 
     pub(crate) fn recompute_workspace(self: &Arc<Self>) {
@@ -168,12 +156,7 @@ impl ClientInner {
         self.reconcile_change_request_watches();
         for core in self.cores() {
             core.ensure_room(self);
-            core.refresh_relay(self);
         }
-    }
-
-    pub(crate) fn path_gate(&self) -> crate::live::path_gate::PathGate {
-        crate::live::path_gate::PathGate::new(self.path_report.subscribe(), self.started_at)
     }
 
     pub(crate) fn presence_fresh(&self, device: &str) -> bool {
@@ -183,24 +166,12 @@ impl ClientInner {
             .is_some_and(|at| now_ms() - at < crate::connectivity::PRESENCE_FRESH_MS)
     }
 
-    pub(crate) fn presence_changed(self: &Arc<Self>) {
-        let Some(live) = self.live() else { return };
-        if let Some(presence) = live.presence() {
-            self.adopt_presence(live, presence);
-        }
-        self.recompute_workspace();
-    }
-
     fn adopt_presence(&self, live: &LiveBackend, presence: HashMap<String, i64>) {
         let back = newly_fresh(&self.workspace.presence(), &presence, now_ms());
         self.workspace.replace_presence(presence);
         for device in &back {
             live.relay.peer_alive(device);
         }
-    }
-
-    pub(crate) fn connectivity_changed(self: &Arc<Self>) {
-        self.recompute_connectivity();
     }
 
     pub(crate) fn reconcile_change_request_watches(self: &Arc<Self>) {
@@ -227,24 +198,6 @@ impl ClientInner {
             })
             .collect();
         live.relay.reconcile_watches(self, targets);
-    }
-
-    pub(crate) fn nudge_host(self: &Arc<Self>, chat_id: &str) {
-        let Some(live) = self.live() else { return };
-        if let Err(err) = live
-            .store
-            .schedule_sync_job(chat_id, crate::live::delivery::JOB)
-        {
-            tracing::warn!(chat = %chat_id, error = %err, "host wake persistence failed");
-        }
-        live.delivery_wake.notify_one();
-    }
-
-    pub(crate) fn resume_delivery(self: &Arc<Self>, chat_id: &str) -> Result<SessionHandle> {
-        Client {
-            inner: self.clone(),
-        }
-        .open_session(chat_id)
     }
 
     pub(crate) fn registry_write<R>(
@@ -276,14 +229,7 @@ impl ClientInner {
                     registry_connected: posture.connected,
                     registry_retry_at_ms: posture.retry_at_ms,
                     last_failure: posture.last_failure,
-                    chat_rooms: self
-                        .cores()
-                        .iter()
-                        .filter_map(|core| {
-                            let room = core.room()?;
-                            Some((core.chat_id.clone(), room.connected(), room.retry_at_ms()))
-                        })
-                        .collect(),
+                    chat_rooms: Vec::new(),
                 }
             }
         };
@@ -337,17 +283,10 @@ impl ClientInner {
     pub(crate) fn room_state(&self, chat_id: &str) -> RoomState {
         let connectivity = self.connectivity();
         let degraded = connectivity.degraded_chats.iter().any(|c| c == chat_id);
-        match self.session_core(chat_id).and_then(|core| core.room()) {
-            Some(room) => RoomState {
-                connected: room.connected(),
-                retry_at_ms: room.retry_at_ms().or(connectivity.retry_at_ms),
-                degraded,
-            },
-            None => RoomState {
-                connected: connectivity.state != ConnectivityState::Offline,
-                retry_at_ms: connectivity.retry_at_ms,
-                degraded,
-            },
+        RoomState {
+            connected: connectivity.state != ConnectivityState::Offline,
+            retry_at_ms: connectivity.retry_at_ms,
+            degraded,
         }
     }
 
@@ -380,7 +319,6 @@ impl ClientInner {
                 .is_some_and(|v| v >= QUEUED_ATTACHMENTS_MIN),
             mid_turn_steering,
             provider_switch: has(capability::PROVIDER_SWITCH_V1),
-            attachment_store: has(capability::ATTACHMENT_STORE_V1),
         }
     }
 
@@ -389,7 +327,6 @@ impl ClientInner {
         chat_id: &str,
         device_id: &str,
         attachments: &[OutgoingAttachment],
-        via_store: bool,
     ) -> Result<Vec<String>> {
         if let Some(too_big) = attachments
             .iter()
@@ -413,8 +350,6 @@ impl ClientInner {
                         host_device_id: device_id.to_owned(),
                         name: name.clone(),
                         created_at_ms: now_ms(),
-                        message_id: None,
-                        via_store,
                     };
                     live.escorts
                         .stash(&meta, &attachment.data)
@@ -434,7 +369,6 @@ impl ClientInner {
                 if has_attachments {
                     live.escorts.respawn_chat(self, &core.chat_id);
                 }
-                live.delivery_wake.notify_one();
             }
         }
     }
@@ -467,10 +401,7 @@ impl ClientInner {
         }
     }
 
-    pub(crate) fn kick_room(&self, chat_id: &str) {
-        if let Some(room) = self.session_core(chat_id).and_then(|c| c.room()) {
-            room.redial();
-        }
+    pub(crate) fn kick_room(&self, _chat_id: &str) {
         if let Some(live) = self.live() {
             live.kick();
         }
@@ -497,17 +428,10 @@ impl ClientInner {
     }
 
     fn tick(self: &Arc<Self>) {
-        if let Some(live) = self.live() {
-            if let Some(presence) = live.presence() {
-                self.adopt_presence(live, presence);
-            }
-            let peers_known = self
-                .workspace
-                .snapshot()
-                .devices
-                .iter()
-                .any(|d| d.is_execution_host);
-            live.check_registry_liveness(peers_known);
+        if let Some(live) = self.live()
+            && let Some(presence) = live.presence()
+        {
+            self.adopt_presence(live, presence);
         }
         self.recompute_connectivity();
         self.recompute_workspace();
@@ -515,123 +439,8 @@ impl ClientInner {
             if core.has_pending_sends() {
                 core.refresh();
             }
-            core.refresh_relay(self);
             if core.view_attached() {
                 core.recompute_composer(self);
-            }
-        }
-        self.follow_cloud_stages();
-    }
-
-    pub(crate) fn cloud_machine_updating(&self, device_id: &str) -> bool {
-        lock(&self.cloud_stages).updating(device_id)
-    }
-
-    pub(crate) fn cloud_machine_slow(&self, device_id: &str) -> bool {
-        lock(&self.cloud_stages).slow(device_id)
-    }
-
-    pub(crate) fn cloud_store_restored(&self, device_id: &str, now: i64) -> Option<i64> {
-        lock(&self.cloud_stages).restored(device_id, now)
-    }
-
-    fn restored_dismissed_path(&self) -> std::path::PathBuf {
-        self.config.data_dir.join("cloud-restored-dismissed.json")
-    }
-
-    fn load_restored_dismissed(&self) {
-        let Ok(bytes) = std::fs::read(self.restored_dismissed_path()) else {
-            return;
-        };
-        if let Ok(dismissed) = serde_json::from_slice(&bytes) {
-            lock(&self.cloud_stages).load_dismissed(dismissed);
-        }
-    }
-
-    pub(crate) fn dismiss_cloud_store_restored(&self, device_id: &str) {
-        let Some(kept) = lock(&self.cloud_stages).dismiss_restored(device_id) else {
-            return;
-        };
-        if let Ok(json) = serde_json::to_vec(&kept)
-            && let Err(error) = std::fs::write(self.restored_dismissed_path(), json)
-        {
-            tracing::debug!(%error, "dismissed restore note not kept");
-        }
-        let workspace = self.workspace.snapshot();
-        for core in self.cores() {
-            if workspace
-                .session(&core.chat_id)
-                .is_some_and(|row| row.device_id == device_id)
-            {
-                core.schedule_refresh();
-            }
-        }
-    }
-
-    pub(crate) fn glance_cloud_sessions(self: &Arc<Self>) {
-        if self.live().is_none() || !lock(&self.cloud_stages).wants_glance(crate::now_ms()) {
-            return;
-        }
-        let client = Client {
-            inner: self.clone(),
-        };
-        crate::runtime::shared().spawn(async move {
-            let read = client.cloud_sessions().await;
-            lock(&client.inner.cloud_stages).read_done(None);
-            if let Err(err) = read {
-                tracing::debug!(error = %err, "Cloud session list not read");
-            }
-        });
-    }
-
-    fn follow_cloud_stages(self: &Arc<Self>) {
-        if self.live().is_none() {
-            return;
-        }
-        let workspace = self.workspace.snapshot();
-        let waits: Vec<crate::cloud_stage::MachineWait> = self
-            .cores()
-            .iter()
-            .filter_map(|core| {
-                let sent_at_ms = core.oldest_pending_send_ms()?;
-                let row = workspace.session(&core.chat_id)?;
-                zeronium_proto::is_cloud_device(&row.device_id, "").then(|| {
-                    crate::cloud_stage::MachineWait {
-                        chat_id: core.chat_id.clone(),
-                        device_id: row.device_id.clone(),
-                        sent_at_ms,
-                        booting: !workspace.device(&row.device_id).is_some_and(|d| d.online),
-                    }
-                })
-            })
-            .collect();
-        drop(workspace);
-        if !lock(&self.cloud_stages).wants_read(&waits, crate::now_ms()) {
-            return;
-        }
-        let client = Client {
-            inner: self.clone(),
-        };
-        crate::runtime::shared().spawn(async move {
-            let read = client.cloud_sessions().await;
-            lock(&client.inner.cloud_stages).read_done(None);
-            if let Err(err) = read {
-                tracing::debug!(error = %err, "Cloud session list not read");
-            }
-        });
-    }
-
-    pub(crate) fn note_cloud_sessions(&self, sessions: &zeronium_proto::CloudSessions) {
-        if !lock(&self.cloud_stages).record(Some(sessions)) {
-            return;
-        }
-        let workspace = self.workspace.snapshot();
-        for core in self.cores() {
-            let on_cloud = workspace
-                .session(&core.chat_id)
-                .is_some_and(|row| zeronium_proto::is_cloud_device(&row.device_id, ""));
-            if on_cloud {
-                core.schedule_refresh();
             }
         }
     }
@@ -674,7 +483,6 @@ impl Client {
             return Err(ClientError::InvalidArgument("device_id is required".into()));
         }
         let events = EventPump::new(listener);
-        let tokens = TokenProvider::new(&credentials, config.edge_base(), events.clone());
         let (registry, store) = if credentials.is_demo() {
             let mut registry = RegistryDoc::new(config.device_id.clone());
             registry.set_local_only(true);
@@ -686,7 +494,6 @@ impl Client {
         let inner = Arc::new(ClientInner {
             workspace: WorkspaceStore::new(registry),
             events: events.clone(),
-            tokens,
             attachment_cache: AttachmentCache::new(ATTACHMENT_CACHE_BYTES),
             backend: OnceLock::new(),
             sessions: Mutex::new(HashMap::new()),
@@ -701,16 +508,11 @@ impl Client {
                 ..Default::default()
             }),
             path_online: AtomicBool::new(true),
-            path_report: tokio::sync::watch::Sender::new(None),
-            started_at: tokio::time::Instant::now(),
             foreground: AtomicBool::new(true),
             synced: AtomicBool::new(false),
             harness_catalogs: Mutex::new(HashMap::new()),
-            cloud_repos: Mutex::new(HashMap::new()),
-            cloud_stages: Mutex::new(Default::default()),
             remote_terminals: Default::default(),
             terminals_wake: Arc::new(tokio::sync::Notify::new()),
-            backgrounded_at: Mutex::new(None),
             credentials: credentials.clone(),
             config,
         });
@@ -721,31 +523,13 @@ impl Client {
                 inner.synced.store(true, Ordering::Release);
                 Backend::Demo(demo)
             }
-            _ => Backend::Live(Box::new({
-                crate::crash::install_panic_hook(&inner.config.data_dir, &inner.config.device_id);
-                let initial_bearer = match &credentials {
-                    Credentials::WorkOs { tokens, .. } => Some(tokens.access_token.clone()),
-                    Credentials::Dev { user_id, org_id } => Some(if org_id.is_empty() {
-                        user_id.clone()
-                    } else {
-                        format!("{user_id}@{org_id}")
-                    }),
-                    Credentials::Peer | Credentials::Demo(_) => None,
-                };
-                if credentials.is_peer() {
-                    inner.synced.store(true, Ordering::Release);
-                }
-                crate::crash::maybe_spawn_startup_upload(
-                    inner.config.data_dir.clone(),
-                    inner.config.edge_base().to_owned(),
-                    initial_bearer,
-                );
+            Credentials::Peer => Backend::Live(Box::new({
+                inner.synced.store(true, Ordering::Release);
                 catalog::DiskCatalog::new(&inner.config.data_dir).warm_labels();
-                inner.load_restored_dismissed();
                 LiveBackend::new(
                     &inner,
                     store.ok_or_else(|| ClientError::Internal("docs store missing".into()))?,
-                )
+                )?
             })),
         };
         let _ = inner.backend.set(backend);
@@ -813,10 +597,6 @@ impl Client {
         self.inner.cancel.cancel();
         lock(&self.inner.sessions).clear();
         self.inner.attachment_cache.clear();
-    }
-
-    pub fn update_tokens(&self, tokens: AuthTokens) {
-        self.inner.tokens.update_tokens(tokens);
     }
 
     pub fn workspace(&self) -> Arc<WorkspaceSnapshot> {
@@ -1035,35 +815,7 @@ impl Client {
     }
 
     pub fn delete_session(&self, chat_id: &str) -> Result<()> {
-        let on_cloud = self
-            .inner
-            .workspace
-            .chat(chat_id)
-            .is_some_and(|chat| zeronium_proto::is_cloud_device(&chat.device_id, ""));
-        let children: Vec<String> = if on_cloud {
-            let (state, _) = self.inner.workspace.state();
-            state
-                .chats
-                .iter()
-                .filter(|chat| {
-                    chat.parent_chat_id.as_deref() == Some(chat_id)
-                        && zeronium_proto::is_cloud_device(&chat.device_id, "")
-                })
-                .map(|chat| chat.id.clone())
-                .collect()
-        } else {
-            Vec::new()
-        };
         self.chat_write(chat_id, |doc| doc.delete_chat(chat_id))?;
-        for child in &children {
-            if let Err(err) = self.chat_write(child, |doc| doc.delete_chat(child)) {
-                tracing::warn!(chat = %child, error = %err, "deleting a Cloud chat's child failed");
-            }
-            self.forget_local_session(child);
-        }
-        if on_cloud {
-            self.delete_cloud_machines(std::iter::once(chat_id.to_owned()).chain(children).collect());
-        }
         self.forget_local_session(chat_id);
         Ok(())
     }
@@ -1297,20 +1049,7 @@ impl Client {
     }
 
     pub fn delete_project(&self, space_id: &str) -> Result<()> {
-        let mut cloud_chats = Vec::new();
-        let deleted = self.inner.registry_write(|doc| {
-            cloud_chats = doc
-                .read_chats()?
-                .into_iter()
-                .filter(|chat| {
-                    chat.space_id.as_deref() == Some(space_id)
-                        && zeronium_proto::is_cloud_device(&chat.device_id, "")
-                })
-                .map(|chat| chat.id)
-                .collect();
-            doc.delete_space(space_id)
-        })?;
-        self.delete_cloud_machines(cloud_chats);
+        let deleted = self.inner.registry_write(|doc| doc.delete_space(space_id))?;
         let mut sessions = lock(&self.inner.sessions);
         for chat_id in deleted.chat_ids {
             sessions.remove(&chat_id);
@@ -1325,17 +1064,14 @@ impl Client {
         if self.inner.workspace.chat(chat_id).is_none() {
             return Err(ClientError::NotFound(chat_id.to_owned()));
         }
-        let mut journaled = 0;
-        let (doc, cursor, hydrated) = match self.inner.backend() {
-            Backend::Demo(demo) => (demo.session_doc(chat_id)?, 0, true),
+        let (doc, hydrated) = match self.inner.backend() {
+            Backend::Demo(demo) => (demo.session_doc(chat_id)?, true),
             Backend::Live(live) => {
-                let local = crate::live::room::load_local(&live.store, chat_id);
-                journaled = local.journaled;
-                (local.doc, local.cursor, local.had_content)
+                let local = crate::live::persister::load_local(&live.store, chat_id);
+                (local.doc, local.had_content)
             }
         };
-        let core = SessionCore::new(chat_id, &self.inner, doc, cursor);
-        core.set_journaled(journaled);
+        let core = SessionCore::new(chat_id, &self.inner, doc);
         let core = {
             let mut sessions = lock(&self.inner.sessions);
             sessions
@@ -1349,25 +1085,6 @@ impl Client {
         core.ensure_room(&self.inner);
         core.touch();
         core.refresh();
-        let on_cloud = self
-            .inner
-            .workspace
-            .snapshot()
-            .session(chat_id)
-            .is_some_and(|row| zeronium_proto::is_cloud_device(&row.device_id, ""));
-        if on_cloud {
-            self.inner.glance_cloud_sessions();
-        }
-        if let Some(live) = self.inner.live()
-            && core.send_state().is_some()
-            && live
-                .store
-                .sync_job_version(chat_id, crate::live::delivery::JOB)
-                .ok()
-                == Some(None)
-        {
-            self.inner.nudge_host(chat_id);
-        }
         if let Some(demo) = self.inner.demo() {
             demo.session_opened(&core);
         }
@@ -1389,9 +1106,6 @@ impl Client {
     }
 
     pub async fn list_harnesses(&self, device_id: &str) -> Vec<HarnessInfo> {
-        if let Some(list) = catalog::harnesses_without_asking(device_id) {
-            return list;
-        }
         let list = match self.inner.backend() {
             Backend::Demo(demo) => {
                 crate::providers::with_demo_toggles(true, demo.list_harnesses(device_id).await)
@@ -1437,9 +1151,6 @@ impl Client {
     pub async fn list_models(&self, device_id: &str, harness: &str) -> Vec<ModelInfo> {
         match self.inner.backend() {
             Backend::Demo(demo) => demo.list_models(harness).await,
-            Backend::Live(_) if zeronium_proto::is_cloud_device(device_id, "") => {
-                self.cloud_models(harness).await
-            }
             Backend::Live(live) => {
                 let cache = catalog::DiskCatalog::new(&self.inner.config.data_dir);
                 let reply = live
@@ -1471,67 +1182,6 @@ impl Client {
                 }
             }
         }
-    }
-
-    pub async fn register_push_target(
-        &self,
-        token: &str,
-        environment: &str,
-        prefs: PushPrefs,
-    ) -> Result<()> {
-        let Some(live) = self.inner.live() else {
-            return Ok(());
-        };
-        let url = crate::live::urls::registry_push_target(
-            &live.edge,
-            self.inner.credentials.org_id(),
-            &self.inner.config.device_id,
-        );
-        let token_value = self.inner.tokens.bearer().await?;
-        let body = serde_json::json!({
-            "token": token,
-            "environment": environment,
-            "prefs": { "done": prefs.done, "input": prefs.input, "failed": prefs.failed },
-        });
-        let response = crate::auth::http()
-            .post(url)
-            .bearer_auth(token_value)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| ClientError::Network(e.to_string()))?;
-        if !response.status().is_success() {
-            return Err(ClientError::HostError(format!(
-                "push registration http {}",
-                response.status()
-            )));
-        }
-        Ok(())
-    }
-
-    pub async fn unregister_push_target(&self) -> Result<()> {
-        let Some(live) = self.inner.live() else {
-            return Ok(());
-        };
-        let url = crate::live::urls::registry_push_target(
-            &live.edge,
-            self.inner.credentials.org_id(),
-            &self.inner.config.device_id,
-        );
-        let token_value = self.inner.tokens.bearer().await?;
-        let response = crate::auth::http()
-            .delete(url)
-            .bearer_auth(token_value)
-            .send()
-            .await
-            .map_err(|e| ClientError::Network(e.to_string()))?;
-        if !response.status().is_success() {
-            return Err(ClientError::HostError(format!(
-                "push removal http {}",
-                response.status()
-            )));
-        }
-        Ok(())
     }
 
     pub async fn list_refs(&self, device_id: &str, repo_path: &str) -> Result<Vec<RepoRef>> {
@@ -1707,11 +1357,6 @@ impl Client {
 
     pub fn set_network_online(&self, online: bool) {
         let was = self.inner.path_online.swap(online, Ordering::AcqRel);
-        self.inner.path_report.send_if_modified(|path| {
-            let changed = *path != Some(online);
-            *path = Some(online);
-            changed
-        });
         if !self.inner.is_demo() {
             zeronium_sync::wake::set_path_online(online);
         }
@@ -1719,7 +1364,6 @@ impl Client {
             self.inner.recompute_connectivity();
             if online && let Some(live) = self.inner.live() {
                 live.kick();
-                self.kick_rooms();
             }
             if online {
                 self.network_path_changed();
@@ -1729,26 +1373,17 @@ impl Client {
 
     pub fn network_path_changed(&self) {
         if let Some(live) = self.inner.live() {
-            if let Some(mesh) = live.peer_mesh() {
-                mesh.node().notify_network_changed();
-            }
-            if let Some(direct) = live.direct() {
-                direct.network_changed();
-            }
+            live.peer_mesh().node().notify_network_changed();
             live.kick();
-            self.kick_rooms();
         }
         self.inner.terminals_wake.notify_waiters();
     }
 
     pub fn warm_direct(&self, chat_id: &str) {
-        if let Ok(device) = self.chat_host(chat_id) {
-            if let Some(mesh) = self.inner.live().and_then(|live| live.peer_mesh()) {
-                mesh.warm_peer(&device);
-            }
-            if let Some(direct) = self.inner.live().and_then(|live| live.direct()) {
-                direct.warm(&device);
-            }
+        if let Ok(device) = self.chat_host(chat_id)
+            && let Some(live) = self.inner.live()
+        {
+            live.peer_mesh().warm_peer(&device);
         }
     }
 
@@ -1757,30 +1392,9 @@ impl Client {
         if !self.inner.is_demo() {
             zeronium_sync::wake::set_resting(false);
         }
-        if let Some(direct) = self.inner.live().and_then(|live| live.direct()) {
-            direct.rest(false);
-        }
-        let away = lock(&self.inner.backgrounded_at)
-            .take()
-            .map(|at| at.elapsed())
-            .unwrap_or_default();
-        if let Some(direct) = self.inner.live().and_then(|live| live.direct()) {
-            direct.foreground(away);
-        }
         self.inner.terminals_wake.notify_waiters();
         if let Some(live) = self.inner.live() {
             live.kick();
-            live.probe_health();
-            self.kick_rooms();
-            if away >= SUSPENSION_CUTS_SOCKETS {
-                for core in self.inner.cores() {
-                    if core.view_attached()
-                        && let Some(room) = core.room()
-                    {
-                        room.redial();
-                    }
-                }
-            }
             live.relay.clear_unsupported();
             self.inner.reconcile_change_request_watches();
         }
@@ -1789,13 +1403,11 @@ impl Client {
 
     pub fn on_background(&self) {
         self.inner.foreground.store(false, Ordering::Release);
-        *lock(&self.inner.backgrounded_at) = Some(std::time::Instant::now());
         if let Some(live) = self.inner.live() {
             live.relay.stop_watches();
             live.flush_registry(&self.inner);
             for core in self.inner.cores() {
                 core.flush();
-                core.refresh_relay(&self.inner);
             }
         }
     }
@@ -1807,17 +1419,6 @@ impl Client {
         zeronium_sync::wake::set_resting(true);
         if let Some(live) = self.inner.live() {
             live.relay.release();
-            if let Some(direct) = live.direct() {
-                direct.rest(true);
-            }
-        }
-    }
-
-    fn kick_rooms(&self) {
-        for core in self.inner.cores() {
-            if let Some(room) = core.room() {
-                room.kick();
-            }
         }
     }
 
@@ -1846,8 +1447,7 @@ impl Client {
     fn peer_node(&self) -> Result<zeronium_peer::PeerNode> {
         self.inner
             .live()
-            .and_then(|live| live.peer_mesh())
-            .map(|mesh| mesh.node().clone())
+            .map(|live| live.peer_mesh().node().clone())
             .ok_or_else(|| ClientError::Unsupported("direct peer transport is not active".into()))
     }
 
@@ -1927,8 +1527,7 @@ impl Client {
     pub fn remote_previews(&self) -> HashMap<String, Vec<zeronium_proto::PreviewService>> {
         self.inner
             .live()
-            .and_then(|live| live.peer_mesh())
-            .map(|mesh| mesh.remote_previews())
+            .map(|live| live.peer_mesh().remote_previews())
             .unwrap_or_default()
     }
 
@@ -1936,8 +1535,7 @@ impl Client {
         let mesh = self
             .inner
             .live()
-            .and_then(|live| live.peer_mesh())
-            .cloned()
+            .map(|live| live.peer_mesh().clone())
             .ok_or_else(|| ClientError::Unsupported("direct peer transport is not active".into()))?;
         mesh.fetch_blob(device_id, blob_ref)
             .await
@@ -1952,8 +1550,7 @@ impl Client {
         let mesh = self
             .inner
             .live()
-            .and_then(|live| live.peer_mesh())
-            .cloned()
+            .map(|live| live.peer_mesh().clone())
             .ok_or_else(|| ClientError::Unsupported("direct peer transport is not active".into()))?;
         mesh.open_preview_stream(device_id, service)
             .await
@@ -1965,13 +1562,6 @@ pub(crate) fn ms(at: i64) -> chrono::DateTime<Utc> {
     Utc.timestamp_millis_opt(at)
         .single()
         .unwrap_or_else(Utc::now)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PushPrefs {
-    pub done: bool,
-    pub input: bool,
-    pub failed: bool,
 }
 
 fn newly_fresh(before: &HashMap<String, i64>, after: &HashMap<String, i64>, now: i64) -> Vec<String> {
@@ -2006,7 +1596,7 @@ mod tests {
     #[test]
     fn demo_replica_is_local_only_and_never_queues() {
         let dir = tempfile::tempdir().unwrap();
-        let mut config = ClientConfig::new("https://edge.invalid", dir.path());
+        let mut config = ClientConfig::new(dir.path());
         config.device_id = "ios-test".into();
         let client = Client::new(
             config,

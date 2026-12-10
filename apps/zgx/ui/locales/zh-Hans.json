@@ -1857,8 +1857,8 @@
       "find": "查找成员"
     },
     "about": {
-      "title": "关于与更新",
-      "terms": "关于 版本 构建 更新 升级 发布 about version build updates upgrade release",
+      "title": "关于",
+      "terms": "关于 版本 构建 发布 about version build release",
       "updates_section": "更新",
       "links_section": "链接",
       "version": {
@@ -1877,7 +1877,7 @@
       },
       "website": {
         "label": "网站",
-        "terms": "网站 主页 zeronium.sh home page"
+        "terms": "网站 主页 github home page"
       },
       "copy_version": {
         "label": "拷贝版本信息",

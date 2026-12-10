@@ -318,7 +318,7 @@ pub fn install_in_pinned_with_identity(
         Ok(()) => {}
         Err(err)
             if err.kind() == std::io::ErrorKind::AlreadyExists
-                && zeronium_update::is_real_dir(&incoming) => {}
+                && zeronium_launch::package::is_real_dir(&incoming) => {}
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return Err(super::PLUGINS_ROOT_UNAVAILABLE_ERROR.to_string());
         }
@@ -337,15 +337,15 @@ pub fn install_in_pinned_with_identity(
             StageError::Failed(msg) => msg,
         })
         .and_then(|()| {
-            if !pinned_root.root_matches_path(plugins_dir) || !zeronium_update::is_real_dir(&incoming) {
+            if !pinned_root.root_matches_path(plugins_dir) || !zeronium_launch::package::is_real_dir(&incoming) {
                 return Err(super::PLUGINS_ROOT_UNAVAILABLE_ERROR.to_string());
             }
             // What's about to be installed is what was verified.
             let check = scan::inspect(&staged, false);
             if check.sig != SigCheck::Valid(package.key.clone()) || check.hash != package.hash {
                 if !pinned_root.root_matches_path(plugins_dir)
-                    || !zeronium_update::is_real_dir(&incoming)
-                    || !zeronium_update::is_real_dir(&staged)
+                    || !zeronium_launch::package::is_real_dir(&incoming)
+                    || !zeronium_launch::package::is_real_dir(&staged)
                 {
                     return Err(super::PLUGINS_ROOT_UNAVAILABLE_ERROR.to_string());
                 }
@@ -362,7 +362,7 @@ pub fn install_in_pinned_with_identity(
                 std::fs::rename(&dir, &old).map_err(|err| {
                     if err.kind() == std::io::ErrorKind::NotFound
                         || !pinned_root.root_matches_path(plugins_dir)
-                        || !zeronium_update::is_real_dir(&incoming)
+                        || !zeronium_launch::package::is_real_dir(&incoming)
                     {
                         super::PLUGINS_ROOT_UNAVAILABLE_ERROR.to_string()
                     } else {
@@ -376,7 +376,7 @@ pub fn install_in_pinned_with_identity(
                     return Err(
                         if err.kind() == std::io::ErrorKind::NotFound
                             || !pinned_root.root_matches_path(plugins_dir)
-                            || !zeronium_update::is_real_dir(&incoming)
+                            || !zeronium_launch::package::is_real_dir(&incoming)
                         {
                             super::PLUGINS_ROOT_UNAVAILABLE_ERROR.to_string()
                         } else {
@@ -392,7 +392,7 @@ pub fn install_in_pinned_with_identity(
                 std::fs::rename(&staged, &dir).map_err(|err| {
                     if err.kind() == std::io::ErrorKind::NotFound
                         || !pinned_root.root_matches_path(plugins_dir)
-                        || !zeronium_update::is_real_dir(&incoming)
+                        || !zeronium_launch::package::is_real_dir(&incoming)
                     {
                         super::PLUGINS_ROOT_UNAVAILABLE_ERROR.to_string()
                     } else {
@@ -406,7 +406,7 @@ pub fn install_in_pinned_with_identity(
         if pinned_root.root_matches_path(plugins_dir) {
             let _ = std::fs::remove_dir_all(&staged);
         }
-        if !pinned_root.root_matches_path(plugins_dir) || !zeronium_update::is_real_dir(&incoming) {
+        if !pinned_root.root_matches_path(plugins_dir) || !zeronium_launch::package::is_real_dir(&incoming) {
             return Err(super::PLUGINS_ROOT_UNAVAILABLE_ERROR.to_string());
         }
     }
@@ -423,7 +423,7 @@ enum StageError {
 /// an already-created real `root` directory, never invoking `create_dir_all`
 /// (which could recreate a moved-aside `plugins/` ancestor).
 fn create_rel_dirs_nofollow(root: &Path, rel_parent: &Path) -> Result<(), StageError> {
-    if !zeronium_update::is_real_dir(root) {
+    if !zeronium_launch::package::is_real_dir(root) {
         return Err(StageError::MissingParent);
     }
     let mut cur = root.to_path_buf();
@@ -436,7 +436,7 @@ fn create_rel_dirs_nofollow(root: &Path, rel_parent: &Path) -> Result<(), StageE
             Ok(()) => {}
             Err(err)
                 if err.kind() == std::io::ErrorKind::AlreadyExists
-                    && zeronium_update::is_real_dir(&cur) => {}
+                    && zeronium_launch::package::is_real_dir(&cur) => {}
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 return Err(StageError::MissingParent);
             }
@@ -448,7 +448,7 @@ fn create_rel_dirs_nofollow(root: &Path, rel_parent: &Path) -> Result<(), StageE
 
 fn stage(staged: &Path, package: &Package, source: &Source) -> Result<(), StageError> {
     let write_io_error = |err: std::io::Error| {
-        if err.kind() == std::io::ErrorKind::NotFound && !zeronium_update::is_real_dir(staged) {
+        if err.kind() == std::io::ErrorKind::NotFound && !zeronium_launch::package::is_real_dir(staged) {
             StageError::MissingParent
         } else {
             StageError::Failed("Couldn't write its files".to_string())
@@ -745,7 +745,7 @@ pub async fn git_head(url: &str, git_ref: Option<&str>) -> Result<String, String
 }
 
 pub async fn from_git(url: &str, git_ref: Option<&str>, path: Option<&str>, scratch: &Path) -> Result<(Vec<u8>, String), String> {
-    if !zeronium_update::is_real_dir(scratch) {
+    if !zeronium_launch::package::is_real_dir(scratch) {
         return Err("Couldn't make room for it".to_string());
     }
     let clone = scratch.join(format!("git-{}", crate::new_id()));
@@ -942,7 +942,7 @@ pub fn found(plugins_dir: &Path, id: &str, hash: &str) -> Option<Found> {
 /// indeterminate read failure (`None`, e.g. `plugins_dir` vanished/symlinked or
 /// an OS read error on `.updates/<id>.json`).
 pub fn found_checked(plugins_dir: &Path, id: &str, hash: &str) -> Option<Option<Found>> {
-    if !zeronium_update::is_real_dir(plugins_dir) {
+    if !zeronium_launch::package::is_real_dir(plugins_dir) {
         return None;
     }
     let name = format!("{id}.json");
@@ -954,7 +954,7 @@ pub fn found_checked(plugins_dir: &Path, id: &str, hash: &str) -> Option<Option<
         super::snapshot::ReadInRealDir::FileMissing => Some(None),
         super::snapshot::ReadInRealDir::DirMissing => {
             // Normal when `.updates/` has not been created yet inside a real `plugins_dir`.
-            zeronium_update::is_real_dir(plugins_dir).then_some(None)
+            zeronium_launch::package::is_real_dir(plugins_dir).then_some(None)
         }
         super::snapshot::ReadInRealDir::Error(_) => None,
     }
@@ -971,7 +971,7 @@ pub fn forget_found_in_pinned(pinned_root: &super::snapshot::PinnedRoot, id: &st
 }
 
 pub fn keep_found(plugins_dir: &Path, id: &str, found: &Found, package: Option<&Package>) -> Result<(), String> {
-    if !zeronium_update::is_real_dir(plugins_dir) {
+    if !zeronium_launch::package::is_real_dir(plugins_dir) {
         return Err("Couldn't keep the update".to_string());
     }
     let dir = updates_dir(plugins_dir);
@@ -979,7 +979,7 @@ pub fn keep_found(plugins_dir: &Path, id: &str, found: &Found, package: Option<&
         Ok(()) => {}
         Err(err)
             if err.kind() == std::io::ErrorKind::AlreadyExists
-                && zeronium_update::is_real_dir(&dir) => {}
+                && zeronium_launch::package::is_real_dir(&dir) => {}
         Err(_) => return Err("Couldn't keep the update".to_string()),
     }
     match package {

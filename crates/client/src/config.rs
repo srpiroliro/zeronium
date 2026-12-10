@@ -2,54 +2,33 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientConfig {
-    pub edge_url: String,
     pub data_dir: PathBuf,
     pub device_id: String,
     pub device_name: String,
     pub platform: String,
     pub app_version: String,
-    pub relay_layer: bool,
 }
 
 impl ClientConfig {
-    pub fn new(edge_url: impl Into<String>, data_dir: impl Into<PathBuf>) -> Self {
+    pub fn new(data_dir: impl Into<PathBuf>) -> Self {
         Self {
-            edge_url: edge_url.into(),
             data_dir: data_dir.into(),
             device_id: format!("ios-{}", &crate::new_id()[..8]),
             device_name: "iPhone".into(),
             platform: "ios".into(),
             app_version: env!("CARGO_PKG_VERSION").into(),
-            relay_layer: false,
         }
     }
 
     pub fn peer(data_dir: impl Into<PathBuf>) -> Self {
-        Self::new("", data_dir)
+        Self::new(data_dir)
     }
-
-    pub(crate) fn edge_base(&self) -> &str {
-        self.edge_url.trim_end_matches('/')
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AuthTokens {
-    pub access_token: String,
-    pub refresh_token: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Credentials {
     /// Direct peer-to-peer mode (LAN / Tailscale / direct IP) with zero central account.
     Peer,
-    WorkOs {
-        user_id: String,
-        org_id: String,
-        tokens: AuthTokens,
-    },
-    Dev { user_id: String, org_id: String },
     Demo(DemoOptions),
 }
 
@@ -65,7 +44,6 @@ impl Credentials {
     pub fn org_id(&self) -> &str {
         match self {
             Credentials::Peer => "local",
-            Credentials::WorkOs { org_id, .. } | Credentials::Dev { org_id, .. } => org_id,
             Credentials::Demo(_) => "demo",
         }
     }
@@ -73,7 +51,6 @@ impl Credentials {
     pub fn user_id(&self) -> &str {
         match self {
             Credentials::Peer => "local",
-            Credentials::WorkOs { user_id, .. } | Credentials::Dev { user_id, .. } => user_id,
             Credentials::Demo(_) => "demo",
         }
     }

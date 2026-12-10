@@ -56,8 +56,6 @@ test("sessions group by when they last moved, today first", function()
 	app:frames(10)
 	expect(app:has(`{PAGE} >> "Atlas · MacBook Pro"`)).to_be(true)
 	expect(app:has(`{PAGE} >> "Borealis · devbox"`)).to_be(true)
-	expect(app:tree(row("Investigate memory spike"))).to_contain('"Atlas"')
-	expect(app:tree(row("Investigate memory spike"))).never.to_contain("cloud-")
 	expect(app:has(`{PAGE} >> "37 sessions, hidden from the sidebar until restored."`)).to_be(true)
 end)
 
@@ -119,13 +117,11 @@ test("its menu opens it, restores it, or deletes it once asked", function()
 	expect(app:has(DELETE_ONE)).to_be(true)
 end)
 
-test("Delete all names how many and their Cloud machines, and deletes those still archived", function()
+test("Delete all names how many, and deletes those still archived", function()
 	local app = open()
 	app:click("#archived-delete-all")
 	app:frames(30)
-	expect(app:has(`{DELETE_ALL} >> "37 archived sessions, and 2 Cloud machines, will be permanently deleted. This can’t be undone."`)).to_be(
-		true
-	)
+	expect(app:has(`{DELETE_ALL} >> "37 archived sessions will be permanently deleted. This can’t be undone."`)).to_be(true)
 	app:command("archived_restored_elsewhere")
 	app:frames(10)
 	app:click(`{DELETE_ALL} >> role:button "Delete all"`)
@@ -139,15 +135,6 @@ test("Delete all names how many and their Cloud machines, and deletes those stil
 	expect(n).to_be(36)
 	expect(app:has("#archived-empty")).to_be(true)
 	expect(app:has("#archived-delete-all")).to_be(false)
-end)
-
-test("Delete all's line for one session on Cloud", function()
-	local app = open("archived_one_cloud")
-	app:click("#archived-delete-all")
-	app:frames(30)
-	expect(app:has(`{DELETE_ALL} >> "1 archived session and its Cloud machine will be permanently deleted. This can’t be undone."`)).to_be(
-		true
-	)
 end)
 
 test("Delete all says how many it couldn't delete", function()

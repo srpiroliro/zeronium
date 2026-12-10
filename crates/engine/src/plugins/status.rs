@@ -417,7 +417,7 @@ impl State {
 
     pub fn save(&self, plugins_dir: &Path) -> Result<(), String> {
         let bytes = serde_json::to_vec_pretty(self).unwrap_or_default();
-        crate::runner::write_private_atomic(&plugins_dir.join(STATE_FILE), &bytes)
+        crate::write_private_atomic(&plugins_dir.join(STATE_FILE), &bytes)
             .map_err(|_| "Couldn't save your plugin choices".to_string())?;
         let _ = std::fs::remove_file(plugins_dir.join(STATE_ROLLBACK_FILE));
         Ok(())

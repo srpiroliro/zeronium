@@ -66,7 +66,6 @@ pub struct SessionSnapshot {
     pub pending: Vec<PendingSend>,
     pub context_usage: Option<ContextUsage>,
     pub hydrated: bool,
-    pub restored_at_ms: Option<i64>,
     pub delta: SnapshotDelta,
     pub(crate) index: Arc<HashMap<String, usize>>,
 }
@@ -164,7 +163,6 @@ pub struct PendingSend {
     pub kind: PendingKind,
     pub sent_at_ms: i64,
     pub state: SendState,
-    pub removable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -184,7 +182,6 @@ pub struct HostCapabilities {
     pub queued_attachments: bool,
     pub mid_turn_steering: Option<bool>,
     pub provider_switch: bool,
-    pub attachment_store: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -227,7 +224,6 @@ pub(crate) struct LoadInputs {
     pub has_messages: bool,
     pub network: bool,
     pub generation: u32,
-    pub room_answered: bool,
     pub host_online: bool,
     pub waited_too_long: bool,
 }
@@ -238,12 +234,6 @@ pub(crate) fn transcript_load(i: LoadInputs) -> TranscriptLoad {
     }
     if !i.network {
         return TranscriptLoad::Offline;
-    }
-    if !i.room_answered {
-        return if i.waited_too_long { TranscriptLoad::Reconnecting } else { TranscriptLoad::Syncing };
-    }
-    if i.generation < zeronium_proto::relay_gen::RELAY_ROOM_GEN {
-        return TranscriptLoad::Ready;
     }
     if i.host_online && !i.waited_too_long {
         TranscriptLoad::Syncing
@@ -280,8 +270,7 @@ mod load_tests {
         LoadInputs {
             has_messages: true,
             network: true,
-            generation: 3,
-            room_answered: true,
+            generation: 2,
             host_online: true,
             ..Default::default()
         }
@@ -303,14 +292,12 @@ mod load_tests {
 
     #[test]
     fn no_network_says_offline_before_anything_else() {
-        let i = LoadInputs { network: false, room_answered: false, ..relayed() };
+        let i = LoadInputs { network: false, ..relayed() };
         assert_eq!(transcript_load(i), TranscriptLoad::Offline);
-        let stored = LoadInputs { network: false, generation: 2, room_answered: false, ..relayed() };
-        assert_eq!(transcript_load(stored), TranscriptLoad::Offline);
     }
 
     #[test]
-    fn a_relayed_chat_waits_on_its_host_and_never_forever() {
+    fn a_peer_chat_waits_on_its_host_and_never_forever() {
         assert_eq!(transcript_load(relayed()), TranscriptLoad::Syncing);
         let away = LoadInputs { host_online: false, ..relayed() };
         assert_eq!(transcript_load(away), TranscriptLoad::HostAway);
@@ -319,22 +306,8 @@ mod load_tests {
     }
 
     #[test]
-    fn a_stored_chat_believes_its_room() {
-        let stored = LoadInputs { generation: 2, host_online: false, ..relayed() };
-        assert_eq!(transcript_load(stored), TranscriptLoad::Ready);
-    }
-
-    #[test]
-    fn a_room_that_doesnt_answer_stops_spinning() {
-        let i = LoadInputs { room_answered: false, ..relayed() };
-        assert_eq!(transcript_load(i), TranscriptLoad::Syncing);
-        let i = LoadInputs { waited_too_long: true, ..i };
-        assert_eq!(transcript_load(i), TranscriptLoad::Reconnecting);
-    }
-
-    #[test]
     fn a_retired_room_has_nothing_to_wait_for() {
-        let i = LoadInputs { generation: 1, network: false, room_answered: false, ..relayed() };
+        let i = LoadInputs { generation: 1, network: false, ..relayed() };
         assert_eq!(transcript_load(i), TranscriptLoad::Ready);
     }
 }

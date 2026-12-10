@@ -5,19 +5,17 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use zeronium_proto::CheckoutChangeRequestStatus;
-use zeronium_rpc::{LinkCache, LinkCacheConfig, PeerLiveness, RpcError, methods};
+use zeronium_rpc::{LinkCache, RpcError, methods};
 
-use super::{Bearer, b64};
+use super::b64;
 use crate::client::ClientInner;
 use crate::error::{ClientError, Result};
 use crate::rpc::ProgressFn;
-use crate::{lock, now_ms};
+use crate::lock;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const UPLOAD_SLICE_BYTES: usize = 510_000;
 const UPLOAD_PARALLEL: usize = 3;
-const DARK_AFTER_MS: i64 = 5 * 60_000;
-const LIVENESS_WARMUP_MS: i64 = 60_000;
 const WATCH_RETRY_MIN: Duration = Duration::from_millis(500);
 
 pub(crate) fn deadline(method: &str) -> Duration {
@@ -68,43 +66,6 @@ impl Relay {
             client,
             host: device_id.into(),
         }))
-    }
-
-    pub(crate) fn new(inner: &Arc<ClientInner>, edge: &str, bearer: Bearer) -> Self {
-        let weak = Arc::downgrade(inner);
-        let started = now_ms();
-        let mut config = LinkCacheConfig::new(edge, Arc::new(bearer));
-        config.liveness = Some(Arc::new(move |device_id: &str| {
-            let Some(inner) = weak.upgrade() else {
-                return PeerLiveness::Unknown;
-            };
-            let now = now_ms();
-            match inner.workspace.presence().get(device_id) {
-                Some(at) if now - at < crate::connectivity::PRESENCE_FRESH_MS => PeerLiveness::Live,
-                seen => {
-                    let registry_live = inner.live().is_some_and(|l| {
-                        let posture = l.registry_posture();
-                        posture.connected && posture.synced
-                    });
-                    let stale = seen.is_none_or(|at| now - at >= DARK_AFTER_MS);
-                    if registry_live && stale && now - started >= LIVENESS_WARMUP_MS {
-                        PeerLiveness::Dark
-                    } else {
-                        PeerLiveness::Unknown
-                    }
-                }
-            }
-        }));
-        let links = {
-            let _runtime = crate::runtime::handle().enter();
-            LinkCache::new(config)
-        };
-        Self {
-            links,
-            watches: Mutex::new(HashMap::new()),
-            alive: tokio::sync::watch::Sender::new(0),
-            unsupported: Mutex::new(HashSet::new()),
-        }
     }
 
     pub(crate) fn from_peer_node(node: zeronium_peer::PeerNode) -> Self {

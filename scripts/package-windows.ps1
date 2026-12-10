@@ -1,10 +1,8 @@
 param(
-    [Parameter(Mandatory)][string]$ReleasesUrl,
     [string]$ZgxVersion,
     [string]$ZgxEngine
 )
 $ErrorActionPreference = 'Stop'
-if (-not $ReleasesUrl.StartsWith('https://')) { throw 'Release feed must use HTTPS' }
 if ($ZgxVersion -and -not (Test-Path -LiteralPath $ZgxEngine -PathType Leaf)) {
     throw "-ZgxEngine: the engine's zeronium.exe"
 }
@@ -162,11 +160,9 @@ try {
     $version = Get-ZeroniumVersion $built
     if ($ZgxVersion) {
         if ($version -ne $ZgxVersion) { throw "$built isn't the $ZgxVersion app (it says $version)" }
-        $stagingMarks = 'staging\.zeronium\.sh|zeronium-edge-staging|client_01KWD0E9SYPV2WE4QN9TP9DP0W'
         $engineBuiltinsDigest = $null
         foreach ($binary in @($built, $ZgxEngine)) {
             $text = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($binary))
-            if ($text -match $stagingMarks) { throw "$binary carries staging's edge or sign-in client: $($Matches[0])" }
             if ($binary -eq $built -and $text.Contains('Luau was built with its asserts')) {
                 throw "$built was built with Luau's asserts: LUAU_CXXFLAGS=-DNDEBUG (apps/zgx/.cargo/config.toml) didn't reach it"
             }
@@ -191,7 +187,6 @@ try {
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $stage | Out-Null
     Copy-Item -LiteralPath $built -Destination (Join-Path $stage 'zeronium.exe')
-    @{ releases_url = $ReleasesUrl } | ConvertTo-Json | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $stage 'zeronium-update.json')
     Copy-Item -LiteralPath 'LICENSE','THIRD_PARTY_NOTICES.md' -Destination $stage
     $licenses = Join-Path $stage 'licenses/fonts'
     New-Item -ItemType Directory -Force -Path $licenses | Out-Null
@@ -270,7 +265,6 @@ try {
             $extractedRoot = Join-Path $verifyDir "beta/$version"
             $manifestPath = Join-Path $extractedRoot 'package-manifest.json'
             if (-not (Test-Path -LiteralPath (Join-Path $verifyDir 'zeronium.exe') -PathType Leaf)) { throw 'ZIP missing zeronium.exe' }
-            if (-not (Test-Path -LiteralPath (Join-Path $verifyDir 'zeronium-update.json') -PathType Leaf)) { throw 'ZIP missing zeronium-update.json' }
             if (-not (Test-Path -LiteralPath (Join-Path $extractedRoot 'engine/zeronium.exe') -PathType Leaf)) { throw 'ZIP missing engine/zeronium.exe' }
             if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw 'ZIP missing package-manifest.json' }
             $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json

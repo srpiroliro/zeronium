@@ -39,7 +39,6 @@ pub const BLOCKED: &[&str] = &[
     "chat.queue_edit",
     "chat.queue_finish",
     "chat.retry",
-    "chat.remove_held",
     "chat.configure",
     "agents.install",
     "agents.set_key",
@@ -57,16 +56,7 @@ pub const BLOCKED: &[&str] = &[
     "sessions.remove_device",
     "projects.clone",
     "projects.delete",
-    "github.disconnect",
-    "github.forget",
     "engine.restart",
-    "billing.checkout",
-    "cloud.wake",
-    "cloud.sleep",
-    "cloud.retry",
-    "cloud.set_machine",
-    "cloud.set_reach",
-    "cloud.set_session_reach",
     "mcp.upsert",
     "mcp.set_enabled",
     "mcp.delete",
@@ -74,7 +64,6 @@ pub const BLOCKED: &[&str] = &[
     "mcp.cancel_auth",
     "mcp.disconnect_auth",
     "mcp.resolve_request",
-    "errors.set",
 ];
 
 pub fn blocked(action: &str) -> bool {
@@ -1535,7 +1524,7 @@ return ui.column { P {} }"#;
         set(None);
         assert!(refuse("terminal.start").is_ok(), "nothing in preview: all allowed");
         set(Some(Preview { id: "agent".into(), name: "Agent's".into() }));
-        for action in ["terminal.start", "terminal.write", "account.sign_out", "account.delete", "plugins.install", "templates.use", "files.write", "chat.send", "chat.respond", "chat.retry", "chat.queue_edit", "chat.queue_finish", "chat.configure", "files.open_external", "github.forget", "github.disconnect"] {
+        for action in ["terminal.start", "terminal.write", "account.upload_image", "account.delete_image", "plugins.install", "templates.use", "files.write", "chat.send", "chat.respond", "chat.retry", "chat.queue_edit", "chat.queue_finish", "chat.configure", "files.open_external"] {
             assert!(refuse(action).is_err(), "{action}");
         }
         for action in ["files.read", "files.list", "chat.open", "appearance", "templates.review", "sessions.seen"] {
@@ -1556,7 +1545,7 @@ return ui.column { P {} }"#;
         assert_eq!(id, "agent-made");
         assert!(!trusted_at(&templates, &id, &approvals), "never approved in Zeronium's window");
         set((!trusted_at(&templates, &id, &approvals)).then(|| Preview { id: id.clone(), name: "Sleek".into() }));
-        assert!(refuse("terminal.start").is_err() && refuse("account.sign_out").is_err() && refuse("plugins.install").is_err());
+        assert!(refuse("terminal.start").is_err() && refuse("account.upload_image").is_err() && refuse("plugins.install").is_err());
         write(&templates, "mine/zeronium-template.json", r#"{"id":"mine"}"#);
         write(&templates, "mine/.imported.json", r#"{"key":"k","author":{"kind":"you"}}"#);
         write(&templates, "mine/screens/x.luau", "-- x");
@@ -1826,7 +1815,7 @@ return ui.column {{
             assert!(!app.text("out").contains("is a preview"), "{action} without a preview: {}", app.text("out"));
             assert_eq!(app.error(), None, "{action}");
         }
-        for action in ["github.disconnect", "sessions.delete", "plugins.set_off"] {
+        for action in ["account.delete_image", "sessions.delete", "plugins.set_off"] {
             set(Some(sleek()));
             assert!(refuse(action).is_err(), "{action}");
             set(None);

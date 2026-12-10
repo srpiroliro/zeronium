@@ -206,7 +206,7 @@ fn rig(stops_tool: bool) -> Rig {
         stops_tool,
     }));
     let dir = tempfile::tempdir().unwrap();
-    let core = EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None)
+    let core = EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock)
         .expect("engine core assembles");
     Rig {
         core,
@@ -577,7 +577,6 @@ async fn steer_writes_user_message_first_and_unsolicited_interrupted_preserves_s
         &dir.path().join("engine"),
         Arc::new(registry),
         HarnessId::Mock,
-        None,
     )
     .unwrap();
     *doc_holder.lock().unwrap() = Some(core.doc_host.clone());
@@ -818,7 +817,6 @@ async fn background_tool_result_after_steer_persists_to_opening_segment_and_idle
         &dir.path().join("engine"),
         Arc::new(registry),
         HarnessId::Mock,
-        None,
     )
     .unwrap();
     let cwd = dir.path().to_str().unwrap().to_owned();
@@ -1094,7 +1092,7 @@ async fn stop_turn_generation_scoping_preserves_next_turn_and_steers() {
         turn2_saw_cancel: turn2_saw_cancel.clone(),
     }));
     let dir = tempfile::tempdir().unwrap();
-    let core = EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None).unwrap();
+    let core = EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock).unwrap();
 
     core.sessions
         .dispatch(CHAT, HarnessId::Mock, request("turn 1"), Some("u1".into()))
@@ -1248,7 +1246,6 @@ async fn carried_over_exec_tool_result_publishes_and_persists_output() {
         &dir.path().join("engine"),
         Arc::new(registry),
         HarnessId::Mock,
-        None,
     )
     .unwrap();
     let cwd = dir.path().to_str().unwrap().to_owned();
@@ -1488,7 +1485,6 @@ async fn background_tool_results_route_after_replacement_prompt_done() {
         &dir.path().join("engine"),
         Arc::new(registry),
         HarnessId::Mock,
-        None,
     )
     .unwrap();
     let cwd = dir.path().to_str().unwrap().to_owned();
@@ -1697,7 +1693,6 @@ async fn steer_racing_teardown_never_loses_or_duplicates_message() {
         &dir.path().join("engine"),
         Arc::new(registry),
         HarnessId::Mock,
-        None,
     )
     .unwrap();
     let cwd = dir.path().to_str().unwrap().to_owned();
@@ -1882,7 +1877,6 @@ async fn stop_turn_never_cancels_preserved_post_stop_turn_input_request() {
         &dir.path().join("engine"),
         Arc::new(registry),
         HarnessId::Mock,
-        None,
     )
     .unwrap();
     let cwd = dir.path().to_str().unwrap().to_owned();

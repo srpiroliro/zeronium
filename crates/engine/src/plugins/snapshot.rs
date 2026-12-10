@@ -288,7 +288,7 @@ pub enum EnsureError {
 impl EnsureError {
     fn from_io(err: std::io::Error) -> Self {
         let msg = err.to_string();
-        if zeronium_update::is_transient_io_error(&err) {
+        if zeronium_launch::package::is_transient_io_error(&err) {
             Self::Transient(msg)
         } else {
             Self::Failed(msg)
@@ -296,7 +296,7 @@ impl EnsureError {
     }
 
     fn from_io_or(err: std::io::Error, fallback_msg: impl FnOnce() -> String) -> Self {
-        if zeronium_update::is_transient_io_error(&err) {
+        if zeronium_launch::package::is_transient_io_error(&err) {
             Self::Transient(err.to_string())
         } else {
             Self::Failed(fallback_msg())
@@ -339,7 +339,7 @@ pub(super) enum CacheVerifyError {
 impl CacheVerifyError {
     fn from_io(err: std::io::Error) -> Self {
         let msg = err.to_string();
-        if zeronium_update::is_transient_io_error(&err) {
+        if zeronium_launch::package::is_transient_io_error(&err) {
             Self::Transient(msg)
         } else {
             Self::Invalid(msg)
@@ -1553,7 +1553,7 @@ impl PinnedRoot {
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                     return Err(ManifestReadError::Missing);
                 }
-                Err(err) if zeronium_update::is_transient_io_error(&err) => {
+                Err(err) if zeronium_launch::package::is_transient_io_error(&err) => {
                     return Err(ManifestReadError::Transient);
                 }
                 Err(_) => return Err(ManifestReadError::Missing),
@@ -1574,7 +1574,7 @@ impl PinnedRoot {
                     Err(err) if err.raw_os_error() == Some(libc::ELOOP) => {
                         return Err(ManifestReadError::Link);
                     }
-                    Err(err) if zeronium_update::is_transient_io_error(&err) => {
+                    Err(err) if zeronium_launch::package::is_transient_io_error(&err) => {
                         return Err(ManifestReadError::Transient);
                     }
                     Err(_) => return Err(ManifestReadError::Invalid),
@@ -1582,7 +1582,7 @@ impl PinnedRoot {
             let mut bytes = Vec::new();
             match file.read_to_end(&mut bytes) {
                 Ok(_) => Ok(bytes),
-                Err(err) if zeronium_update::is_transient_io_error(&err) => {
+                Err(err) if zeronium_launch::package::is_transient_io_error(&err) => {
                     Err(ManifestReadError::Transient)
                 }
                 Err(_) => Err(ManifestReadError::Invalid),
@@ -1600,7 +1600,7 @@ impl PinnedRoot {
                 Err(err) if err.raw_os_error() == Some(4395) => {
                     return Err(ManifestReadError::Link);
                 }
-                Err(err) if zeronium_update::is_transient_io_error(&err) => {
+                Err(err) if zeronium_launch::package::is_transient_io_error(&err) => {
                     return Err(ManifestReadError::Transient);
                 }
                 Err(_) => return Err(ManifestReadError::Invalid),
@@ -1608,7 +1608,7 @@ impl PinnedRoot {
             let mut bytes = Vec::new();
             match file.read_to_end(&mut bytes) {
                 Ok(_) => Ok(bytes),
-                Err(err) if zeronium_update::is_transient_io_error(&err) => {
+                Err(err) if zeronium_launch::package::is_transient_io_error(&err) => {
                     Err(ManifestReadError::Transient)
                 }
                 Err(_) => Err(ManifestReadError::Invalid),
@@ -1657,7 +1657,7 @@ impl PinnedRoot {
                     let st = unix_nofollow::lstat_at(dir_fd, &cname).map_err(|e| {
                         (
                             "Its folder can't be read".into(),
-                            zeronium_update::is_transient_io_error(&e),
+                            zeronium_launch::package::is_transient_io_error(&e),
                         )
                     })?;
                     let kind = st.st_mode as u32 & libc::S_IFMT as u32;
@@ -1671,7 +1671,7 @@ impl PinnedRoot {
                             } else {
                                 (
                                     "Its folder can't be read".into(),
-                                    zeronium_update::is_transient_io_error(&e),
+                                    zeronium_launch::package::is_transient_io_error(&e),
                                 )
                             }
                         })?;
@@ -1694,7 +1694,7 @@ impl PinnedRoot {
                             } else {
                                 (
                                     format!("Its file {rel} can't be read"),
-                                    zeronium_update::is_transient_io_error(&e),
+                                    zeronium_launch::package::is_transient_io_error(&e),
                                 )
                             }
                         })?;
@@ -1774,7 +1774,7 @@ impl PinnedRoot {
                             Err(e) => {
                                 return Err((
                                     "Its folder can't be read".into(),
-                                    zeronium_update::is_transient_io_error(&e),
+                                    zeronium_launch::package::is_transient_io_error(&e),
                                 ));
                             }
                         };
@@ -1797,7 +1797,7 @@ impl PinnedRoot {
                             } else {
                                 (
                                     format!("Its file {rel} can't be read"),
-                                    zeronium_update::is_transient_io_error(&e),
+                                    zeronium_launch::package::is_transient_io_error(&e),
                                 )
                             }
                         },
@@ -3393,7 +3393,7 @@ fn ensure_checked_with_handles(
                                 }
                             }
                         }
-                        Err(err) if zeronium_update::is_transient_io_error(&err) => {
+                        Err(err) if zeronium_launch::package::is_transient_io_error(&err) => {
                             Err(EnsureError::Transient(err.to_string()))
                         }
                         _ => Err(EnsureError::from_io_or(rename_err, || {
@@ -3589,7 +3589,7 @@ fn ensure_checked_with_handles(
                                 }
                             }
                         }
-                        Err(err) if zeronium_update::is_transient_io_error(&err) => {
+                        Err(err) if zeronium_launch::package::is_transient_io_error(&err) => {
                             Err(EnsureError::Transient(err.to_string()))
                         }
                         _ => Err(EnsureError::from_io_or(rename_err, || {
@@ -4119,7 +4119,7 @@ mod unix_nofollow {
                 Ok(fd) => fd,
                 Err(err)
                     if err.kind() == io::ErrorKind::NotFound
-                        || zeronium_update::is_transient_io_error(&err) =>
+                        || zeronium_launch::package::is_transient_io_error(&err) =>
                 {
                     return Ok(None);
                 }
@@ -4133,7 +4133,7 @@ mod unix_nofollow {
             Ok((_, mode)) => Ok(Some(mode & 0o111)),
             Err(err)
                 if err.kind() == io::ErrorKind::NotFound
-                    || zeronium_update::is_transient_io_error(&err) =>
+                    || zeronium_launch::package::is_transient_io_error(&err) =>
             {
                 Ok(None)
             }
@@ -4268,7 +4268,7 @@ mod unix_nofollow {
             Ok(fd) => fd,
             Err(err)
                 if err.kind() == io::ErrorKind::NotFound
-                    || zeronium_update::is_transient_io_error(&err) =>
+                    || zeronium_launch::package::is_transient_io_error(&err) =>
             {
                 return Ok(());
             }

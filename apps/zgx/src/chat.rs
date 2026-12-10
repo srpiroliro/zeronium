@@ -9,7 +9,7 @@ use serde_json::{Value as Json, json};
 use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Shared, Value};
 
-use crate::auth::text;
+use crate::host_util::text;
 use crate::engine::{
     self,
     rpc::{Rpc, Watch},
@@ -620,10 +620,8 @@ fn keep_known(known: &mut HashMap<String, Remote>, remote: Remote) {
 }
 
 fn known_key(device: &str) -> &str {
-    if device == CLOUD || zeronium_proto::is_cloud_device(device, "") { CLOUD } else { device }
+    device
 }
-
-const CLOUD: &str = "cloud";
 
 #[derive(Clone, Copy, Default, PartialEq)]
 enum CatalogState {
@@ -1048,7 +1046,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     });
     let c = chats.clone();
     host.action("chat.catalog_on", move |arg| {
-        let device = arg.field("device").map(crate::auth::text).unwrap_or_default();
+        let device = arg.field("device").map(crate::host_util::text).unwrap_or_default();
         c.catalog_on(&device);
     });
     let pick = which.clone();
@@ -1117,11 +1115,6 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     host.async_action("chat.retry", move |args| {
         let v = pick(&args);
         { let allowed = crate::plugins::preview::refuse("chat.retry"); async move { allowed?; v.retry(args).await.map(|_| Value::Nil).map_err(String::from) } }
-    });
-    let pick = which.clone();
-    host.async_action("chat.remove_held", move |args| {
-        let v = pick(&args);
-        { let allowed = crate::plugins::preview::refuse("chat.remove_held"); async move { allowed?; v.remove_held(args).await.map_err(String::from) } }
     });
     let pick = which.clone();
     host.async_action("chat.queue_edit", move |args| {
@@ -1253,15 +1246,6 @@ impl Chats {
             me.publish_views();
         }));
         *self.listening.borrow_mut() = listening;
-        let weak = Rc::downgrade(self);
-        *self.held_watch.borrow_mut() = Some(rpc.watch("WatchHeldSends", json!({}), move |item| {
-            let Some(me) = weak.upgrade() else { return };
-            let held = item.as_array().cloned().unwrap_or_default();
-            *me.held.borrow_mut() = held.clone();
-            for view in me.views() {
-                view.follow_held(&held);
-            }
-        }));
         *self.rpc.borrow_mut() = Some(rpc.clone());
         let conn_turn = self.advance_connect_turn();
         let turn = self.advance_catalog_turn();
@@ -2608,11 +2592,7 @@ impl Chats {
         if self.connect_turn.get() != conn_turn {
             return;
         }
-        let cloud = crate::sessions::uses_cloud().then(|| CLOUD.to_owned());
-        if cloud.is_some() {
-            crate::agents::look_ahead_device(CLOUD);
-        }
-        for device in cloud.into_iter().chain(crate::sessions::other_devices_online()) {
+        for device in crate::sessions::other_devices_online() {
             if self.connect_turn.get() != conn_turn {
                 return;
             }
@@ -4065,21 +4045,6 @@ impl View {
         CHATS.with(|c| c.forget_pending_switch(id, message_id));
     }
 
-    async fn remove_held(self: &Rc<Self>, args: Value) -> Result<Value, Outcome> {
-        let id = args.field("id").map(text).unwrap_or_default();
-        let item = args.field("item").map(text).unwrap_or_default();
-        let reply = engine::get()
-            .call("RemoveHeldSend", json!({ "chatId": id, "id": item }))
-            .await
-            .map_err(|e| held_removal_failure(&e))?;
-        let removed = reply["removed"].as_bool() == Some(true);
-        if removed && let Some(message) = args.field("message").map(text).filter(|m| !m.is_empty()) {
-            self.forget_pending(&id, &message);
-            self.publish_messages();
-        }
-        Ok(Value::Bool(removed))
-    }
-
     async fn retry(self: &Rc<Self>, args: Value) -> Result<(), Outcome> {
         let id = args.field("id").map(text).unwrap_or_default();
         let message_id = args.field("message").map(text).unwrap_or_default();
@@ -4635,23 +4600,8 @@ async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static
     rx.recv().await
 }
 
-const ATTACHMENT_STORE_V1: &str = "attachment-store-v1";
-
-fn store_takes_files(target: Option<&str>, capabilities: &Json) -> bool {
-    target.is_some_and(|device| zeronium_proto::is_cloud_device(device, ""))
-        && capabilities
-            .as_array()
-            .is_some_and(|list| list.iter().any(|c| c.as_str() == Some(ATTACHMENT_STORE_V1)))
-}
-
-async fn goes_through_store(target: Option<&str>) -> bool {
-    if !target.is_some_and(|device| zeronium_proto::is_cloud_device(device, "")) {
-        return false;
-    }
-    match engine::get().call("EngineInfo", json!({})).await {
-        Ok(info) => store_takes_files(target, &info["capabilities"]),
-        Err(_) => false,
-    }
+async fn goes_through_store(_target: Option<&str>) -> bool {
+    false
 }
 
 fn base_name(name: &str) -> &str {
@@ -6671,12 +6621,8 @@ fn live_tool(id: &str, part: &Json, live: bool) -> Option<Value> {
     built
 }
 
-fn cloud_setup_step(part: &Json) -> Option<&str> {
-    let call = &part["call"];
-    if call["kind"].as_str() != Some("unknown") {
-        return None;
-    }
-    call["input"][zeronium_proto::CLOUD_SETUP_KEY].as_str()
+fn cloud_setup_step(_part: &Json) -> Option<&str> {
+    None
 }
 
 fn tool_row(part: &Json, live: bool) -> Option<Value> {
@@ -7152,23 +7098,12 @@ fn todos(open: &Open) -> Value {
 
 const SEND_GRACE_SECONDS: f64 = 60.;
 
-fn on_cloud(chat: &Json) -> bool {
-    chat["cloud"].as_bool() == Some(true) || chat["deviceId"].as_str().is_some_and(|d| zeronium_proto::is_cloud_device(d, ""))
+fn on_cloud(_chat: &Json) -> bool {
+    false
 }
 
-fn from_its_send(row: Value, id: &str, prompt: Option<&(String, f64)>) -> Value {
-    let Some((prompt, sent)) = prompt else { return row };
-    if zeronium_proto::cloud_setup_message_id(id) != Some(prompt.as_str()) || *sent <= 0. {
-        return row;
-    }
-    let started = match row.field("started") {
-        Some(Value::Num(n)) => *n,
-        _ => return row,
-    };
-    if *sent >= started {
-        return row;
-    }
-    with_fields(row, [("turn_from", Value::Num(*sent))])
+fn from_its_send(row: Value, _id: &str, _prompt: Option<&(String, f64)>) -> Value {
+    row
 }
 
 fn with_fields<const N: usize>(record: Value, extra: [(&str, Value); N]) -> Value {
@@ -7277,15 +7212,6 @@ fn seconds(value: &Json) -> Option<i64> {
     Some(out)
 }
 
-fn held_removal_failure(error: &str) -> Outcome {
-    let lower = error.to_ascii_lowercase();
-    if lower.contains("unknown method") || lower.contains("unknownmethod") {
-        "unsupported"
-    } else {
-        engine::outcome(error)
-    }
-}
-
 fn waiting_value(items: &[Json]) -> Value {
     let secs = |v: &Json| v.as_f64().map_or(Value::Nil, |ms| Value::Num(ms / 1000.));
     let s = |v: &Json| v.as_str().filter(|t| !t.is_empty()).map_or(Value::Nil, Value::from);
@@ -7314,11 +7240,10 @@ fn waiting_value(items: &[Json]) -> Value {
     )
 }
 
-fn offered(h: &Json, device: &str) -> bool {
-    let session_machine = device.starts_with("cloud-");
+fn offered(h: &Json, _device: &str) -> bool {
     h["id"].as_str() != Some("mock")
         && h["installed"].as_bool() != Some(false)
-        && (session_machine || h["enabled"].as_bool() != Some(false))
+        && h["enabled"].as_bool() != Some(false)
 }
 
 fn stale(updated: &Json) -> bool {
@@ -7806,9 +7731,9 @@ mod tests {
         });
         let row = super::tool(&spawn).unwrap();
         let sub = row.field("subagent").unwrap();
-        assert_eq!(sub.field("ref").map(crate::auth::text).as_deref(), Some("chat-1--sub--7"));
-        assert_eq!(sub.field("status").map(crate::auth::text).as_deref(), Some("running"));
-        assert_eq!(sub.field("title").map(crate::auth::text).as_deref(), Some("scan the repo"));
+        assert_eq!(sub.field("ref").map(crate::host_util::text).as_deref(), Some("chat-1--sub--7"));
+        assert_eq!(sub.field("status").map(crate::host_util::text).as_deref(), Some("running"));
+        assert_eq!(sub.field("title").map(crate::host_util::text).as_deref(), Some("scan the repo"));
         let unstamped = serde_json::json!({ "id": "t2", "kind": "tool", "call": { "kind": "unknown", "name": "Agent" } });
         assert!(super::tool(&unstamped).unwrap().field("subagent").is_none());
         let read = serde_json::json!({ "id": "t3", "kind": "tool", "call": { "kind": "readFile", "path": "a.rs" }, "subagentRef": "x" });
@@ -8080,24 +8005,6 @@ mod tests {
     }
 
     #[test]
-    fn every_cloud_chat_shares_cloud_s_one_catalog() {
-        assert_eq!(known_key("cloud"), "cloud");
-        assert_eq!(known_key("cloud-0929bb0c-b8d5-471c-bb9f-4c9d0017d910"), "cloud");
-        assert_eq!(known_key("a1720f07-d07e-4637-b2f4-dfe950814e42"), "a1720f07-d07e-4637-b2f4-dfe950814e42");
-        let mut known = HashMap::new();
-        let remote = |device: &str| Remote {
-            device: device.into(),
-            harnesses: vec![json!({ "id": "antigravity" })],
-            models: HashMap::new(),
-            ready: true,
-        };
-        keep_known(&mut known, remote("cloud"));
-        keep_known(&mut known, remote("cloud-1"));
-        assert_eq!(known.len(), 1);
-        assert!(known["cloud"].ready);
-    }
-
-    #[test]
     fn a_sessions_model_is_named_without_its_devices_catalog() {
         let chats = Chats::default();
         chats.chats.borrow_mut().insert(
@@ -8200,20 +8107,6 @@ mod tests {
         assert_eq!(field(&chats, "model").as_deref(), Some("grok/grok-4.7-build-fast"));
         chats.starts_with("d", merged_config(&Json::Null, &Value::record([("effort", Value::from("high"))])));
         assert!(!chats.starting.borrow().contains_key("d"));
-    }
-
-    #[test]
-    fn a_cloud_setup_replys_clock_counts_from_its_send() {
-        let reply = |id: &str, started: f64| Value::record([("id", Value::from(id)), ("started", Value::Num(started))]);
-        let prompt = ("m1".to_owned(), 100.);
-        let turn_from = |row: Value| row.field("turn_from").and_then(|v| if let Value::Num(n) = v { Some(*n) } else { None });
-        let setup = zeronium_proto::cloud_setup_entry_id("m1");
-        assert_eq!(turn_from(from_its_send(reply(&setup, 160.), &setup, Some(&prompt))), Some(100.));
-        assert_eq!(turn_from(from_its_send(reply("r2", 160.), "r2", Some(&prompt))), None, "an ordinary reply");
-        let other = zeronium_proto::cloud_setup_entry_id("m0");
-        assert_eq!(turn_from(from_its_send(reply(&other, 160.), &other, Some(&prompt))), None, "another message's setup");
-        assert_eq!(turn_from(from_its_send(reply(&setup, 90.), &setup, Some(&prompt))), None, "never later than the reply");
-        assert_eq!(turn_from(from_its_send(reply(&setup, 160.), &setup, None)), None);
     }
 
     #[test]
@@ -8619,17 +8512,17 @@ mod tests {
         assert_eq!(chats.models.borrow()["codex"][0]["id"], "gpt-recovered");
 
         *chats.remote.borrow_mut() = Some(Remote {
-            device: "cloud-123".into(),
+            device: "peer-123".into(),
             harnesses: Vec::new(),
             models: HashMap::new(),
             ready: false,
         });
         chats.remote_turn.set(7);
-        let cloud_gen = chats.remote_generation("cloud-123");
-        assert!(chats.showing_remote(CLOUD));
-        assert!(chats.on_remote_generation("cloud-123", 7, cloud_gen));
-        chats.invalidate_remote(CLOUD);
-        assert!(!chats.on_remote_generation("cloud-123", 7, cloud_gen));
+        let peer_gen = chats.remote_generation("peer-123");
+        assert!(chats.showing_remote("peer-123"));
+        assert!(chats.on_remote_generation("peer-123", 7, peer_gen));
+        chats.invalidate_remote("peer-123");
+        assert!(!chats.on_remote_generation("peer-123", 7, peer_gen));
     }
 
     #[test]
@@ -9463,40 +9356,6 @@ mod tests {
     }
 
     #[test]
-    fn a_cloud_machines_setup_reads_as_the_machine() {
-        let step = |id: &str, name: &str, step: &str, command: Option<&str>, error: bool| {
-            let mut input = json!({ "cloudSetup": step });
-            if let Some(c) = command {
-                input["command"] = json!(c);
-            }
-            json!({ "kind": "tool", "id": id, "call": { "kind": "unknown", "name": name, "input": input }, "resolved": true, "isError": error })
-        };
-        let woke = json!({ "id": "m.cloud-setup", "role": "assistant", "status": "streaming", "parts": [
-            step("m.cloud-machine", "Woke the machine", "wake", None, false),
-            step("m.cloud-clone", "Cloned acme/app", "clone", Some("git clone acme/app"), false),
-        ] });
-        let Value::List(woke) = blocks(&woke) else { panic!("no blocks") };
-        assert_eq!(text_of(&woke[0], "summary"), "Woke the Cloud machine");
-        let Some(Value::List(tools)) = woke[0].field("tools") else { panic!("no tools") };
-        assert_eq!(text_of(&tools[0], "kind"), "cloud");
-        assert_eq!(text_of(&tools[0], "verb"), "Woke the machine");
-        assert!(tools[0].field("target").is_none() && tools[0].field("call").is_none());
-        assert_eq!(text_of(&tools[1], "kind"), "git");
-        assert_eq!(text_of(&tools[1], "call"), "git clone acme/app");
-        let started = json!({ "id": "n.cloud-setup", "role": "assistant", "status": "done", "parts": [
-            step("n.cloud-machine", "Started a machine", "start", None, false),
-            step("n.cloud-clone", "Couldn't clone acme/app", "clone", None, true),
-        ] });
-        let Value::List(started) = blocks(&started) else { panic!("no blocks") };
-        assert_eq!(text_of(&started[0], "summary"), "Set up the Cloud machine · 1 failed");
-        let other = json!({ "id": "o", "role": "assistant", "status": "done", "parts": [
-            { "kind": "tool", "id": "t", "call": { "kind": "unknown", "name": "Frobnicate", "input": { "x": 1 } }, "resolved": true, "isError": false },
-        ] });
-        let Value::List(other) = blocks(&other) else { panic!("no blocks") };
-        assert_eq!(text_of(&other[0], "summary"), "Called 1 tool");
-    }
-
-    #[test]
     fn a_replys_tools_group_between_its_text() {
         let text = |id: &str| json!({ "kind": "text", "id": id, "text": "words" });
         let exec = |id: &str| json!({ "kind": "tool", "id": id, "call": { "kind": "exec", "command": "ls" }, "resolved": true, "isError": false });
@@ -9631,14 +9490,14 @@ mod tests {
         assert_eq!(message.field("tools").unwrap().list().len(), 2, "the message's tools leave it out");
         let failed = reply(vec![exec("x1"), mcp("s1", "show_image", true, true), exec("x2")]);
         let list = blocks(&failed);
-        let kinds: Vec<String> = list.list().iter().map(|b| crate::auth::text(b.field("kind").unwrap())).collect();
+        let kinds: Vec<String> = list.list().iter().map(|b| crate::host_util::text(b.field("kind").unwrap())).collect();
         assert_eq!(kinds, ["tools", "display_failed", "tools"]);
         assert_eq!(list.list()[1].field("text"), Some(&Value::from("no such file: chart.png")));
         let only = reply(vec![mcp("s1", "show_visual", true, true), json!({ "kind": "text", "id": "t1", "text": "Done." })]);
         assert!(compact_blocks(&only).is_none(), "no work at all");
         let mixed = reply(vec![exec("x1"), mcp("s1", "show_visual", true, true), json!({ "kind": "text", "id": "t1", "text": "Done." })]);
         let compact = compact_blocks(&mixed).unwrap();
-        let kinds: Vec<String> = compact.list().iter().map(|b| crate::auth::text(b.field("kind").unwrap())).collect();
+        let kinds: Vec<String> = compact.list().iter().map(|b| crate::host_util::text(b.field("kind").unwrap())).collect();
         assert_eq!(kinds, ["work", "display_failed", "text"]);
     }
 
@@ -9652,7 +9511,7 @@ mod tests {
         let exec = |id: &str| json!({ "kind": "tool", "id": id, "resolved": true, "isError": false, "call": { "kind": "exec", "command": "ls" } });
         let text = |id: &str, t: &str| json!({ "kind": "text", "id": id, "text": t });
         let reply = |parts: Vec<Json>| json!({ "id": "a1", "role": "assistant", "status": "complete", "parts": parts });
-        let kinds = |v: &Value| -> Vec<String> { v.list().iter().map(|b| crate::auth::text(b.field("kind").unwrap())).collect() };
+        let kinds = |v: &Value| -> Vec<String> { v.list().iter().map(|b| crate::host_util::text(b.field("kind").unwrap())).collect() };
         let entry = reply(vec![exec("x1"), mcp("s1", false), image("i1", "a.png"), exec("x2"), exec("x3")]);
         let shown = blocks(&entry);
         assert_eq!(kinds(&shown), ["tools", "images", "tools"]);
@@ -9710,24 +9569,6 @@ mod tests {
     }
 
     #[test]
-    fn an_engine_without_removal_says_so() {
-        assert_eq!(super::held_removal_failure("unknown method: RemoveHeldSend"), "unsupported");
-        assert_eq!(super::held_removal_failure("offline"), "offline");
-        assert_eq!(super::held_removal_failure("chat not found"), "failed");
-    }
-
-    #[test]
-    fn a_cloud_chats_own_agent_stays_offered_without_an_account() {
-        let codex = json!({ "id": "codex", "installed": true, "enabled": false });
-        assert!(super::offered(&codex, "cloud-s-chat-1"));
-        assert!(!super::offered(&codex, "cloud"));
-        assert!(!super::offered(&codex, "mac"));
-        assert!(!super::offered(&json!({ "id": "mock" }), "cloud-s-chat-1"));
-        assert!(!super::offered(&json!({ "id": "claude-code", "installed": false }), "cloud-s-chat-1"));
-        assert!(super::offered(&json!({ "id": "claude-code" }), "mac"));
-    }
-
-    #[test]
     fn background_tasks_outlive_the_turn_and_go_with_a_stale_row() {
         use super::{Value, background_tasks, now_seconds};
         let fresh = (now_seconds() * 1000) as f64;
@@ -9741,7 +9582,7 @@ mod tests {
             })
         };
         let ids = |tasks: &[Value]| -> Vec<String> {
-            tasks.iter().map(|t| crate::auth::text(t.field("id").unwrap())).collect()
+            tasks.iter().map(|t| crate::host_util::text(t.field("id").unwrap())).collect()
         };
         for status in ["working", "idle", "completed", "awaitingInput", "failed"] {
             assert_eq!(ids(&background_tasks(&row(status, fresh))), ["b1", "b2"], "{status}");

@@ -1,6 +1,6 @@
 use zgx_script::Value;
 
-use crate::auth::text;
+use crate::host_util::text;
 
 pub fn valid_kind(kind: &str) -> bool {
     if kind == "session" || kind == "file" {

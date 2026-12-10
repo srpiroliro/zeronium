@@ -15,7 +15,7 @@ pub fn install(host: &ScriptHost) {
 }
 
 fn text(value: Option<&Value>) -> String {
-    value.map(crate::auth::text).unwrap_or_default()
+    value.map(crate::host_util::text).unwrap_or_default()
 }
 
 async fn local_device(cache: &RefCell<Option<String>>) -> Option<String> {

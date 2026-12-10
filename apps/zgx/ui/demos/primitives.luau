@@ -89,9 +89,6 @@ return {
 			page("ex_way_in", "Intro: the way in", function()
 				return require("@demos/example_way_in")
 			end),
-			page("ex_signin", "Sign in", function()
-				return require("@demos/example_signin")
-			end),
 			page("ex_username", "Claim your username", function()
 				return require("@demos/example_username")
 			end),

@@ -25,7 +25,6 @@ use zeronium_preview::{
     catalog::Catalog,
     discovery::Listener,
     mux::{self, BoxIo, Connector},
-    peer::Peers,
     proxy::{self, Router},
 };
 type Body = UnsyncBoxBody<Bytes, hyper::Error>;
@@ -184,13 +183,11 @@ async fn streaming_headers_websocket_cancellation_and_restart() {
         let backend_port = server(backend_stop.clone(), active.clone()).await;
         observe(&catalog, backend_port, 1);
         let connector = Arc::new(Backend(catalog.clone()));
-        let local = mux::local(connector.clone(), stop.clone()).unwrap();
-        let (peers, _) = Peers::new("local".into(), connector, stop.clone());
+        let local = mux::local(connector, stop.clone()).unwrap();
         let (port, _listeners) = proxy::serve(
             Router {
                 catalog: catalog.clone(),
                 local,
-                peers,
                 peer_node: Default::default(),
             },
             0,

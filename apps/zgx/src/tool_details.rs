@@ -11,11 +11,11 @@ const OUTPUT_MAX_CHUNKS: usize = 64;
 
 pub fn install(host: &ScriptHost) {
     host.async_action("chat.tool_output", |arg| async move {
-        let doc = arg.field("chat").map(crate::auth::text).unwrap_or_default();
-        let id = arg.field("id").map(crate::auth::text).unwrap_or_default();
+        let doc = arg.field("chat").map(crate::host_util::text).unwrap_or_default();
+        let id = arg.field("id").map(crate::host_util::text).unwrap_or_default();
         let execution_key = arg
             .field("execution_key")
-            .map(crate::auth::text)
+            .map(crate::host_util::text)
             .filter(|k| !k.is_empty());
         if doc.is_empty() || id.is_empty() {
             return Err("failed".into());
@@ -44,7 +44,7 @@ pub fn install(host: &ScriptHost) {
     });
 
     host.async_action("chat.tool_blob", |arg| async move {
-        let blob = arg.field("ref").map(crate::auth::text).unwrap_or_default();
+        let blob = arg.field("ref").map(crate::host_util::text).unwrap_or_default();
         if blob.is_empty() {
             return Err("no ref".into());
         }
@@ -346,8 +346,8 @@ mod tests {
         let (_, pictures) = fields.iter().find(|(k, _)| *k == "pictures").expect("pictures");
         let Value::List(list) = pictures else { panic!("not a list: {pictures:?}") };
         assert_eq!(list.len(), 1);
-        assert_eq!(list[0].field("path").map(crate::auth::text).as_deref(), Some(STORED));
-        assert_eq!(list[0].field("name").map(crate::auth::text).as_deref(), Some("shot.png"));
+        assert_eq!(list[0].field("path").map(crate::host_util::text).as_deref(), Some(STORED));
+        assert_eq!(list[0].field("name").map(crate::host_util::text).as_deref(), Some("shot.png"));
         let two = STORED.replace("01-image.png", "02-image.png");
         let several = json!({
             "kind": "tool", "id": "t3",
@@ -355,7 +355,7 @@ mod tests {
             "previewPaths": [STORED, two],
         });
         let Some(Value::List(list)) = pictures_in(&several, None) else { panic!("no pictures") };
-        let names: Vec<_> = list.iter().map(|p| p.field("name").map(crate::auth::text).unwrap_or_default()).collect();
+        let names: Vec<_> = list.iter().map(|p| p.field("name").map(crate::host_util::text).unwrap_or_default()).collect();
         assert!(names.iter().all(|n| n.starts_with("tool-") && n.ends_with("-image.png")), "{names:?}");
         let bare = json!({ "kind": "tool", "id": "t2", "call": { "kind": "readFile", "path": "/x/a.png" } });
         assert!(!tool_fields(&bare).iter().any(|(k, _)| *k == "pictures"));

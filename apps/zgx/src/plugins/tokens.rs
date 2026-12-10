@@ -70,7 +70,7 @@ pub fn block(value: &Value) -> String {
 }
 
 pub fn path_of(token: &str) -> Option<String> {
-    TOKENS.with(|t| t.files.borrow().get(token).map(crate::auth::text))
+    TOKENS.with(|t| t.files.borrow().get(token).map(crate::host_util::text))
 }
 
 pub fn block_of(token: &str) -> Option<Value> {
@@ -92,7 +92,7 @@ pub fn serve(host: &ScriptHost, id: &str, records: &Shared) {
     let may = |records: &Shared, key: &str| records.signal().with_untracked(|r| r.field(key).is_some_and(Value::truthy));
     let r = records.clone();
     host.function(format!("plugin.{id}.file"), move |token: Value| {
-        let Some(path) = path_of(&crate::auth::text(&token)).filter(|_| may(&r, "files_read")) else {
+        let Some(path) = path_of(&crate::host_util::text(&token)).filter(|_| may(&r, "files_read")) else {
             return Value::Nil;
         };
         let name = path.rsplit('/').next().unwrap_or(&path).to_string();
@@ -100,7 +100,7 @@ pub fn serve(host: &ScriptHost, id: &str, records: &Shared) {
     });
     let r = records.clone();
     host.function(format!("plugin.{id}.block"), move |token: Value| {
-        match block_of(&crate::auth::text(&token)) {
+        match block_of(&crate::host_util::text(&token)) {
             Some(block) if may(&r, "blocks_read") => block,
             _ => Value::Nil,
         }
@@ -120,7 +120,7 @@ mod tests {
         assert_eq!(path_of(&a).as_deref(), Some("/Users/ada/secret/plan.md"));
         assert_eq!(path_of("/Users/ada/secret/plan.md"), None);
         let b = block(&Value::from("x^2"));
-        assert_eq!(block_of(&b).map(|v| crate::auth::text(&v)).as_deref(), Some("x^2"));
+        assert_eq!(block_of(&b).map(|v| crate::host_util::text(&v)).as_deref(), Some("x^2"));
     }
 
     #[test]

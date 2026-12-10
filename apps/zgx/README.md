@@ -4,8 +4,8 @@ Zeronium's desktop app, built on [zgx](https://zgx.zeron.sh). The interface is
 Luau (`ui/`): it hot-reloads as it is saved, keeping its state, so most work
 never rebuilds Rust. The Rust host (`src/main.rs`) makes windows, registers
 fonts, answers the scripts' actions, and speaks to a Zeronium engine
-(`src/engine/`), which owns the account, this machine's agents, plugins, and
-GitHub for Cloud.
+(`src/engine/`), which owns the local workspace, this machine's agents, plugins, and
+direct P2P device pairing.
 
 Subsystem guides: [Composer](docs/composer.md) · [Plugins](docs/plugins.md) ·
 [Templates](docs/templates.md) · [Themes](docs/themes.md) · [i18n](docs/i18n.md).
@@ -55,30 +55,26 @@ zgx collects the scripts' garbage itself as the window goes idle
 All the ways in:
 
 ```sh
-cargo run --release                 # the intro over the desktop, decoding into sign-in
+cargo run --release                 # the intro over the desktop, decoding into onboarding or main
 cargo run --release -- intro        # the same
-cargo run --release -- onboarding   # setup alone, in its window, from sign-in
+cargo run --release -- onboarding   # setup alone, in its window
 cargo run --release -- main         # the main window: sessions, chats, files
 cargo run --release -- gallery      # the design system, dark and light side by side
-ZERONIUM_ZGX_STEP=agents cargo run --release -- onboarding
+ZERONIUM_ZGX_STEP=providers cargo run --release -- onboarding
 cargo run --release -- gallery --inspect   # devtools for `zgx inspect` / its MCP
 ```
 
-A launch signed in goes straight to setup, and once setup has been finished
-on this machine (its "Open Zeronium"), to the main window; finishing setup opens it
-too. Signed out, or new, it's the intro and setup again.
+Once setup has been finished on this machine (its "Open Zeronium"), launches go
+straight to the main window.
 
 ### The engine
 
-Sign-in, Your agents and Connect GitHub are the engine's, over its local
-IPC: the engine keeps the session (zgx keeps none of its own), finds the
-agents and runs their sign-ins, and runs GitHub's device flow. Dev builds use
-the staging engine, port 27871 with its data in `~/.zeronium-staging`
-(`scripts/staging-app.sh`'s): one already running is used as it is,
-otherwise zgx starts `target/debug/zeronium-engine` from this checkout's root
-(`cargo build -p zeronium --bin zeronium-engine` there first), detached, against
-zgx's edge and sign-in client. Signing in restarts it once, to sync. Dev builds
-never touch the production engine unless explicitly requested
+Local sessions, agent accounts, plugins, and peer-to-peer devices are owned by the
+engine over local IPC. Dev builds use the staging engine on port 27871 with its
+data in `~/.zeronium-staging` (`scripts/staging-app.sh`): one already running is
+used as it is, otherwise zgx starts `target/debug/zeronium-engine` from this
+checkout's root (`cargo build -p zeronium --bin zeronium-engine` there first),
+detached. Dev builds never touch the production engine unless explicitly requested
 (`ZERONIUM_ZGX_ENGINE_PRODUCTION=1`): ports 27654/27655, `~/.zeronium`,
 `~/.comet-native`, and `%LOCALAPPDATA%\Zeronium` are refused by default.
 

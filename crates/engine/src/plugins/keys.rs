@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -60,136 +59,6 @@ pub trait KeyDirectory: Send + Sync + 'static {
     async fn register(&self, key: &str, device_id: &str, proof: &str, step_up: Option<&str>) -> Result<(), RegisterError>;
     async fn revoke(&self, key: &str) -> Result<(), String>;
     async fn keys_since(&self, since: i64) -> Result<(Vec<KeyRow>, i64), String>;
-}
-
-pub struct EdgeDirectory {
-    url: String,
-    token: Arc<dyn zeronium_rpc::TokenSource>,
-    http: reqwest::Client,
-}
-
-impl EdgeDirectory {
-    pub fn new(url: &str, token: Arc<dyn zeronium_rpc::TokenSource>) -> Self {
-        Self {
-            url: url.trim_end_matches('/').to_owned(),
-            token,
-            http: reqwest::Client::builder()
-                .timeout(HTTP_TIMEOUT)
-                .build()
-                .unwrap_or_else(|_| reqwest::Client::new()),
-        }
-    }
-}
-
-#[derive(Deserialize)]
-struct LookupReply {
-    #[serde(default)]
-    username: Option<String>,
-    #[serde(default)]
-    mine: bool,
-    #[serde(default)]
-    revoked: bool,
-    #[serde(default)]
-    verified: Option<bool>,
-}
-
-#[async_trait]
-impl KeyDirectory for EdgeDirectory {
-    async fn lookup(&self, key: &str) -> Result<Lookup, String> {
-        let token = self.token.token().await.map_err(|e| e.to_string())?;
-        let response = self
-            .http
-            .get(format!("{}/plugin-keys/{key}", self.url))
-            .bearer_auth(token)
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
-        match response.status().as_u16() {
-            404 => Ok(Lookup::Unknown),
-            200 => {
-                let reply: LookupReply = response.json().await.map_err(|e| e.to_string())?;
-                Ok(Lookup::Found {
-                    username: reply.username,
-                    mine: reply.mine,
-                    revoked: reply.revoked,
-                    verified: reply.verified,
-                })
-            }
-            status => Err(format!("plugin-keys lookup: HTTP {status}")),
-        }
-    }
-
-    async fn register(&self, key: &str, device_id: &str, proof: &str, step_up: Option<&str>) -> Result<(), RegisterError> {
-        let token = self
-            .token
-            .token()
-            .await
-            .map_err(|e| RegisterError::Other(e.to_string()))?;
-        let response = self
-            .http
-            .post(format!("{}/plugin-keys", self.url))
-            .bearer_auth(token)
-            .json(&match step_up {
-                Some(ticket) => serde_json::json!({ "key": key, "deviceId": device_id, "proof": proof, "stepUp": ticket }),
-                None => serde_json::json!({ "key": key, "deviceId": device_id, "proof": proof }),
-            })
-            .send()
-            .await
-            .map_err(|e| RegisterError::Other(e.to_string()))?;
-        let status = response.status().as_u16();
-        if (200..300).contains(&status) {
-            return Ok(());
-        }
-        let body: serde_json::Value = response.json().await.unwrap_or_default();
-        let code = body
-            .get("error")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default();
-        Err(match (status, code) {
-            (409, "key_revoked") => RegisterError::Revoked,
-            (409, _) => RegisterError::Taken,
-            (403, "step_up_required") => RegisterError::StepUp,
-            _ => RegisterError::Other(format!("plugin-keys register: HTTP {status} {code}")),
-        })
-    }
-
-    async fn revoke(&self, key: &str) -> Result<(), String> {
-        let token = self.token.token().await.map_err(|e| e.to_string())?;
-        let response = self
-            .http
-            .delete(format!("{}/plugin-keys/{key}", self.url))
-            .bearer_auth(token)
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
-        match response.status().as_u16() {
-            200..=299 | 404 => Ok(()),
-            status => Err(format!("plugin-keys revoke: HTTP {status}")),
-        }
-    }
-
-    async fn keys_since(&self, since: i64) -> Result<(Vec<KeyRow>, i64), String> {
-        #[derive(Deserialize)]
-        struct Reply {
-            #[serde(default)]
-            keys: Vec<KeyRow>,
-            #[serde(default)]
-            now: i64,
-        }
-        let token = self.token.token().await.map_err(|e| e.to_string())?;
-        let response = self
-            .http
-            .get(format!("{}/plugin-keys?since={since}", self.url))
-            .bearer_auth(token)
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
-        if !response.status().is_success() {
-            return Err(format!("plugin-keys list: HTTP {}", response.status().as_u16()));
-        }
-        let reply: Reply = response.json().await.map_err(|e| e.to_string())?;
-        Ok((reply.keys, reply.now))
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -270,7 +139,7 @@ impl KeyCache {
 
     pub fn save(&self, data_dir: &Path) {
         let bytes = serde_json::to_vec_pretty(self).unwrap_or_default();
-        if let Err(err) = crate::runner::write_private_atomic(&data_dir.join(CACHE_FILE), &bytes) {
+        if let Err(err) = crate::write_private_atomic(&data_dir.join(CACHE_FILE), &bytes) {
             tracing::warn!(error = %err, "plugins: couldn't save the key cache");
         }
     }
@@ -329,7 +198,7 @@ impl Registration {
     pub fn save(&self, data_dir: &Path) {
         let bytes = serde_json::to_vec_pretty(self).unwrap_or_default();
         if let Err(err) =
-            crate::runner::write_private_atomic(&data_dir.join(REGISTRATION_FILE), &bytes)
+            crate::write_private_atomic(&data_dir.join(REGISTRATION_FILE), &bytes)
         {
             tracing::warn!(error = %err, "plugins: couldn't save the key registration");
         }
@@ -361,7 +230,7 @@ fn save_owed(data_dir: &Path, owed: &[OwedRevoke]) {
         return;
     }
     let bytes = serde_json::to_vec_pretty(owed).unwrap_or_default();
-    if let Err(err) = crate::runner::write_private_atomic(&path, &bytes) {
+    if let Err(err) = crate::write_private_atomic(&path, &bytes) {
         tracing::warn!(error = %err, "plugins: couldn't keep a key to revoke");
     }
 }
@@ -644,7 +513,7 @@ pub fn set_watermark(data_dir: &Path, account: &str, at: i64) {
         .unwrap_or_default();
     map.insert(account.to_owned(), at);
     let bytes = serde_json::to_vec_pretty(&map).unwrap_or_default();
-    let _ = crate::runner::write_private_atomic(&data_dir.join(WATERMARK_FILE), &bytes);
+    let _ = crate::write_private_atomic(&data_dir.join(WATERMARK_FILE), &bytes);
 }
 
 pub const FIRST_LOOK_MS: i64 = 24 * 60 * 60 * 1000;

@@ -14,36 +14,28 @@
 - **Windows** — `zeronium-<version>-windows-x86_64-setup.exe`
 - **Linux** — `zeronium-<version>-linux-<arch>.tar.gz` を展開し、中の `install.sh` を実行
 
-アカウントもネットワーク接続も不要で、セッションはお使いのデバイスに保存されます。デスクトップアプリは [zgx](https://zgx.zeron.sh)（プラグイン・テンプレート・テーマに対応したネイティブ Rust ＋ ホットリロード対応 Luau UI）で構築されており、自動でアップデートされます。
+アカウントもネットワーク接続も不要で、セッションはお使いのデバイスに保存されます。デスクトップアプリは [zgx](https://zgx.zeron.sh)（プラグイン・テンプレート・テーマに対応したネイティブ Rust ＋ ホットリロード対応 Luau UI）で構築されています。
 
 ## ヘッドレス実行（CLI）
 
-サーバーなど、ディスプレイのないマシン向けです。たとえば、ノートパソコンを閉じたあともエージェントを動かし続ける VPS に使えます。Linux のみ対応しています。
+サーバーなど、ディスプレイのないマシン向けです。[GitHub Releases](https://github.com/srpiroliro/zeronium/releases/latest) から Linux 向けパッケージをダウンロードして `install.sh` を実行するか、`cargo build --release -p zeronium` でビルドできます。
 
 ```bash
-curl -fsSL https://zeronium.sh/install.sh | sh
-zeronium status
-```
-
-インストーラーはエンジンをバックグラウンドサービスとして起動し、再起動後も自動的に立ち上がります。
-
-```bash
-zeronium status      # ローカル/同期モードとエンジンの状態を確認
-zeronium update      # 最新版にアップデート
+zeronium status      # ローカル/P2P モードとエンジンの状態を確認
 zeronium daemon start|stop|restart|status
 ```
 
-## 複数デバイス間の同期（任意）
+## 複数デバイス間の同期（直接 P2P）
 
-サインインすると、あるデバイスで起動したエージェントを別のデバイスから確認したり操作したりできます。
+中央サーバーやアカウントなしで、LAN または Tailscale 経由でデバイス同士を直接ペアリング（mTLS QUIC / TLS over TCP）できます。
 
 ```bash
-zeronium daemon stop
-zeronium login        # ローカル専用モードに戻すには zeronium logout
-zeronium daemon start
+zeronium pair                    # ペアリング用 URI / QR コードを生成
+zeronium peer add <pairing-uri>  # 別のデバイスを直接ペアリング
+zeronium peer list
 ```
 
-同じアカウントにサインインしたデバイスは、互いのワークスペースのファイルを読み書きできます。信頼できるデバイスでのみサインインしてください。既存のローカルセッションがアップロードされることはありません。
+ペアリングしたデバイスは互いのワークスペースのファイルを読み書きできるため、信頼できるデバイスのみをペアリングしてください。ローカルセッションが外部サーバーへアップロードされることはありません。
 
 ## スポンサー
 
