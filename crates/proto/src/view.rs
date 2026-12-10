@@ -1100,6 +1100,7 @@ mod input_outcome_tests {
             header: header.into(),
             question: text.into(),
             options: options.iter().map(|o| (*o).to_owned()).collect(),
+            option_descriptions: Vec::new(),
             multi_select: false,
             prefill: None,
             multiline: false,

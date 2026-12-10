@@ -322,6 +322,7 @@ fn question_chip_reads_what_was_answered() {
         header: header.into(),
         question: format!("{header}?"),
         options: vec!["Deep dive".into(), "Table".into()],
+        option_descriptions: Vec::new(),
         multi_select: false,
         prefill: None,
         multiline: false,

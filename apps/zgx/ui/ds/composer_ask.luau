@@ -13,13 +13,16 @@ export type Question = {
 	text: string,
 	options: { Option },
 	multi: boolean?,
+	prefill: string?,
 	page: number?,
 	pages: number?,
 }
 export type QuestionProps = {
 	question: Question,
 	chosen: State<{ [string]: boolean }>,
+	custom_active: (() -> boolean)?,
 	on_pick: ((value: string) -> ())?,
+	on_submit: (() -> ())?,
 	on_close: (() -> ())?,
 	closes_on_escape: (() -> boolean)?,
 }
@@ -86,6 +89,9 @@ M.Question = ui.component(function(props: QuestionProps): Node
 	local q = props.question
 	local chosen = props.chosen
 	local function picked(v: string): boolean
+		if not q.multi and props.custom_active and props.custom_active() then
+			return false
+		end
 		return chosen:get()[v] == true
 	end
 	local rows: { Node } = {}
@@ -123,8 +129,19 @@ M.Question = ui.component(function(props: QuestionProps): Node
 					end
 				end,
 				on_key = function(e)
-					if e.key == " " or e.key == "Enter" then
+					if e.key == " " then
 						if props.on_pick then
+							props.on_pick(o.value)
+						end
+						return true
+					end
+					if e.key == "Enter" then
+						if q.multi and props.on_submit then
+							if not picked(o.value) and props.on_pick then
+								props.on_pick(o.value)
+							end
+							props.on_submit()
+						elseif props.on_pick then
 							props.on_pick(o.value)
 						end
 						return true
@@ -196,7 +213,9 @@ M.Question = ui.component(function(props: QuestionProps): Node
 				then ui.text { locale.t("ds.composer_ask.multi"), text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.tertiary" }
 				else nil,
 		},
-		ui.column { w_full = true, gap = "$zeronium.space.hair", role = if q.multi then "group" else "radiogroup", label = q.text, table.unpack(rows) },
+		if #rows > 0
+			then ui.column { w_full = true, gap = "$zeronium.space.hair", role = if q.multi then "group" else "radiogroup", label = q.text, table.unpack(rows) }
+			else nil,
 	}
 end)
 

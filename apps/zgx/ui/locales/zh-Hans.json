@@ -648,6 +648,8 @@
       "listening": "正在听取",
       "placeholder": {
         "answer_picked": "输入自己的回答，或留空以使用所选选项",
+        "answer_multi_picked": "添加自定义回答，或留空以使用所选选项",
+        "answer_text": "输入你的回答…",
         "answer": "输入自己的回答，或选择上方的选项",
         "instead": "或说明要改做什么…",
         "default": "想做什么都可以…"

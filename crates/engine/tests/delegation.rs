@@ -87,6 +87,7 @@ async fn play(
             } else {
                 vec!["main".into(), "next".into()]
             },
+            option_descriptions: Vec::new(),
             multi_select: false,
             prefill: None,
             multiline: false,

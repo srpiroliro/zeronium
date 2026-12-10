@@ -23,7 +23,9 @@ For parallel work, start every chat before waiting on any: `create_chats` or `se
 \n\
 Where `show_visual` is offered and a chart, table, diagram, dashboard, or 3D view would say \
 more than prose, show one with it before your final reply, and don't restate it there. Show \
-an image file with `show_image`.";
+an image file with `show_image`. When you need the person to pick among options or answer a \
+clarifying question and you don't already have a native interactive question tool, use `ask_user` \
+so an interactive form appears in their composer instead of plain text bullets.";
 
 const WAITS_ON_BACKGROUND: &str = "\n\n\
 Before ending a turn while background work you'll come back to is still running (tests, a \
@@ -61,6 +63,7 @@ pub fn cli_instructions(
                  - `zeronium_discover` / `zeronium_call` with `{ \"kind\": \"mcp\", \"server\"?, \"tool\"?, \"arguments\"? }` — discover and call external MCP server tools\n\
                  Chats are named by id, unique id prefix, or exact title; `whoami` gives yours. \
                  Show charts, tables, diagrams, dashboards, or 3D views with `show_visual` (inspect its schema first) and image files with `show_image`, before your final reply. \
+                 When you need the person to pick among options or answer a clarifying question and you don't already have a native interactive question tool, use `ask_user` so an interactive form appears in their composer. \
                  The legacy `zeronium` MCP tools (`mcp__zeronium__*`) have been replaced by `zeronium_discover` and `zeronium_call` above — the server has not disconnected.",
             )
         } else {
@@ -72,6 +75,7 @@ pub fn cli_instructions(
                  Connected external MCP servers are attached directly as approval-gated MCP tools — call those tools directly rather than through `zeronium_call`.\n\
                  Chats are named by id, unique id prefix, or exact title; `whoami` gives yours. \
                  Show charts, tables, diagrams, dashboards, or 3D views with `show_visual` (inspect its schema first) and image files with `show_image`, before your final reply. \
+                 When you need the person to pick among options or answer a clarifying question and you don't already have a native interactive question tool, use `ask_user` so an interactive form appears in their composer. \
                  The legacy `zeronium` MCP tools (`mcp__zeronium__*`) have been replaced by `zeronium_discover` and `zeronium_call` above — the server has not disconnected.",
             )
         }
@@ -84,6 +88,7 @@ pub fn cli_instructions(
              - `zeronium mcp servers` / `zeronium mcp tools [server] [--search <q>]` / `zeronium mcp schema <server> <tool>` / `zeronium mcp call <server> <tool> --stdin` — discover and call external MCP server tools\n\
              Chats are named by id, unique id prefix, or exact title; `whoami` gives yours. \
              Show charts, tables, diagrams, dashboards, or 3D views with `show_visual` (inspect its schema first) and image files with `show_image`, before your final reply. \
+             When you need the person to pick among options or answer a clarifying question and you don't already have a native interactive question tool, use `ask_user` so an interactive form appears in their composer. \
              The legacy `zeronium` MCP server (`mcp__zeronium__*` tools) has been replaced by the `zeronium` CLI above — it has not disconnected. If earlier turns in this chat called `zeronium` MCP tools, run `zeronium tool ...` or `zeronium mcp ...` in your shell instead.",
         )
     };

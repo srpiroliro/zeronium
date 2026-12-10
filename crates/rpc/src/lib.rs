@@ -204,6 +204,7 @@ pub mod methods {
     pub const READ_CHAT_IMAGE_CHUNK: &str = "ReadChatImageChunk";
     pub const PUBLISH_VISUAL: &str = "PublishVisual";
     pub const PUBLISH_IMAGE: &str = "PublishImage";
+    pub const ASK_USER: &str = "AskUser";
     pub const FETCH_TOOL_BLOB: &str = "FetchToolBlob";
     pub const UPDATE_STATUS: &str = "UpdateStatus";
     pub const APPLY_UPDATE: &str = "ApplyUpdate";
@@ -430,6 +431,7 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::QUEUE_COMMAND
             | methods::PUBLISH_VISUAL
             | methods::PUBLISH_IMAGE
+            | methods::ASK_USER
             | methods::AWAIT_BACKGROUND
             | methods::REGISTER_DELEGATED_TASK
             | methods::UPDATE_DELEGATED_TASK

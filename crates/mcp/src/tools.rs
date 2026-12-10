@@ -309,6 +309,52 @@ fn catalog() -> Vec<ToolDef> {
         });
     }
     tools.push(ToolDef {
+        name: ASK_USER,
+        description: ASK_USER_DESCRIPTION,
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "questions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 10,
+                    "description": "One or more questions to display interactively in the user's composer.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": { "type": "string", "description": "Optional stable identifier for this question." },
+                            "header": { "type": "string", "description": "Short label shown above the question (e.g. 'Branch', 'Deploy target'). Defaults to 'Question'." },
+                            "question": { "type": "string", "description": "The full question text to ask the user." },
+                            "options": {
+                                "type": "array",
+                                "maxItems": 20,
+                                "description": "Selectable answer choices (strings or `{ label, description }` objects). Omit or leave empty for free-text input. Do not add an 'Other' option — the composer always lets the user type a custom answer.",
+                                "items": {
+                                    "oneOf": [
+                                        { "type": "string" },
+                                        {
+                                            "type": "object",
+                                            "properties": {
+                                                "label": { "type": "string" },
+                                                "description": { "type": "string" }
+                                            },
+                                            "required": ["label"]
+                                        }
+                                    ]
+                                }
+                            },
+                            "multi_select": { "type": "boolean", "default": false, "description": "Allow selecting multiple options." },
+                            "prefill": { "type": "string", "description": "Optional pre-filled text in the answer input." },
+                            "multiline": { "type": "boolean", "default": false, "description": "Hint that a longer multi-line free-text response is expected." }
+                        },
+                        "required": ["question"]
+                    }
+                }
+            },
+            "required": ["questions"]
+        }),
+    });
+    tools.push(ToolDef {
         name: SHOW_VISUAL,
         description: SHOW_VISUAL_DESCRIPTION,
         input_schema: json!({
@@ -435,6 +481,15 @@ struct ZeroniumCallArgs {
     #[serde(default)]
     arguments: Value,
 }
+
+const ASK_USER: &str = "ask_user";
+
+const ASK_USER_DESCRIPTION: &str = "\
+Ask the person one or more interactive questions in this chat's composer (selectable options and/or \
+custom typed answer) and wait for their response. Prefer this over writing numbered bullet lists \
+in prose whenever you want the person to choose among concrete options, confirm a decision, or fill \
+in a few clarifying details. Do not add an 'Other' option — the composer always includes a custom \
+answer input. Put a recommended choice first when appropriate.";
 
 const SHOW_VISUAL: &str = "show_visual";
 
@@ -714,6 +769,39 @@ struct WaitOnBackgroundArgs {
     task_ids: Vec<String>,
     #[serde(default)]
     waiting: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum AskOptionInput {
+    Text(String),
+    Detailed {
+        label: String,
+        #[serde(default)]
+        description: Option<String>,
+    },
+}
+
+#[derive(Deserialize)]
+struct AskQuestionInput {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    header: String,
+    question: String,
+    #[serde(default)]
+    options: Vec<AskOptionInput>,
+    #[serde(default, alias = "multiSelect")]
+    multi_select: bool,
+    #[serde(default)]
+    prefill: Option<String>,
+    #[serde(default)]
+    multiline: bool,
+}
+
+#[derive(Deserialize)]
+struct AskUserArgs {
+    questions: Vec<AskQuestionInput>,
 }
 
 #[derive(Deserialize)]
@@ -1125,7 +1213,7 @@ impl Tools {
         tools
             .into_iter()
             .filter(|tool| match tool.name {
-                SHOW_VISUAL | SHOW_IMAGE => in_chat,
+                ASK_USER | SHOW_VISUAL | SHOW_IMAGE => in_chat,
                 WAIT_ON_BACKGROUND => waits,
                 mcp_servers::MCP_TOOLS | mcp_servers::MCP_CALL => has_pool,
                 _ => true,
@@ -1231,6 +1319,7 @@ impl Tools {
             "archive_chat" => self.archive_chat(parse(args)?).await,
             delegation::TASK_STATUS if self.has(name) => self.task_status(parse(args)?).await,
             delegation::CANCEL_TASK if self.has(name) => self.cancel_task(parse(args)?).await,
+            ASK_USER => self.ask_user(parse(args)?).await,
             SHOW_VISUAL => self.show_visual(parse(args)?).await,
             SHOW_IMAGE => self.show_image(parse(args)?).await,
             WAIT_ON_BACKGROUND => self.wait_on_background(parse(args)?).await,
@@ -2151,6 +2240,73 @@ impl Tools {
         Ok(json!({ "chatId": chat.id, "title": chat.title, "archived": archived }))
     }
 
+    async fn ask_user(&self, args: AskUserArgs) -> anyhow::Result<Value> {
+        let chat_id = self
+            .zeronium
+            .origin()
+            .chat_id
+            .clone()
+            .context("ask_user only works from an agent Zeronium launched in a chat")?;
+        if args.questions.is_empty() || args.questions.len() > 10 {
+            anyhow::bail!("ask_user requires 1 to 10 questions");
+        }
+        let questions: Vec<zeronium_proto::UserInputQuestion> = args
+            .questions
+            .into_iter()
+            .enumerate()
+            .map(|(ix, q)| {
+                let mut options = Vec::with_capacity(q.options.len());
+                let mut option_descriptions = Vec::with_capacity(q.options.len());
+                for opt in q.options {
+                    match opt {
+                        AskOptionInput::Text(label) => {
+                            options.push(label);
+                            option_descriptions.push(String::new());
+                        }
+                        AskOptionInput::Detailed { label, description } => {
+                            let desc = description
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|d| !d.is_empty() && *d != label)
+                                .unwrap_or("")
+                                .to_owned();
+                            options.push(label);
+                            option_descriptions.push(desc);
+                        }
+                    }
+                }
+                if option_descriptions.iter().all(String::is_empty) {
+                    option_descriptions.clear();
+                }
+                zeronium_proto::UserInputQuestion {
+                    id: if q.id.trim().is_empty() {
+                        format!("q{}", ix + 1)
+                    } else {
+                        q.id
+                    },
+                    header: q.header,
+                    question: q.question,
+                    options,
+                    option_descriptions,
+                    multi_select: q.multi_select,
+                    prefill: q.prefill,
+                    multiline: q.multiline,
+                    note: None,
+                }
+            })
+            .collect();
+        let _wait_guard = self.enter_blocking_wait();
+        self.zeronium
+            .call(
+                zeronium_rpc::methods::ASK_USER,
+                json!({
+                    "chatId": chat_id,
+                    "questions": questions,
+                }),
+            )
+            .await
+    }
+
     async fn show_visual(&self, args: ShowVisualArgs) -> anyhow::Result<Value> {
         let chat_id = self
             .zeronium
@@ -2742,6 +2898,34 @@ mod tests {
                       "status": "complete",
                       "parts": [{ "kind": "text", "id": "t", "text": "hello back" }] }
                 ]})),
+                methods::ASK_USER => {
+                    self.writes
+                        .lock()
+                        .unwrap()
+                        .push((method.to_owned(), params.clone()));
+                    let answers: Vec<Value> = params["questions"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|q| {
+                            let first = q["options"]
+                                .as_array()
+                                .and_then(|o| o.first())
+                                .and_then(Value::as_str)
+                                .unwrap_or("custom");
+                            json!({
+                                "questionId": q["id"],
+                                "question": q["question"],
+                                "labels": [first],
+                            })
+                        })
+                        .collect();
+                    RpcReply::Value(json!({
+                        "answered": true,
+                        "dismissed": false,
+                        "answers": answers,
+                    }))
+                }
                 methods::PUBLISH_VISUAL => {
                     self.writes
                         .lock()
@@ -2914,6 +3098,61 @@ mod tests {
         assert_eq!(method, methods::PUBLISH_VISUAL);
         assert_eq!(params["chatId"], "chat-alpha-1");
         assert_eq!(params["script"], "return ui.text 'chart'");
+    }
+
+    #[tokio::test]
+    async fn ask_user_is_offered_only_inside_a_chat_and_forwards_questions() {
+        let world = Arc::new(World::default());
+        let outside = tools(world.clone(), Origin::default());
+        assert!(!outside.has("ask_user"));
+        assert!(
+            outside
+                .call(
+                    "ask_user",
+                    json!({ "questions": [{ "question": "Proceed?", "options": ["Yes", "No"] }] })
+                )
+                .await
+                .is_err()
+        );
+
+        let inside = tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-alpha-1".into()),
+                device_id: Some("dev-local".into()),
+                ..Default::default()
+            },
+        );
+        assert!(inside.has("ask_user"));
+        let res = inside
+            .call(
+                "ask_user",
+                json!({
+                    "questions": [
+                        {
+                            "header": "Push strategy",
+                            "question": "How should I push?",
+                            "options": [
+                                { "label": "Fast-forward main", "description": "Push all commits to main" },
+                                "Worktree branch only"
+                            ]
+                        }
+                    ]
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res["answered"], true);
+        assert_eq!(res["answers"][0]["labels"], json!(["Fast-forward main"]));
+        let writes = world.writes.lock().unwrap();
+        let (method, params) = writes.last().unwrap();
+        assert_eq!(method, methods::ASK_USER);
+        assert_eq!(params["chatId"], "chat-alpha-1");
+        assert_eq!(params["questions"][0]["options"], json!(["Fast-forward main", "Worktree branch only"]));
+        assert_eq!(
+            params["questions"][0]["optionDescriptions"],
+            json!(["Push all commits to main", ""])
+        );
     }
 
     #[tokio::test]

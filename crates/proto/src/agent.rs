@@ -925,13 +925,15 @@ pub struct ToolDiff {
     pub total_deletions: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserInputQuestion {
     pub id: String,
     pub header: String,
     pub question: String,
     pub options: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub option_descriptions: Vec<String>,
     #[serde(default)]
     pub multi_select: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

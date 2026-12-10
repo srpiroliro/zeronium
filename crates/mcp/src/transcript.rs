@@ -306,6 +306,7 @@ mod tests {
             header: header.into(),
             question: format!("{header}?"),
             options: vec!["Deep dive".into()],
+            option_descriptions: Vec::new(),
             multi_select: false,
             prefill: None,
             multiline: false,

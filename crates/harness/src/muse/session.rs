@@ -781,20 +781,35 @@ impl Runner {
         let raw: Vec<Value> = params["questions"].as_array().cloned().unwrap_or_default();
         let questions: Vec<UserInputQuestion> = raw
             .iter()
-            .map(|q| UserInputQuestion {
-                note: None,
-                id: string(q, "id").into(),
-                header: string(q, "header").into(),
-                question: string(q, "question").into(),
-                options: q["options"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|o| o["label"].as_str().map(str::to_owned))
-                    .collect(),
-                multi_select: q["selection"]["mode"] == "multiple",
-                prefill: None,
-                multiline: false,
+            .map(|q| {
+                let mut options = Vec::new();
+                let mut descriptions = Vec::new();
+                for o in q["options"].as_array().into_iter().flatten() {
+                    if let Some(label) = o["label"].as_str() {
+                        let desc = o["description"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|d| !d.is_empty() && *d != label)
+                            .unwrap_or("")
+                            .to_owned();
+                        options.push(label.to_owned());
+                        descriptions.push(desc);
+                    }
+                }
+                if descriptions.iter().all(String::is_empty) {
+                    descriptions.clear();
+                }
+                UserInputQuestion {
+                    note: None,
+                    id: string(q, "id").into(),
+                    header: string(q, "header").into(),
+                    question: string(q, "question").into(),
+                    options,
+                    option_descriptions: descriptions,
+                    multi_select: q["selection"]["mode"] == "multiple",
+                    prefill: None,
+                    multiline: false,
+                }
             })
             .collect();
         let answers = (input)(questions.clone());
@@ -972,6 +987,7 @@ mod tests {
             header: "h".into(),
             question: "?".into(),
             options: vec!["Yes".into(), "No".into()],
+            option_descriptions: Vec::new(),
             multi_select: multi,
             prefill: None,
             multiline: false,

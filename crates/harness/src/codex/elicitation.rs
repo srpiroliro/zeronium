@@ -76,6 +76,7 @@ pub(super) fn form(params: &Value) -> Option<Form> {
                 message.to_owned()
             },
             options: vec!["Accept".into(), "Decline".into()],
+            option_descriptions: Vec::new(),
             prefill: None,
             multiline: false,
             multi_select: false,
@@ -117,6 +118,7 @@ pub(super) fn form(params: &Value) -> Option<Form> {
             header: header.clone(),
             question: text,
             options,
+            option_descriptions: Vec::new(),
             prefill: match (&kind, &default) {
                 (Kind::Text | Kind::Number { .. }, Some(Value::String(s))) => Some(s.clone()),
                 (Kind::Number { .. }, Some(Value::Number(n))) => Some(n.to_string()),

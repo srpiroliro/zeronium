@@ -508,6 +508,8 @@ return {
 	["ds.composer.allow"] = "Allow",
 	["ds.composer.listening"] = "Listening",
 	["ds.composer.placeholder.answer_picked"] = "Type your own answer, or leave this blank to use the selected option",
+	["ds.composer.placeholder.answer_multi_picked"] = "Add a custom answer, or leave this blank to use the selected options",
+	["ds.composer.placeholder.answer_text"] = "Type your answer…",
 	["ds.composer.placeholder.answer"] = "Type your own answer, or pick an option above",
 	["ds.composer.placeholder.instead"] = "Or say what to do instead…",
 	["ds.composer.placeholder.default"] = "Do anything…",

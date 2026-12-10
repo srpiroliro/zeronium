@@ -607,7 +607,12 @@ end
 stub.deny = function(id: string, request: string)
 	note(`deny:{id}:{request}`)
 end
-stub.answer = function() end
+stub.answer = function(id: string, request: string, answer: any)
+	local values = if type(answer) == "table" and type(answer.values) == "table" then table.concat(answer.values, ",") else ""
+	local typed = if type(answer) == "table" and type(answer.text) == "string" then answer.text else ""
+	note(`answer:{id}:{request}:{values}:{typed}`)
+	publish(id, { ask = ui.null })
+end
 local STEER_FAILS = ui.state("fixture_steer_fails", false)
 stub.queue = function(id: string, op: any, failed: (() -> ())?)
 	if op.op ~= "send" then
@@ -1008,6 +1013,30 @@ ui.command {
 						options = {
 							{ value = "main", label = "main", detail = "Straight onto the default branch." },
 							{ value = "fix", label = "A new branch", detail = "fix/render-loop, opened as a PR." },
+						},
+					},
+				},
+			})
+		end
+	end,
+}
+
+ui.command {
+	id = "ask_question_multi",
+	title = "The agent asks a multi-select question",
+	run = function()
+		if opened then
+			publish(opened, {
+				ask = {
+					request = "qm1",
+					kind = "question",
+					question = {
+						header = "Checks",
+						text = "Which checks should run?",
+						multi = true,
+						options = {
+							{ value = "unit", label = "Unit tests", detail = "Fast cargo test suite." },
+							{ value = "e2e", label = "End-to-end", detail = "Full engine integration suite." },
 						},
 					},
 				},

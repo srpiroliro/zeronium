@@ -99,6 +99,7 @@ impl Harness for HeldHarness {
                 header: "Choose".into(),
                 question: "which one?".into(),
                 options: vec!["a".into(), "b".into()],
+                option_descriptions: Vec::new(),
                 prefill: None,
                 multiline: false,
                 multi_select: false,

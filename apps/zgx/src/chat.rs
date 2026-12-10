@@ -4131,7 +4131,7 @@ impl View {
             "deny" if is_approval(&questions) => single(&questions, "No"),
             "deny" => Vec::new(),
             _ => {
-                let mut labels: Vec<String> = args
+                let selected: Vec<String> = args
                     .field("values")
                     .map(Value::list)
                     .unwrap_or_default()
@@ -4139,9 +4139,6 @@ impl View {
                     .map(text)
                     .collect();
                 let typed = args.field("text").map(text).unwrap_or_default();
-                if labels.is_empty() && !typed.trim().is_empty() {
-                    labels.push(typed.trim().to_owned());
-                }
                 let done = {
                     let mut slot = self.open.borrow_mut();
                     let open = slot.as_mut().ok_or("missing")?;
@@ -4150,7 +4147,12 @@ impl View {
                         open.answers.clear();
                     }
                     let page = open.answers.len();
-                    let qid = questions.get(page).and_then(|q| q["id"].as_str()).unwrap_or_default();
+                    let current = questions.get(page);
+                    let qid = current.and_then(|q| q["id"].as_str()).unwrap_or_default();
+                    let multi = current
+                        .and_then(|q| q["multiSelect"].as_bool())
+                        .unwrap_or(false);
+                    let labels = resolve_answer_labels(selected, &typed, multi);
                     open.answers.push((qid.to_owned(), labels));
                     open.answers.len() >= questions.len()
                 };
@@ -6944,6 +6946,21 @@ fn approval_parts<'a>(words: &'a str, note: Option<&str>) -> (Option<&'a str>, O
     (command, Some(detail))
 }
 
+fn resolve_answer_labels(mut selected: Vec<String>, typed: &str, multi: bool) -> Vec<String> {
+    let custom = typed.trim();
+    if custom.is_empty() {
+        return selected;
+    }
+    if multi {
+        if !selected.iter().any(|existing| existing == custom) {
+            selected.push(custom.to_owned());
+        }
+        selected
+    } else {
+        vec![custom.to_owned()]
+    }
+}
+
 fn ask_value(part: &Json, answered: usize) -> Option<Value> {
     let request = part["requestId"].as_str()?;
     let questions = part["questions"].as_array()?;
@@ -6971,12 +6988,25 @@ fn ask_value(part: &Json, answered: usize) -> Option<Value> {
     }
     let page = answered.min(questions.len().saturating_sub(1));
     let q = questions.get(page)?;
+    let descriptions = q["optionDescriptions"].as_array();
     let options: Vec<Value> = q["options"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(Json::as_str)
-        .map(|o| Value::record([("value", Value::from(o)), ("label", Value::from(o))]))
+        .enumerate()
+        .filter_map(|(ix, raw)| {
+            let o = raw.as_str()?;
+            let mut fields = vec![("value", Value::from(o)), ("label", Value::from(o))];
+            if let Some(detail) = descriptions
+                .and_then(|list| list.get(ix))
+                .and_then(Json::as_str)
+                .map(str::trim)
+                .filter(|d| !d.is_empty() && *d != o)
+            {
+                fields.push(("detail", Value::from(detail)));
+            }
+            Some(Value::record(fields))
+        })
         .collect();
     let mut question = vec![
         ("text", Value::from(q["question"].as_str().unwrap_or_default())),
@@ -6987,6 +7017,9 @@ fn ask_value(part: &Json, answered: usize) -> Option<Value> {
     ];
     if let Some(h) = q["header"].as_str().filter(|h| !h.is_empty()) {
         question.push(("header", Value::from(h)));
+    }
+    if let Some(p) = q["prefill"].as_str().filter(|p| !p.is_empty()) {
+        question.push(("prefill", Value::from(p)));
     }
     Some(Value::record([
         ("request", Value::from(request)),
@@ -10298,5 +10331,59 @@ mod approval_parts_tests {
         );
         let words = "Grok wants to modify a.rs. Allow it?";
         assert_eq!(approval_parts(words, None), (None, Some(words.to_owned())));
+    }
+
+    #[test]
+    fn custom_text_overrides_single_choice_and_extends_multi_choice() {
+        assert_eq!(
+            super::resolve_answer_labels(vec!["main".into()], "", false),
+            vec!["main"]
+        );
+        assert_eq!(
+            super::resolve_answer_labels(vec!["main".into()], "  custom branch  ", false),
+            vec!["custom branch"]
+        );
+        assert_eq!(
+            super::resolve_answer_labels(Vec::new(), "only custom", false),
+            vec!["only custom"]
+        );
+        assert_eq!(
+            super::resolve_answer_labels(
+                vec!["Unit".into(), "E2E".into()],
+                "Also clippy",
+                true
+            ),
+            vec!["Unit", "E2E", "Also clippy"]
+        );
+        assert_eq!(
+            super::resolve_answer_labels(vec!["Unit".into()], "Unit", true),
+            vec!["Unit"]
+        );
+    }
+
+    #[test]
+    fn ask_value_surfaces_option_descriptions_and_prefill() {
+        let part = json!({
+            "requestId": "req-1",
+            "questions": [{
+                "id": "q1",
+                "header": "Git push",
+                "question": "How should I push?",
+                "options": ["Fast-forward main", "Worktree only"],
+                "optionDescriptions": ["Push all commits", ""],
+                "prefill": "origin/main",
+                "multiSelect": false
+            }]
+        });
+        let value = super::ask_value(&part, 0).expect("question value");
+        let q = value.field("question").expect("question record");
+        assert_eq!(q.field("prefill").map(super::text).as_deref(), Some("origin/main"));
+        let opts = q.field("options").expect("options").list();
+        assert_eq!(opts.len(), 2);
+        assert_eq!(
+            opts[0].field("detail").map(super::text).as_deref(),
+            Some("Push all commits")
+        );
+        assert!(opts[1].field("detail").is_none());
     }
 }

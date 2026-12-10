@@ -62,6 +62,57 @@ fn release_deferred_inputs(
     *deferred = keep;
 }
 
+fn register_pending_input(
+    pending: &PendingInputs,
+    engine_tx: &mpsc::UnboundedSender<AgentEvent>,
+    turn_state: &Arc<Mutex<TurnState>>,
+    turn_for_input: &TurnControl,
+    questions: Vec<UserInputQuestion>,
+) -> oneshot::Receiver<Vec<UserInputAnswer>> {
+    let (mut tx, rx) = oneshot::channel();
+    let (answer_tx, answer_rx) = oneshot::channel();
+    let request_id = new_id();
+    {
+        let st = lock(turn_state);
+        // Prefer the harness's active turn generation when tracked so a question
+        // raised immediately by a preserved post-Stop steer (G+1) before drive_run
+        // processes Done(Interrupted) for G is tagged G+1 instead of G.
+        let harness_gen = turn_for_input.turn_gen();
+        let turn_gen = if harness_gen > 0 && turn_for_input.generation_scoped_stop() {
+            harness_gen.max(st.generation)
+        } else {
+            st.generation
+        };
+        lock(pending).insert(
+            request_id.clone(),
+            PendingInput {
+                turn_gen,
+                tx: answer_tx,
+            },
+        );
+    }
+    let _ = engine_tx.send(AgentEvent::InputRequested {
+        request_id: request_id.clone(),
+        questions,
+    });
+    let pending = pending.clone();
+    let engine_tx = engine_tx.clone();
+    tokio::spawn(async move {
+        tokio::select! {
+            answer = answer_rx => if let Ok(answer) = answer { let _ = tx.send(answer); },
+            _ = tx.closed() => {
+                if lock(&pending).remove(&request_id).is_some() {
+                    let _ = engine_tx.send(AgentEvent::InputResolved {
+                        request_id,
+                        answers: Some(Vec::new()),
+                    });
+                }
+            }
+        }
+    });
+    rx
+}
+
 fn drain_pending_inputs_up_to(
     pending: &PendingInputs,
     max_gen: u64,
@@ -1595,47 +1646,13 @@ impl SessionsEngine {
             let turn_state = turn_state.clone();
             let turn_for_input = turn.clone();
             Box::new(move |questions: Vec<UserInputQuestion>| {
-                let (mut tx, rx) = oneshot::channel();
-                let (answer_tx, answer_rx) = oneshot::channel();
-                let request_id = new_id();
-                {
-                    let st = lock(&turn_state);
-                    // Prefer the harness's active turn generation when tracked so a question
-                    // raised immediately by a preserved post-Stop steer (G+1) before drive_run
-                    // processes Done(Interrupted) for G is tagged G+1 instead of G.
-                    let harness_gen = turn_for_input.turn_gen();
-                    let turn_gen = if harness_gen > 0 && turn_for_input.generation_scoped_stop() {
-                        harness_gen.max(st.generation)
-                    } else {
-                        st.generation
-                    };
-                    lock(&pending).insert(
-                        request_id.clone(),
-                        PendingInput {
-                            turn_gen,
-                            tx: answer_tx,
-                        },
-                    );
-                }
-                let _ = engine_tx.send(AgentEvent::InputRequested {
-                    request_id: request_id.clone(),
+                register_pending_input(
+                    &pending,
+                    &engine_tx,
+                    &turn_state,
+                    &turn_for_input,
                     questions,
-                });
-                let pending = pending.clone();
-                let engine_tx = engine_tx.clone();
-                tokio::spawn(async move {
-                    tokio::select! {
-                        answer = answer_rx => if let Ok(answer) = answer { let _ = tx.send(answer); },
-                        _ = tx.closed() => {
-                            lock(&pending).remove(&request_id);
-                            let _ = engine_tx.send(AgentEvent::InputResolved {
-                                request_id,
-                                answers: Some(Vec::new()),
-                            });
-                        }
-                    }
-                });
-                rx
+                )
             })
         };
         let interrupt_token = CancellationToken::new();
@@ -2372,6 +2389,29 @@ impl SessionsEngine {
         lock(&self.inner.runs)
             .get(chat_id)
             .is_some_and(|h| h.engine_tx.send(event).is_ok())
+    }
+
+    pub fn request_input(
+        &self,
+        chat_id: &str,
+        questions: Vec<UserInputQuestion>,
+    ) -> Option<oneshot::Receiver<Vec<UserInputAnswer>>> {
+        let target = lock(&self.inner.runs).get(chat_id).map(|h| {
+            (
+                h.pending_inputs.clone(),
+                h.engine_tx.clone(),
+                h.turn_state.clone(),
+                h.turn.clone(),
+            )
+        });
+        let (pending, engine_tx, turn_state, turn) = target?;
+        Some(register_pending_input(
+            &pending,
+            &engine_tx,
+            &turn_state,
+            &turn,
+            questions,
+        ))
     }
 
     pub fn respond_input(

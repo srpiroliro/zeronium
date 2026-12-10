@@ -648,6 +648,8 @@
       "listening": "Listening",
       "placeholder": {
         "answer_picked": "Type your own answer, or leave this blank to use the selected option",
+        "answer_multi_picked": "Add a custom answer, or leave this blank to use the selected options",
+        "answer_text": "Type your answer…",
         "answer": "Type your own answer, or pick an option above",
         "instead": "Or say what to do instead…",
         "default": "Do anything…"

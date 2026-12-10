@@ -642,6 +642,13 @@ struct PublishImageParams {
     data: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AskUserParams {
+    chat_id: String,
+    questions: Vec<zeronium_proto::UserInputQuestion>,
+}
+
 fn no_turn_for_visual() -> RpcError {
     no_turn_for("show_visual")
 }
@@ -6124,6 +6131,106 @@ impl RpcService for EngineRpc {
                     "name": image.name,
                     "mimeType": image.mime_type,
                     "bytes": image.size,
+                }))
+            }
+            methods::ASK_USER => {
+                let p: AskUserParams = parse_params(params)?;
+                if p.questions.is_empty() || p.questions.len() > 10 {
+                    return Err(RpcError::BadParams(
+                        "questions must contain 1 to 10 items".into(),
+                    ));
+                }
+                let mut seen_ids = std::collections::HashSet::new();
+                let mut questions = Vec::with_capacity(p.questions.len());
+                for (index, mut q) in p.questions.into_iter().enumerate() {
+                    q.question = q.question.trim().chars().take(4000).collect();
+                    if q.question.is_empty() {
+                        return Err(RpcError::BadParams(format!(
+                            "question {} is empty",
+                            index + 1
+                        )));
+                    }
+                    let mut id: String = q.id.trim().chars().take(128).collect();
+                    if id.is_empty() || !seen_ids.insert(id.clone()) {
+                        id = format!("q{}", index + 1);
+                        while !seen_ids.insert(id.clone()) {
+                            id.push('_');
+                        }
+                    }
+                    q.id = id;
+                    let header: String = q.header.trim().chars().take(120).collect();
+                    q.header = if header.is_empty() {
+                        if questions.len() + 1 > 1 {
+                            format!("Question {}", index + 1)
+                        } else {
+                            "Question".into()
+                        }
+                    } else {
+                        header
+                    };
+                    if q.options.len() > 20 {
+                        return Err(RpcError::BadParams(format!(
+                            "question {} has too many options (max 20)",
+                            index + 1
+                        )));
+                    }
+                    let mut options = Vec::with_capacity(q.options.len());
+                    let mut descriptions = Vec::with_capacity(q.options.len());
+                    for (opt_ix, raw_opt) in q.options.into_iter().enumerate() {
+                        let label: String = raw_opt.trim().chars().take(512).collect();
+                        if label.is_empty() {
+                            continue;
+                        }
+                        let desc = q
+                            .option_descriptions
+                            .get(opt_ix)
+                            .map(|d| d.trim().chars().take(512).collect::<String>())
+                            .filter(|d| !d.is_empty() && *d != label)
+                            .unwrap_or_default();
+                        options.push(label);
+                        descriptions.push(desc);
+                    }
+                    if descriptions.iter().all(String::is_empty) {
+                        descriptions.clear();
+                    }
+                    q.options = options;
+                    q.option_descriptions = descriptions;
+                    q.prefill = q
+                        .prefill
+                        .map(|s| s.chars().take(4000).collect::<String>())
+                        .filter(|s| !s.is_empty());
+                    q.note = None;
+                    questions.push(q);
+                }
+                let rx = self
+                    .sessions
+                    .request_input(&p.chat_id, questions.clone())
+                    .ok_or_else(|| no_turn_for("ask_user"))?;
+                let answers = rx.await.unwrap_or_default();
+                let dismissed = answers.is_empty();
+                let mapped: Vec<serde_json::Value> = if dismissed {
+                    Vec::new()
+                } else {
+                    questions
+                        .iter()
+                        .map(|q| {
+                            let labels: Vec<String> = answers
+                                .iter()
+                                .find(|a| a.question_id == q.id)
+                                .map(|a| a.labels.clone())
+                                .unwrap_or_default();
+                            serde_json::json!({
+                                "questionId": q.id,
+                                "question": q.question,
+                                "labels": labels,
+                            })
+                        })
+                        .collect()
+                };
+                RpcReply::value(&serde_json::json!({
+                    "answered": !dismissed,
+                    "dismissed": dismissed,
+                    "answers": mapped,
                 }))
             }
             methods::FETCH_TOOL_BLOB => {

@@ -951,7 +951,7 @@ return ui.component(function(props: Props): Node
 			return
 		end
 		local values: { string } = {}
-		if props.chosen then
+		if props.chosen and (q.multi or not has_text()) then
 			for _, o in q.options do
 				if props.chosen:peek()[o.value] then
 					table.insert(values, o.value)
@@ -962,6 +962,46 @@ return ui.component(function(props: Props): Node
 			props.on_answer({ values = values, text = value:peek() })
 		end
 		value:set("")
+	end
+	local single_advance: (() -> ())? = nil
+	local function cancel_single_advance()
+		if single_advance then
+			single_advance()
+			single_advance = nil
+		end
+	end
+	local last_prefill_key: string? = nil
+	ui.effect(function()
+		local q = question()
+		cancel_single_advance()
+		if q then
+			local key = `{q.text}:{q.page or 1}:{q.prefill or ""}`
+			if key ~= last_prefill_key then
+				last_prefill_key = key
+				if q.prefill and q.prefill ~= "" and not has_text() then
+					value:set(q.prefill)
+				end
+			end
+		else
+			last_prefill_key = nil
+		end
+		return cancel_single_advance
+	end)
+	local function pick_option(v: string)
+		cancel_single_advance()
+		local q = question()
+		if props.on_pick then
+			props.on_pick(v)
+		end
+		if q and not q.multi then
+			if has_text() then
+				value:set("")
+			end
+			single_advance = ui.after(180, function()
+				single_advance = nil
+				answer()
+			end)
+		end
 	end
 	local function send()
 		if spoken and spoken.before_send() then
@@ -1641,8 +1681,15 @@ return ui.component(function(props: Props): Node
 				return ask.Question {
 					question = q,
 					chosen = props.chosen or ui.use_state({} :: { [string]: boolean }),
-					on_pick = props.on_pick,
-					on_close = props.on_close_question,
+					custom_active = has_text,
+					on_pick = pick_option,
+					on_submit = answer,
+					on_close = function()
+						cancel_single_advance()
+						if props.on_close_question then
+							props.on_close_question()
+						end
+					end,
 					closes_on_escape = function()
 						return (q.page or 1) <= 1 and not can_answer()
 					end,
@@ -1658,8 +1705,15 @@ return ui.component(function(props: Props): Node
 	}
 
 	local function placeholder(): string
-		if question() then
-			return locale.s(if picked() > 0 then "ds.composer.placeholder.answer_picked" else "ds.composer.placeholder.answer")
+		local q = question()
+		if q then
+			if #q.options == 0 then
+				return locale.s("ds.composer.placeholder.answer_text")
+			end
+			if picked() > 0 then
+				return locale.s(if q.multi then "ds.composer.placeholder.answer_multi_picked" else "ds.composer.placeholder.answer_picked")
+			end
+			return locale.s("ds.composer.placeholder.answer")
 		elseif approval() then
 			return locale.s("ds.composer.placeholder.instead")
 		end
@@ -1885,7 +1939,12 @@ return ui.component(function(props: Props): Node
 						spoken.on_caret()
 					end
 					else m.on_caret,
-				on_change = if spoken then spoken.on_change else nil,
+				on_change = function()
+					cancel_single_advance()
+					if spoken then
+						spoken.on_change()
+					end
+				end,
 				on_focus = function()
 					m.on_focus(true)
 					if spoken and spoken.on_focus then
@@ -1930,12 +1989,13 @@ return ui.component(function(props: Props): Node
 						local d = string.match(e.key, "^(%d)$")
 						if d and not has_text() and not e.cmd and not e.ctrl and not e.alt then
 							local o = q.options[tonumber(d) :: number]
-							if o and props.on_pick then
-								props.on_pick(o.value)
+							if o then
+								pick_option(o.value)
 							end
 							return true
 						end
 						if e.key == "Escape" then
+							cancel_single_advance()
 							if (q.page or 1) > 1 and props.on_back then
 								props.on_back()
 							elseif not can_answer() and props.on_close_question then

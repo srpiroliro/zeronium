@@ -12,6 +12,7 @@ SETS=""
 PROMPT_AUTH=0
 EMPTY=0
 REJECT_MODE=0
+HAS_ELICIT_FORM=0
 CURRENT=$OPTIONS
 exec 3>&1
 ask() {
@@ -31,6 +32,7 @@ while read -r line; do
   has "$line" '"id":' || continue
   id=$(rid "$line")
   if has "$line" '"method":"initialize"'; then
+    if has "$line" '"elicitation":{"form":{}}'; then HAS_ELICIT_FORM=1; fi
     emit "{\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true},\"authMethods\":[{\"id\":\"oauth-personal\",\"name\":\"Log in with Google\"}]}}"
   elif has "$line" '"method":"session/new"'; then
     if [ -n "${FAKE_AGY_STALE_LOGIN:-}" ]; then
@@ -103,6 +105,21 @@ while read -r line; do
     if [ "$EMPTY" -eq 1 ]; then
       emit "{\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}"
       continue
+    fi
+    if has "$line" 'ask-elicitation'; then
+      [ "$HAS_ELICIT_FORM" -eq 1 ] || exit 14
+      emit >&3 '{"id":"elicit-1","method":"elicitation/create","params":{"sessionId":"agy-1","mode":"form","message":"The agent has 2 questions.","requestedSchema":{"type":"object","properties":{"q1":{"type":"string","title":"How should I push?","oneOf":[{"const":"1","title":"Fast-forward main"},{"const":"2","title":"Worktree only"}]},"q1_other":{"type":"string","title":"Other"},"q2":{"type":"array","title":"Which suites?","items":{"anyOf":[{"const":"1","title":"Unit"},{"const":"2","title":"E2E"}]}},"q2_other":{"type":"string","title":"Other"}}}}}'
+      read -r ans || exit 1
+      emit "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"agy-1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"elicit:$(printf '%s' "$ans" | sed 's/"/\\"/g')\"}}}}"
+      emit "{\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}"
+      exit 0
+    fi
+    if has "$line" 'ask-interaction'; then
+      emit >&3 '{"id":"int-1","method":"session/request_permission","params":{"sessionId":"agy-1","toolCall":{"toolCallId":"interaction_9960062f","status":"pending","title":"Which target?"},"options":[{"optionId":"1","name":"Staging","kind":"allow_once"},{"optionId":"2","name":"Production","kind":"allow_once"}]}}'
+      read -r ans || exit 1
+      emit "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"agy-1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"interaction:$(printf '%s' "$ans" | sed 's/"/\\"/g')\"}}}}"
+      emit "{\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}"
+      exit 0
     fi
     if has "$line" 'permissions'; then
       read_pick=$(ask read ',"title":"Read lib.rs","locations":[{"path":"/w/src/lib.rs"}]')

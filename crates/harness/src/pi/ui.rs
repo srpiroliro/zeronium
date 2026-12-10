@@ -45,6 +45,7 @@ impl Dialogs {
                 format!("{title}\n{message}")
             },
             options: options.clone(),
+            option_descriptions: Vec::new(),
             multi_select: false,
             prefill: frame["prefill"].as_str().map(str::to_owned),
             multiline: method == "editor",

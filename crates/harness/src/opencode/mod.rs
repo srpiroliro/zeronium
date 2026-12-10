@@ -4101,6 +4101,26 @@ fn map_questions(props: &Value) -> Vec<(String, UserInputQuestion)> {
                         .filter(|key| !key.is_empty())
                         .map(str::to_owned)
                         .unwrap_or_else(|| format!("q{ix}"));
+                    let mut options = Vec::new();
+                    let mut descriptions = Vec::new();
+                    if let Some(opts) = q.get("options").and_then(Value::as_array) {
+                        for o in opts {
+                            if let Some(label) = o.get("label").and_then(Value::as_str) {
+                                let desc = o
+                                    .get("description")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|d| !d.is_empty() && *d != label)
+                                    .unwrap_or("")
+                                    .to_owned();
+                                options.push(label.to_owned());
+                                descriptions.push(desc);
+                            }
+                        }
+                    }
+                    if descriptions.iter().all(String::is_empty) {
+                        descriptions.clear();
+                    }
                     Some((
                         key,
                         UserInputQuestion {
@@ -4112,16 +4132,8 @@ fn map_questions(props: &Value) -> Vec<(String, UserInputQuestion)> {
                                 .unwrap_or("Question")
                                 .to_owned(),
                             question: question.to_owned(),
-                            options: q
-                                .get("options")
-                                .and_then(Value::as_array)
-                                .map(|opts| {
-                                    opts.iter()
-                                        .filter_map(|o| o.get("label").and_then(Value::as_str))
-                                        .map(str::to_owned)
-                                        .collect()
-                                })
-                                .unwrap_or_default(),
+                            options,
+                            option_descriptions: descriptions,
                             prefill: None,
                             multiline: false,
                             multi_select: q

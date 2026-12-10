@@ -16,3 +16,4 @@ Keeping comparison notes here lets future sessions jump directly to validated ar
 ## Index
 
 - [Direct Multi-Route P2P Remote Connectivity (`remote-p2p-architecture.md`)](./remote-p2p-architecture.md) — Audit of Zeron Cloud/Edge removal seams, source-verified analysis of `t3code@e036e0ae` multi-route/Tailscale & performance bottlenecks, multi-source transport comparison (`quinn` mTLS QUIC + TCP/TLS fallback vs. WS/Serve/`iroh`/`tsnet`/SSH), and chosen `crates/peer` architecture.
+- [Interactive User Questions & ACP Form Elicitation (`interactive-questions.md`)](./interactive-questions.md) — Comparison with `t3code@e036e0ae` on ACP `elicitation/create` (`mode: "form"`), Antigravity `ask_question` (`qN`/`qN_other`) & `interaction_*` questions, universal `ask_user` tool, and fast composer question UX.

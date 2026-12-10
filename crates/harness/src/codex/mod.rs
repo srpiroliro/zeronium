@@ -2769,6 +2769,39 @@ fn user_input_questions(params: &Value) -> Vec<(String, UserInputQuestion)> {
                 let id = field(["id", "questionId", "question_id"]);
                 if id.is_empty() { format!("q{ix}") } else { id }
             };
+            let mut options = Vec::new();
+            let mut descriptions = Vec::new();
+            for op in q
+                .get("options")
+                .and_then(Value::as_array)
+                .map(|a| a.as_slice())
+                .unwrap_or_default()
+            {
+                let (label, desc) = match op {
+                    Value::String(s) => (s.clone(), String::new()),
+                    other => {
+                        let label = other
+                            .get("label")
+                            .or_else(|| other.get("value"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned();
+                        let desc = other
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|d| !d.is_empty() && *d != label)
+                            .unwrap_or("")
+                            .to_owned();
+                        (label, desc)
+                    }
+                };
+                options.push(label);
+                descriptions.push(desc);
+            }
+            if descriptions.iter().all(String::is_empty) {
+                descriptions.clear();
+            }
             let question = UserInputQuestion {
                 note: None,
                 id: new_message_id(),
@@ -2781,22 +2814,8 @@ fn user_input_questions(params: &Value) -> Vec<(String, UserInputQuestion)> {
                     }
                 },
                 question: field(["question", "prompt", "text"]),
-                options: q
-                    .get("options")
-                    .and_then(Value::as_array)
-                    .map(|a| a.as_slice())
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|op| match op {
-                        Value::String(s) => s.clone(),
-                        other => other
-                            .get("label")
-                            .or_else(|| other.get("value"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .into(),
-                    })
-                    .collect(),
+                options,
+                option_descriptions: descriptions,
                 prefill: None,
                 multiline: false,
                 multi_select: ["multiSelect", "multi_select"]

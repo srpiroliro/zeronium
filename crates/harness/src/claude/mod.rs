@@ -2164,6 +2164,39 @@ fn parse_questions(input: &Value) -> Vec<UserInputQuestion> {
         .map(|q| {
             let field =
                 |keys: [&str; 2]| keys.iter().find_map(|k| q.get(*k).and_then(Value::as_str));
+            let mut options = Vec::new();
+            let mut descriptions = Vec::new();
+            for op in q
+                .get("options")
+                .and_then(Value::as_array)
+                .map(|a| a.as_slice())
+                .unwrap_or_default()
+            {
+                let (label, desc) = match op {
+                    Value::String(s) => (s.clone(), String::new()),
+                    other => {
+                        let label = other
+                            .get("label")
+                            .or_else(|| other.get("value"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned();
+                        let desc = other
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|d| !d.is_empty() && *d != label)
+                            .unwrap_or("")
+                            .to_owned();
+                        (label, desc)
+                    }
+                };
+                options.push(label);
+                descriptions.push(desc);
+            }
+            if descriptions.iter().all(String::is_empty) {
+                descriptions.clear();
+            }
             UserInputQuestion {
                 note: None,
                 id: uuid::Uuid::new_v4().to_string(),
@@ -2175,22 +2208,8 @@ fn parse_questions(input: &Value) -> Vec<UserInputQuestion> {
                     .iter()
                     .find_map(|k| q.get(*k).and_then(Value::as_bool))
                     .unwrap_or(false),
-                options: q
-                    .get("options")
-                    .and_then(Value::as_array)
-                    .map(|a| a.as_slice())
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|op| match op {
-                        Value::String(s) => s.clone(),
-                        other => other
-                            .get("label")
-                            .or_else(|| other.get("value"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .into(),
-                    })
-                    .collect(),
+                options,
+                option_descriptions: descriptions,
             }
         })
         .collect()

@@ -1557,6 +1557,7 @@ impl Harness for EchoAnswerHarness {
                 header: "Pick".into(),
                 question: "Which one?".into(),
                 options: vec!["a".into(), "b".into()],
+                option_descriptions: Vec::new(),
                 prefill: None,
                 multiline: false,
                 multi_select: false,
@@ -1688,6 +1689,7 @@ async fn closing_a_dead_runs_question_records_it_without_a_new_turn() {
                     header: "Pick".into(),
                     question: "Which one?".into(),
                     options: vec!["a".into(), "b".into()],
+                    option_descriptions: Vec::new(),
                     prefill: None,
                     multiline: false,
                     multi_select: false,
@@ -1858,6 +1860,7 @@ async fn wrong_id_respond_is_rejected_and_correct_answer_still_resumes() {
                     header: "Pick".into(),
                     question: "Which one?".into(),
                     options: vec!["a".into(), "b".into()],
+                    option_descriptions: Vec::new(),
                     prefill: None,
                     multiline: false,
                     multi_select: false,
@@ -2039,6 +2042,7 @@ async fn interrupt_unblocks_a_run_awaiting_input() {
                         header: "Pick".into(),
                         question: "Which one?".into(),
                         options: vec!["a".into(), "b".into()],
+                        option_descriptions: Vec::new(),
                         prefill: None,
                         multiline: false,
                         multi_select: false,
@@ -2177,6 +2181,7 @@ async fn harness_emitted_input_twin_is_dropped_and_answer_resumes() {
                     header: "Pick".into(),
                     question: "Which one?".into(),
                     options: vec!["a".into(), "b".into()],
+                    option_descriptions: Vec::new(),
                     prefill: None,
                     multiline: false,
                     multi_select: false,
@@ -3539,6 +3544,125 @@ async fn publish_visual_lands_in_the_live_turn() {
         matches!(&parts[at + 1], MessagePart::Text { text, .. } if text == "Uploads dominate."),
         "{parts:?}"
     );
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn ask_user_rpc_displays_question_and_returns_user_answers() {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let dir = tempfile::tempdir().unwrap();
+    let core = assemble(
+        dir.path(),
+        Arc::new(HoldsTurn {
+            events: std::sync::Mutex::new(Some(rx)),
+        }),
+    );
+    let client = zeronium_rpc::memory_client(core.rpc_service());
+    let ask_params = serde_json::json!({
+        "chatId": CHAT,
+        "questions": [
+            {
+                "id": "push",
+                "header": "Git push",
+                "question": "How should I push?",
+                "options": ["Fast-forward main", "Worktree only"],
+                "optionDescriptions": ["Push all commits to main", "Leave main untouched"]
+            }
+        ]
+    });
+    assert!(
+        client
+            .call(zeronium_rpc::methods::ASK_USER, ask_params.clone())
+            .await
+            .is_err(),
+        "no live turn yet"
+    );
+
+    core.sessions
+        .dispatch(CHAT, HarnessId::Mock, run_request("push it"), None)
+        .await
+        .unwrap();
+    tx.send(mock_script()[0].clone()).unwrap();
+    wait_for(|| core.sessions.turn_in_flight(CHAT), "turn starts").await;
+
+    let ask_task = tokio::spawn(async move {
+        client
+            .call(zeronium_rpc::methods::ASK_USER, ask_params)
+            .await
+    });
+
+    wait_for(
+        || {
+            entries(&core).iter().any(|e| {
+                e.parts.iter().any(|p| {
+                    matches!(
+                        p,
+                        MessagePart::Input {
+                            resolved: false,
+                            ..
+                        }
+                    )
+                })
+            })
+        },
+        "ask_user input part recorded",
+    )
+    .await;
+
+    let request_id = entries(&core)
+        .iter()
+        .rev()
+        .find_map(|e| {
+            e.parts.iter().rev().find_map(|p| match p {
+                MessagePart::Input {
+                    request_id,
+                    resolved: false,
+                    questions,
+                    ..
+                } => {
+                    assert_eq!(questions.len(), 1);
+                    assert_eq!(questions[0].header, "Git push");
+                    assert_eq!(
+                        questions[0].option_descriptions,
+                        vec!["Push all commits to main", "Leave main untouched"]
+                    );
+                    Some(request_id.clone())
+                }
+                _ => None,
+            })
+        })
+        .unwrap();
+
+    let handle = core.doc_host.open(CHAT).unwrap();
+    queue_as_viewer(
+        handle.doc(),
+        "cmd-ask-user-answer",
+        SessionCommandPayload::RespondInput {
+            request_id,
+            answers: vec![zeronium_proto::UserInputAnswer {
+                question_id: "push".into(),
+                labels: vec!["Cherry-pick just the fix".into()],
+            }],
+        },
+    );
+
+    let reply = ask_task
+        .await
+        .unwrap()
+        .expect("AskUser RPC should resolve with user's custom answer");
+    assert_eq!(reply["answered"], true);
+    assert_eq!(reply["dismissed"], false);
+    assert_eq!(
+        reply["answers"],
+        serde_json::json!([{
+            "questionId": "push",
+            "question": "How should I push?",
+            "labels": ["Cherry-pick just the fix"]
+        }])
+    );
+
+    tx.send(done(DoneStatus::Completed)).unwrap();
+    wait_for(|| !core.sessions.turn_in_flight(CHAT), "turn finishes").await;
     core.shutdown().await;
 }
 

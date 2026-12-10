@@ -24,6 +24,7 @@ pub fn question(header: impl Into<String>, question: impl Into<String>) -> UserI
         header: header.into(),
         question: question.into(),
         options: vec![ALLOW.into(), DENY.into()],
+        option_descriptions: Vec::new(),
         multi_select: false,
         prefill: None,
         multiline: false,

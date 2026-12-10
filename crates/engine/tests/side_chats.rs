@@ -446,6 +446,7 @@ async fn a_fork_settles_the_running_subagent_chips_it_copies() {
                         header: "Pick".into(),
                         question: "Which one?".into(),
                         options: vec!["a".into(), "b".into()],
+                        option_descriptions: Vec::new(),
                         prefill: None,
                         multiline: false,
                         multi_select: false,

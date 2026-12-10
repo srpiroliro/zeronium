@@ -1536,6 +1536,80 @@ async fn antigravity_supervised_leaves_yolo_or_does_not_start() {
 }
 
 #[tokio::test]
+async fn antigravity_ask_question_elicitation_and_interaction_work_even_in_full_access() {
+    use std::sync::{Arc, Mutex};
+
+    let asked: Arc<Mutex<Vec<Vec<zeronium_proto::UserInputQuestion>>>> = Default::default();
+    let asked_in = Arc::clone(&asked);
+    let (base_controls, _steer, _token) = controls();
+    let controls_elicit = RunControls {
+        request_input: Box::new(move |questions| {
+            asked_in.lock().unwrap().push(questions.clone());
+            let (tx, rx) = oneshot::channel();
+            let answers = vec![
+                UserInputAnswer {
+                    question_id: questions[0].id.clone(),
+                    labels: vec!["Custom push strategy".into()],
+                },
+                UserInputAnswer {
+                    question_id: questions[1].id.clone(),
+                    labels: vec!["Unit".into(), "Also clippy".into()],
+                },
+            ];
+            let _ = tx.send(answers);
+            rx
+        }),
+        ..base_controls
+    };
+    let mut req = request("ask-elicitation");
+    req.access = AccessMode::FullAccess;
+    req.model = Some("gemini-3.7-flash".into());
+    let events = run_to_end(&antigravity_harness(), req, controls_elicit).await;
+    let reply: String = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::TextDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(reply.contains(r#""action":"accept""#), "{reply}");
+    assert!(
+        reply.contains(r#""q1_other":"Custom push strategy""#),
+        "{reply}"
+    );
+    assert!(reply.contains(r#""q2":["1"]"#), "{reply}");
+    assert!(reply.contains(r#""q2_other":"Also clippy""#), "{reply}");
+    let batches = asked.lock().unwrap();
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0].len(), 2);
+    assert_eq!(batches[0][0].question, "How should I push?");
+    assert_eq!(batches[0][0].options, vec!["Fast-forward main", "Worktree only"]);
+    assert!(!batches[0][0].multi_select);
+    assert_eq!(batches[0][1].question, "Which suites?");
+    assert!(batches[0][1].multi_select);
+    drop(batches);
+
+    // Antigravity legacy `interaction_*` permission-method questions also ask the user in FullAccess.
+    let (controls_interaction, interaction_asked) = answering_controls(Some("Production"));
+    let mut req = request("ask-interaction");
+    req.access = AccessMode::FullAccess;
+    req.model = Some("gemini-3.7-flash".into());
+    let events = run_to_end(&antigravity_harness(), req, controls_interaction).await;
+    let reply: String = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::TextDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(reply.contains(r#""optionId":"2""#), "{reply}");
+    assert_eq!(
+        *interaction_asked.lock().unwrap(),
+        vec!["Which target?".to_owned()]
+    );
+}
+
+#[tokio::test]
 async fn devin_spec_drives_the_shared_acp_wire() {
     let devin = AcpHarness::devin().with_executable(fixture_path());
     let (controls, _steer, _token) = controls();
