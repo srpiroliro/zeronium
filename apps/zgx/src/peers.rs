@@ -10,9 +10,12 @@ use crate::engine::{self, rpc::Watch};
 #[derive(Default)]
 struct Peers {
     shared: RefCell<Vec<Shared>>,
-    watch: RefCell<Option<Watch>>,
+    watches: RefCell<Vec<Watch>>,
     info: RefCell<Json>,
     list: RefCell<Json>,
+    nearby: RefCell<Json>,
+    incoming: RefCell<Json>,
+    outgoing: RefCell<Json>,
     state: RefCell<&'static str>,
 }
 
@@ -24,9 +27,12 @@ impl Peers {
     fn new() -> Self {
         Self {
             shared: RefCell::default(),
-            watch: RefCell::default(),
+            watches: RefCell::default(),
             info: RefCell::new(Json::Null),
             list: RefCell::new(Json::Array(Vec::new())),
+            nearby: RefCell::new(Json::Array(Vec::new())),
+            incoming: RefCell::new(Json::Array(Vec::new())),
+            outgoing: RefCell::new(Json::Null),
             state: RefCell::new("loading"),
         }
     }
@@ -36,6 +42,9 @@ impl Peers {
             ("state", Value::from(*self.state.borrow())),
             ("info", json_to_value(&self.info.borrow())),
             ("list", json_to_value(&self.list.borrow())),
+            ("nearby", json_to_value(&self.nearby.borrow())),
+            ("incoming", json_to_value(&self.incoming.borrow())),
+            ("outgoing", json_to_value(&self.outgoing.borrow())),
         ])
     }
 
@@ -50,15 +59,42 @@ impl Peers {
         let weak = Rc::downgrade(&self);
         engine::get().on_connect(move |rpc| {
             let Some(peers) = weak.upgrade() else { return };
+            let mut watches = Vec::with_capacity(4);
+
             let heard = Rc::downgrade(&peers);
-            let watch = rpc.watch("WatchPeers", json!({}), move |item| {
+            watches.push(rpc.watch("WatchPeers", json!({}), move |item| {
                 if let Some(peers) = heard.upgrade() {
                     *peers.list.borrow_mut() = item;
                     *peers.state.borrow_mut() = "ready";
                     peers.publish();
                 }
-            });
-            *peers.watch.borrow_mut() = Some(watch);
+            }));
+
+            let heard_nearby = Rc::downgrade(&peers);
+            watches.push(rpc.watch("WatchNearbyPeers", json!({}), move |item| {
+                if let Some(peers) = heard_nearby.upgrade() {
+                    *peers.nearby.borrow_mut() = item;
+                    peers.publish();
+                }
+            }));
+
+            let heard_incoming = Rc::downgrade(&peers);
+            watches.push(rpc.watch("WatchIncomingPairings", json!({}), move |item| {
+                if let Some(peers) = heard_incoming.upgrade() {
+                    *peers.incoming.borrow_mut() = item;
+                    peers.publish();
+                }
+            }));
+
+            let heard_outgoing = Rc::downgrade(&peers);
+            watches.push(rpc.watch("WatchOutgoingPairing", json!({}), move |item| {
+                if let Some(peers) = heard_outgoing.upgrade() {
+                    *peers.outgoing.borrow_mut() = item;
+                    peers.publish();
+                }
+            }));
+
+            *peers.watches.borrow_mut() = watches;
 
             // Also fetch local peer info on connect.
             let info_peers = peers.clone();
@@ -79,7 +115,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         .shared
         .borrow_mut()
         .push(host.shared("peers", peers.value()));
-    if peers.watch.borrow().is_none() {
+    if peers.watches.borrow().is_empty() {
         peers.clone().follow();
     }
 
@@ -201,6 +237,91 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
                 return Err("Device ID is required".into());
             }
             let reply = call("RetryPeer", json!({ "deviceId": device_id })).await?;
+            Ok(json_to_value(&reply))
+        }
+    });
+
+    host.async_action("peers.reset_routes", move |args| {
+        let direct = text(&args);
+        let device_id = if !direct.trim().is_empty() {
+            direct.trim().to_string()
+        } else {
+            args.field("device_id").map(text).unwrap_or_default()
+        };
+        async move {
+            if device_id.is_empty() {
+                return Err("Device ID is required".into());
+            }
+            let reply = call("ResetPeerRoutes", json!({ "deviceId": device_id })).await?;
+            Ok(json_to_value(&reply))
+        }
+    });
+
+    host.async_action("peers.scan_nearby", move |_| async move {
+        let reply = call("ScanNearbyPeers", json!({})).await?;
+        Ok(json_to_value(&reply))
+    });
+
+    host.async_action("peers.start_lan_pairing", move |args| {
+        let direct = text(&args);
+        let device_id = if !direct.trim().is_empty() {
+            direct.trim().to_string()
+        } else {
+            args.field("device_id").map(text).unwrap_or_default()
+        };
+        async move {
+            if device_id.is_empty() {
+                return Err("Device ID is required".into());
+            }
+            let reply = call("StartLanPairing", json!({ "deviceId": device_id })).await?;
+            Ok(json_to_value(&reply))
+        }
+    });
+
+    host.async_action("peers.submit_lan_code", move |args| {
+        let session_id = args.field("session_id").map(text).unwrap_or_default();
+        let code = args.field("code").map(text).unwrap_or_default();
+        async move {
+            if session_id.is_empty() || code.trim().is_empty() {
+                return Err("Session ID and 6-digit code are required".into());
+            }
+            let reply = call(
+                "SubmitLanPairingCode",
+                json!({ "sessionId": session_id, "code": code.trim() }),
+            )
+            .await?;
+            Ok(json_to_value(&reply))
+        }
+    });
+
+    host.async_action("peers.cancel_lan_pairing", move |args| {
+        let direct = text(&args);
+        let session_id = if !direct.trim().is_empty() {
+            direct.trim().to_string()
+        } else {
+            args.field("session_id").map(text).unwrap_or_default()
+        };
+        async move {
+            if session_id.is_empty() {
+                return Ok(Value::Nil);
+            }
+            let reply = call("CancelLanPairing", json!({ "sessionId": session_id })).await?;
+            Ok(json_to_value(&reply))
+        }
+    });
+
+    host.async_action("peers.decline_incoming_pairing", move |args| {
+        let direct = text(&args);
+        let session_id = if !direct.trim().is_empty() {
+            direct.trim().to_string()
+        } else {
+            args.field("session_id").map(text).unwrap_or_default()
+        };
+        async move {
+            if session_id.is_empty() {
+                return Ok(Value::Nil);
+            }
+            let reply = call("DeclineIncomingPairing", json!({ "sessionId": session_id })).await?;
             Ok(json_to_value(&reply))
         }
     });

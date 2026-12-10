@@ -678,15 +678,12 @@ final class AppModel {
         var summary: String {
             if state == "online" {
                 let kindLabel: String = switch routeKind {
-                case "lanIp": "LAN"
-                case "mdns": "mDNS"
-                case "tailscaleMagicDns": "Tailscale"
-                case "tailscaleIp": "Tailscale IP"
+                case "lanIp", "mdns": "LAN"
+                case "tailscaleMagicDns", "tailscaleIp": "Tailscale"
                 default: "Direct"
                 }
-                let proto = transport == "tcpTls" ? "TCP/TLS" : "QUIC"
                 let rtt = rttMs.map { " · \($0)ms" } ?? ""
-                return "Online · \(kindLabel) \(proto)\(rtt)"
+                return "Online · \(kindLabel)\(rtt)"
             }
             if state == "reconnecting" { return "Reconnecting" }
             if state == "connecting" { return "Connecting" }

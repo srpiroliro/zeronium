@@ -133,7 +133,7 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
         if !paired.isEmpty {
             peerRows += paired.map { peer in
                 let sym = peer.platform == "linux" ? "server.rack" : "desktopcomputer"
-                return Row(id: "peer:\(peer.deviceId)", title: peer.name, subtitle: "\(peer.status.summary) · fp \(peer.fingerprint)", symbol: sym, accessory: .dot(peer.status.isOnline))
+                return Row(id: "peer:\(peer.deviceId)", title: peer.name, subtitle: peer.status.summary, symbol: sym, accessory: .dot(peer.status.isOnline))
             }
         } else {
             peerRows += app.hostOptions.map { Row(id: "device:\($0.id)", title: $0.name, subtitle: $0.online ? "Online" : "Offline", symbol: "desktopcomputer", accessory: .dot($0.online)) }
@@ -295,7 +295,7 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
         sheet.addAction(UIAlertAction(title: "Add Route…", style: .default) { [weak self] _ in
             self?.presentAddRoutePrompt(deviceId: deviceId, peerName: peer.name)
         })
-        for route in peer.routes where route.learned != true {
+        for route in peer.routes {
             sheet.addAction(UIAlertAction(title: "Remove \(route.addr):\(route.port)", style: .destructive) { [weak self] _ in
                 try? self?.app.removePeerRoute(deviceId: deviceId, routeId: route.id)
                 self?.reload()

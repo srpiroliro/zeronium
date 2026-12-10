@@ -52,22 +52,30 @@ fn initial_peers_json() -> &'static str {
             "fingerprint": "aa11bb22cc33dd44",
             "port": 27656,
             "routes": [
-                { "id": "lan-1", "kind": "lanIp", "addr": "192.168.1.10", "port": 27656, "learned": false },
-                { "id": "ts-1", "kind": "tailscaleMagicDns", "addr": "macbook.tail.ts.net", "port": 27656, "learned": false }
-            ],
-            "nearbyPeers": [
-                { "deviceId": "dev-mini", "name": "Mac-Mini-LAN", "platform": "macos", "fingerprint": "1234567890abcdef", "addr": "192.168.1.77", "port": 27656, "seenAtMs": 1700000000000 }
+                { "id": "192.168.1.10:27656", "kind": "lanIp", "addr": "192.168.1.10", "port": 27656, "learned": false },
+                { "id": "macbook.tail.ts.net:27656", "kind": "tailscaleMagicDns", "addr": "macbook.tail.ts.net", "port": 27656, "learned": false }
             ]
         },
+        "nearby": [
+            { "deviceId": "dev-mini", "name": "Mac-Mini-LAN", "platform": "macos", "fingerprint": "1234567890abcdef", "addr": "192.168.1.77", "port": 27656, "seenAtMs": 1700000000000, "lanPair": true },
+            { "deviceId": "dev-iphone", "name": "My-iPhone", "platform": "ios", "fingerprint": "fedcba0987654321", "addr": "192.168.1.88", "port": 27656, "seenAtMs": 1700000000000, "lanPair": false }
+        ],
+        "incoming": [],
+        "outgoing": null,
         "list": []
     }"#
 }
 
-fn paired_online_json(extra_route: bool) -> String {
+fn paired_online_json(extra_route: bool, suppressed: bool) -> String {
     let extra = if extra_route {
         r#", { "id": "studio.ts.net:27656", "kind": "tailscaleMagicDns", "addr": "studio.ts.net", "port": 27656, "learned": false }"#
     } else {
         ""
+    };
+    let sup = if suppressed {
+        r#"["192.168.1.42:27656"]"#
+    } else {
+        "[]"
     };
     format!(
         r#"{{
@@ -78,10 +86,11 @@ fn paired_online_json(extra_route: bool) -> String {
                 "platform": "macos",
                 "fingerprint": "aa11bb22cc33dd44",
                 "port": 27656,
-                "routes": [
-                    {{ "id": "lan-1", "kind": "lanIp", "addr": "192.168.1.10", "port": 27656, "learned": false }}
-                ]
+                "routes": []
             }},
+            "nearby": [],
+            "incoming": [],
+            "outgoing": null,
             "list": [
                 {{
                     "deviceId": "dev-studio",
@@ -89,8 +98,9 @@ fn paired_online_json(extra_route: bool) -> String {
                     "platform": "linux",
                     "fingerprint": "9988776655443322",
                     "routes": [
-                        {{ "id": "192.168.1.42:27656", "kind": "lanIp", "addr": "192.168.1.42", "port": 27656, "learned": false }}{extra}
+                        {{ "id": "192.168.1.42:27656", "kind": "lanIp", "addr": "192.168.1.42", "port": 27656, "learned": true }}{extra}
                     ],
+                    "suppressedRoutes": {sup},
                     "pairedAtMs": 1700000000000,
                     "lastSeenMs": 1700000005000,
                     "enabled": true,
@@ -108,7 +118,7 @@ fn paired_online_json(extra_route: bool) -> String {
     )
 }
 
-fn paired_reconnecting_json() -> &'static str {
+fn incoming_request_json() -> &'static str {
     r#"{
         "state": "ready",
         "info": {
@@ -119,31 +129,25 @@ fn paired_reconnecting_json() -> &'static str {
             "port": 27656,
             "routes": []
         },
-        "list": [
+        "nearby": [],
+        "incoming": [
             {
-                "deviceId": "dev-studio",
-                "name": "Linux-Workstation",
-                "platform": "linux",
-                "fingerprint": "9988776655443322",
-                "routes": [
-                    { "id": "192.168.1.42:27656", "kind": "lanIp", "addr": "192.168.1.42", "port": 27656, "learned": false },
-                    { "id": "studio.ts.net:27656", "kind": "tailscaleMagicDns", "addr": "studio.ts.net", "port": 27656, "learned": false }
-                ],
-                "pairedAtMs": 1700000000000,
-                "lastSeenMs": 1700000005000,
-                "enabled": true,
-                "status": {
-                    "state": "reconnecting",
-                    "attempt": 2,
-                    "lastError": "network changed"
-                }
+                "sessionId": "inc-sess-1",
+                "deviceId": "dev-mini",
+                "name": "Mac-Mini-LAN",
+                "platform": "macos",
+                "code": "482917",
+                "createdAtMs": 1700000000000,
+                "expiresAtMs": 1999999999000
             }
-        ]
+        ],
+        "outgoing": null,
+        "list": []
     }"#
 }
 
 #[test]
-fn settings_devices_direct_peer_pairing_and_route_management_flow() {
+fn settings_devices_lan_pairing_routes_menu_and_clean_ui() {
     let calls: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
     let calls_ref = Rc::clone(&calls);
 
@@ -171,6 +175,13 @@ fn settings_devices_direct_peer_pairing_and_route_management_flow() {
         }
         {
             let log = Rc::clone(&calls_ref);
+            host.async_action("peers.scan_nearby", move |arg| {
+                log.borrow_mut().push(("peers.scan_nearby".into(), arg.to_json()));
+                async { Ok(Value::from_json(r#"{"ok":true}"#).unwrap()) }
+            });
+        }
+        {
+            let log = Rc::clone(&calls_ref);
             host.async_action("peers.create_pairing", move |arg| {
                 log.borrow_mut().push(("peers.create_pairing".into(), arg.to_json()));
                 async {
@@ -186,7 +197,7 @@ fn settings_devices_direct_peer_pairing_and_route_management_flow() {
             let shared = peers_shared.clone();
             host.async_action("peers.redeem_pairing", move |arg| {
                 log.borrow_mut().push(("peers.redeem_pairing".into(), arg.to_json()));
-                shared.set(Value::from_json(&paired_online_json(false)).unwrap());
+                shared.set(Value::from_json(&paired_online_json(false, false)).unwrap());
                 async {
                     Ok(Value::from_json(
                         r#"{"peer":{"deviceId":"dev-studio","name":"Linux-Workstation"}}"#,
@@ -197,10 +208,75 @@ fn settings_devices_direct_peer_pairing_and_route_management_flow() {
         }
         {
             let log = Rc::clone(&calls_ref);
+            host.async_action("peers.start_lan_pairing", move |arg| {
+                log.borrow_mut().push(("peers.start_lan_pairing".into(), arg.to_json()));
+                async {
+                    Ok(Value::from_json(
+                        r#"{"sessionId":"lan-sess-99","deviceId":"dev-mini","name":"Mac-Mini-LAN","platform":"macos","expiresAtMs":1999999999000,"attemptsRemaining":3,"status":"waitingForCode"}"#,
+                    )
+                    .unwrap())
+                }
+            });
+        }
+        {
+            let log = Rc::clone(&calls_ref);
+            let shared = peers_shared.clone();
+            host.async_action("peers.submit_lan_code", move |arg| {
+                let raw = arg.to_json();
+                log.borrow_mut().push(("peers.submit_lan_code".into(), raw.clone()));
+                if raw.contains("000000") {
+                    return std::future::ready(Ok(Value::from_json(
+                        r#"{"outcome":"wrongCode","attemptsRemaining":2}"#,
+                    )
+                    .unwrap()));
+                }
+                shared.set(Value::from_json(&paired_online_json(false, false)).unwrap());
+                std::future::ready(Ok(Value::from_json(
+                    r#"{"outcome":"paired","peer":{"deviceId":"dev-studio","name":"Linux-Workstation"}}"#,
+                )
+                .unwrap()))
+            });
+        }
+        {
+            let log = Rc::clone(&calls_ref);
+            host.async_action("peers.cancel_lan_pairing", move |arg| {
+                log.borrow_mut().push(("peers.cancel_lan_pairing".into(), arg.to_json()));
+                async { Ok(Value::from_json(r#"{"cancelled":true}"#).unwrap()) }
+            });
+        }
+        {
+            let log = Rc::clone(&calls_ref);
+            let shared = peers_shared.clone();
+            host.async_action("peers.decline_incoming_pairing", move |arg| {
+                log.borrow_mut().push(("peers.decline_incoming_pairing".into(), arg.to_json()));
+                shared.set(Value::from_json(initial_peers_json()).unwrap());
+                async { Ok(Value::from_json(r#"{"declined":true}"#).unwrap()) }
+            });
+        }
+        {
+            let log = Rc::clone(&calls_ref);
             let shared = peers_shared.clone();
             host.async_action("peers.add_route", move |arg| {
                 log.borrow_mut().push(("peers.add_route".into(), arg.to_json()));
-                shared.set(Value::from_json(&paired_online_json(true)).unwrap());
+                shared.set(Value::from_json(&paired_online_json(true, false)).unwrap());
+                async { Ok(Value::from_json(r#"{"ok":true}"#).unwrap()) }
+            });
+        }
+        {
+            let log = Rc::clone(&calls_ref);
+            let shared = peers_shared.clone();
+            host.async_action("peers.remove_route", move |arg| {
+                log.borrow_mut().push(("peers.remove_route".into(), arg.to_json()));
+                shared.set(Value::from_json(&paired_online_json(false, true)).unwrap());
+                async { Ok(Value::from_json(r#"{"ok":true}"#).unwrap()) }
+            });
+        }
+        {
+            let log = Rc::clone(&calls_ref);
+            let shared = peers_shared.clone();
+            host.async_action("peers.reset_routes", move |arg| {
+                log.borrow_mut().push(("peers.reset_routes".into(), arg.to_json()));
+                shared.set(Value::from_json(&paired_online_json(false, false)).unwrap());
                 async { Ok(Value::from_json(r#"{"ok":true}"#).unwrap()) }
             });
         }
@@ -220,15 +296,6 @@ fn settings_devices_direct_peer_pairing_and_route_management_flow() {
                 async { Ok(Value::from_json(r#"{"ok":true}"#).unwrap()) }
             });
         }
-        {
-            let log = Rc::clone(&calls_ref);
-            let shared = peers_shared.clone();
-            host.async_action("peers.remove_route", move |arg| {
-                log.borrow_mut().push(("peers.remove_route".into(), arg.to_json()));
-                shared.set(Value::from_json(&paired_online_json(false)).unwrap());
-                async { Ok(Value::from_json(r#"{"ok":true}"#).unwrap()) }
-            });
-        }
 
         host
     });
@@ -237,130 +304,156 @@ fn settings_devices_direct_peer_pairing_and_route_management_flow() {
     app.frames(40);
     assert_eq!(app.error(), None, "main app failed to mount");
 
-    // Open Settings and verify removed cloud/SaaS tabs are absent from navigation.
+    // 0. Global incoming LAN pairing prompt appears even before opening Settings!
+    app.host
+        .shared("peers", Value::Nil)
+        .set(Value::from_json(incoming_request_json()).unwrap());
+    app.frames(25);
+    assert_eq!(app.error(), None, "incoming LAN pairing modal errored");
+    let tree = app.tree();
+    assert!(tree.contains("Pairing Request"), "missing global Pairing Request modal:\n{tree}");
+    assert!(tree.contains("482 917"), "missing formatted 6-digit code:\n{tree}");
+    app.click(r#"role:button "Decline""#);
+    app.frames(25);
+    assert!(
+        calls.borrow().iter().any(|(n, a)| n == "peers.decline_incoming_pairing" && a.contains("inc-sess-1")),
+        "expected peers.decline_incoming_pairing call: {:?}",
+        calls.borrow()
+    );
+
+    // Open Settings -> Devices.
     assert!(app.host.run_command("shell.settings"));
     app.frames(20);
-    assert_eq!(app.error(), None, "opening settings errored");
-
-    let nav_tree = app.tree();
-    assert!(!nav_tree.contains("\"Cloud\""), "Cloud tab should be removed:\n{nav_tree}");
-    assert!(!nav_tree.contains("\"Billing\""), "Billing tab should be removed:\n{nav_tree}");
-    assert!(!nav_tree.contains("\"Members\""), "Members tab should be removed:\n{nav_tree}");
-    assert!(!nav_tree.contains("\"Profile\""), "Profile tab should be removed:\n{nav_tree}");
-
-    // Navigate to Settings -> Devices.
     app.click(r#"#settings-nav >> role:tab "Devices""#);
     app.frames(30);
     assert_eq!(app.error(), None, "Settings -> Devices errored on mount");
 
     let tree = app.tree();
-    assert!(tree.contains("Direct Peer Pairing"), "missing Direct Peer Pairing section:\n{tree}");
-    assert!(tree.contains("aa11bb22cc33dd44"), "missing local fingerprint:\n{tree}");
-    assert!(tree.contains("Nearby on LAN"), "missing mDNS Nearby on LAN row:\n{tree}");
-    assert!(tree.contains("Mac-Mini-LAN"), "missing mDNS nearby peer name:\n{tree}");
+    // Advanced details (local fingerprint, port, IP addresses) must NOT clutter the main view!
+    assert!(!tree.contains("aa11bb22cc33dd44"), "local fingerprint should be hidden:\n{tree}");
+    assert!(!tree.contains("192.168.1.10"), "local IP should be hidden:\n{tree}");
+    assert!(!tree.contains("Port 27656"), "local port should be hidden:\n{tree}");
+    // Nearby LAN macOS peer shows up cleanly (without IP/fingerprint), while iOS peer is excluded.
+    assert!(tree.contains("Mac-Mini-LAN"), "missing nearby LAN peer:\n{tree}");
+    assert!(!tree.contains("My-iPhone"), "iOS peer must not appear in LAN code pairing:\n{tree}");
+    assert!(!tree.contains("192.168.1.77"), "nearby peer IP should be hidden:\n{tree}");
     assert!(tree.contains("No paired devices yet"), "missing empty paired state:\n{tree}");
 
-    // 1. Click "Generate Pairing URI" and verify the URI + QR code render cleanly.
-    app.click(r#"role:button "Generate Pairing URI""#);
+    // 1. Show QR & Link modal for mobile / remote fallback.
+    app.click(r#"role:button "Show QR & Link""#);
     app.frames(30);
-    assert_eq!(app.error(), None, "creating pairing URI errored");
+    assert_eq!(app.error(), None, "Show QR & Link dialog errored");
     let tree = app.tree();
-    assert!(
-        tree.contains("zeronium://pair?v=1&fp=aa11bb22cc33dd44&tok=secret123"),
-        "generated pairing URI not displayed:\n{tree}"
-    );
-    assert!(
-        tree.contains("Pairing QR code"),
-        "generated QR SVG not displayed:\n{tree}"
-    );
-    assert!(
-        calls.borrow().iter().any(|(name, _)| name == "peers.create_pairing"),
-        "expected peers.create_pairing action call"
-    );
+    assert!(tree.contains("Pairing QR code"), "missing QR SVG in modal:\n{tree}");
+    assert!(tree.contains("Copy Link"), "missing Copy Link action:\n{tree}");
+    app.click(r#"role:button "Done""#);
+    app.frames(20);
 
-    // 2. Enter a remote pairing URI and click "Pair & Connect".
-    app.type_text(
-        r#"role:textbox "Pairing URI""#,
-        "zeronium://pair?v=1&fp=9988776655443322&tok=remote99&r=192.168.1.42:27656",
-    );
-    app.frames(10);
-    app.click(r#"role:button "Pair & Connect""#);
+    // 2. Pair nearby LAN device via 6-digit code dialog (wrong code -> inline error -> valid code -> paired!).
+    app.click(r#"role:button "Pair""#);
     app.frames(30);
-    assert_eq!(app.error(), None, "redeeming pairing URI errored");
+    assert_eq!(app.error(), None, "starting LAN pairing errored");
+    let tree = app.tree();
+    assert!(tree.contains("Pair with Mac-Mini-LAN"), "missing code entry dialog:\n{tree}");
+    app.type_text(r#"role:textbox "6-digit pairing code""#, "000000");
+    app.frames(10);
+    app.click(r#"role:dialog >> role:button "Pair""#);
+    app.frames(25);
+    let tree = app.tree();
+    assert!(tree.contains("Incorrect code"), "missing inline wrong-code message:\n{tree}");
+    app.type_text(r#"role:textbox "6-digit pairing code""#, "482 917");
+    app.frames(10);
+    app.click(r#"role:dialog >> role:button "Pair""#);
+    app.frames(30);
+    assert_eq!(app.error(), None, "submitting valid LAN code errored");
+
+    // 3. Verify Paired Remote Devices row is clean (NO fingerprint, NO IP:port, NO QUIC, NO inline Routes block).
     let tree = app.tree();
     assert!(tree.contains("Linux-Workstation"), "paired device row missing:\n{tree}");
-    assert!(tree.contains("Online"), "online status badge missing:\n{tree}");
-    assert!(tree.contains("LAN QUIC · 4ms (192.168.1.42:27656)"), "route/RTT summary missing:\n{tree}");
-    assert!(tree.contains("fp 9988776655"), "paired fingerprint missing:\n{tree}");
-    assert!(
-        calls.borrow().iter().any(|(name, arg)| {
-            name == "peers.redeem_pairing" && arg.contains("zeronium://pair?v=1&fp=9988776655443322")
-        }),
-        "expected peers.redeem_pairing call with typed URI: {:?}",
-        calls.borrow()
-    );
+    assert!(tree.contains("Online"), "online badge missing:\n{tree}");
+    assert!(tree.contains("Linux · LAN · 4ms"), "clean status subtitle missing:\n{tree}");
+    assert!(!tree.contains("9988776655443322"), "paired fingerprint must be hidden:\n{tree}");
+    assert!(!tree.contains("QUIC"), "transport protocol must be hidden:\n{tree}");
+    assert!(!tree.contains("192.168.1.42:27656"), "routes must be hidden until opened from menu:\n{tree}");
 
-    // 3. Add a backup Tailscale route directly from the peer row.
+    // 4. Open three-dot menu -> Routes… dialog: add route, remove with cross (×), restore auto-discovered.
+    app.click(r#"role:button "More actions for Linux-Workstation""#);
+    app.frames(20);
+    let tree = app.tree();
+    assert!(tree.contains("Retry"), "three-dot menu missing Retry:\n{tree}");
+    assert!(tree.contains("Routes…"), "three-dot menu missing Routes…:\n{tree}");
+    assert!(tree.contains("Unpair"), "three-dot menu missing Unpair:\n{tree}");
+
+    app.click(r#"role:menuitem "Routes…""#);
+    app.frames(25);
+    let tree = app.tree();
+    assert!(tree.contains("Routes for Linux-Workstation"), "Routes dialog title missing:\n{tree}");
+    assert!(tree.contains("192.168.1.42:27656"), "learned route missing in Routes dialog:\n{tree}");
+    assert!(tree.contains("Active"), "Active badge missing for active route:\n{tree}");
+
+    // Add a Tailscale route inside the Routes dialog.
     app.type_text(
         r#"role:textbox "Add route (IP, Tailscale host, or host:port)""#,
         "studio.ts.net",
     );
     app.frames(10);
     app.click(r#"role:button "Add route""#);
-    app.frames(30);
-    assert_eq!(app.error(), None, "adding peer route errored");
-    let tree = app.tree();
-    assert!(tree.contains("studio.ts.net:27656 (Tailscale)"), "added route missing:\n{tree}");
+    app.frames(25);
     assert!(
-        calls.borrow().iter().any(|(name, arg)| {
-            name == "peers.add_route" && arg.contains("dev-studio") && arg.contains("studio.ts.net")
-        }),
+        calls.borrow().iter().any(|(n, a)| n == "peers.add_route" && a.contains("studio.ts.net")),
         "expected peers.add_route call: {:?}",
         calls.borrow()
     );
 
-    // 3b. Remove the saved route inline from the peer row.
-    app.click(r#"role:button "Remove studio.ts.net:27656""#);
-    app.frames(30);
-    assert_eq!(app.error(), None, "removing peer route errored");
+    // Click the cross (×) button beside the route to remove it.
+    app.click(r#"role:button "Remove route studio.ts.net:27656""#);
+    app.frames(25);
     assert!(
-        calls.borrow().iter().any(|(name, arg)| {
-            name == "peers.remove_route" && arg.contains("dev-studio") && arg.contains("studio.ts.net:27656")
-        }),
+        calls.borrow().iter().any(|(n, a)| n == "peers.remove_route" && a.contains("studio.ts.net:27656")),
         "expected peers.remove_route call: {:?}",
         calls.borrow()
     );
 
-    // 4. Transition live status to reconnecting and click Retry.
-    app.host
-        .shared("peers", Value::Nil)
-        .set(Value::from_json(paired_reconnecting_json()).unwrap());
+    // Restore auto-discovered routes button appears when suppressedRoutes is non-empty.
+    app.click(r#"role:button "Restore auto-discovered routes""#);
     app.frames(20);
-    assert_eq!(app.error(), None, "reconnecting status update errored");
-    let tree = app.tree();
-    assert!(tree.contains("Reconnecting"), "Reconnecting badge missing:\n{tree}");
-    app.click(r#"role:button "Retry""#);
-    app.frames(20);
-    assert_eq!(app.error(), None, "Retry button errored");
     assert!(
-        calls.borrow().iter().any(|(name, arg)| name == "peers.retry" && arg.contains("dev-studio")),
+        calls.borrow().iter().any(|(n, a)| n == "peers.reset_routes" && a.contains("dev-studio")),
+        "expected peers.reset_routes call: {:?}",
+        calls.borrow()
+    );
+    app.click(r#"role:button "Done""#);
+    app.frames(20);
+
+    // 5. Three-dot menu -> Retry.
+    app.click(r#"role:button "More actions for Linux-Workstation""#);
+    app.frames(20);
+    app.click(r#"role:menuitem "Retry""#);
+    app.frames(20);
+    assert!(
+        calls.borrow().iter().any(|(n, a)| n == "peers.retry" && a.contains("dev-studio")),
         "expected peers.retry call: {:?}",
         calls.borrow()
     );
 
-    // 5. Unpair the remote device and confirm the empty state returns.
-    app.click(r#"role:button "Unpair""#);
-    app.frames(30);
-    assert_eq!(app.error(), None, "Unpair button errored");
+    // 6. Three-dot menu -> red Unpair -> Confirmation dialog -> Confirm Unpair.
+    app.click(r#"role:button "More actions for Linux-Workstation""#);
+    app.frames(20);
+    app.click(r#"role:menuitem "Unpair""#);
+    app.frames(25);
     let tree = app.tree();
-    assert!(tree.contains("No paired devices yet"), "empty state missing after unpair:\n{tree}");
+    assert!(tree.contains("Unpair Linux-Workstation?"), "Unpair confirmation dialog missing:\n{tree}");
+    app.click(r#"role:dialog >> role:button "Unpair""#);
+    app.frames(30);
+    let tree = app.tree();
+    assert!(tree.contains("No paired devices yet"), "empty state missing after confirmed unpair:\n{tree}");
     assert!(
-        calls.borrow().iter().any(|(name, arg)| name == "peers.remove" && arg.contains("dev-studio")),
+        calls.borrow().iter().any(|(n, a)| n == "peers.remove" && a.contains("dev-studio")),
         "expected peers.remove call: {:?}",
         calls.borrow()
     );
 
-    // Ensure no design lint warnings were triggered across the entire Devices flow.
+    // Ensure zero design lint warnings across all screens, menus, and dialogs.
     let lint: Vec<String> = app
         .host
         .warnings()

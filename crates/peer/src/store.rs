@@ -25,6 +25,10 @@ pub struct TrustedPeer {
     pub public_key_b64: String,
     #[serde(default)]
     pub routes: Vec<PeerRoute>,
+    /// Route IDs explicitly removed by the user so auto-discovery (`Hello`/`RoutesUpdate`/mDNS)
+    /// will not silently re-add them until manually re-added or reset.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suppressed_routes: Vec<String>,
     pub paired_at_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seen_ms: Option<i64>,
@@ -280,6 +284,7 @@ impl PeerStore {
         let Some(peer) = state.peers.get_mut(device_id) else {
             return Ok(None);
         };
+        peer.suppressed_routes.retain(|id| id != &route.id);
         if let Some(existing) = peer.routes.iter_mut().find(|r| r.id == route.id) {
             existing.kind = route.kind;
             if !route.learned {
@@ -304,13 +309,30 @@ impl PeerStore {
         if peer.routes.len() == before {
             return Ok(Some(peer.clone()));
         }
+        if !peer.suppressed_routes.iter().any(|id| id == route_id) {
+            peer.suppressed_routes.push(route_id.to_string());
+        }
         let updated = peer.clone();
         self.persist_locked(&state)?;
         Ok(Some(updated))
     }
 
-    /// Merge dynamically advertised routes from a connected peer while preserving all
-    /// manually configured (non-learned) routes and removing stale learned ones.
+    /// Clear all suppressed auto-discovered route IDs for a peer so auto-discovered routes
+    /// can be restored.
+    pub fn clear_suppressed_routes(&self, device_id: &str) -> anyhow::Result<Option<TrustedPeer>> {
+        let mut state = lock(&self.state);
+        let Some(peer) = state.peers.get_mut(device_id) else {
+            return Ok(None);
+        };
+        if peer.suppressed_routes.is_empty() {
+            return Ok(Some(peer.clone()));
+        }
+        peer.suppressed_routes.clear();
+        let updated = peer.clone();
+        self.persist_locked(&state)?;
+        Ok(Some(updated))
+    }
+
     /// Incrementally record a newly discovered route (e.g. from mDNS) without wiping
     /// previously learned routes (such as Tailscale MagicDNS). Returns `true` if added.
     pub fn add_learned_route(&self, device_id: &str, mut route: PeerRoute) -> anyhow::Result<bool> {
@@ -318,6 +340,9 @@ impl PeerStore {
         let Some(peer) = state.peers.get_mut(device_id) else {
             return Ok(false);
         };
+        if peer.suppressed_routes.iter().any(|id| id == &route.id) {
+            return Ok(false);
+        }
         if peer.routes.iter().any(|r| r.id == route.id) {
             return Ok(false);
         }
@@ -328,6 +353,9 @@ impl PeerStore {
         Ok(true)
     }
 
+    /// Merge dynamically advertised routes from a connected peer while preserving all
+    /// manually configured (non-learned) routes, respecting user-suppressed routes,
+    /// and removing stale learned ones.
     pub fn merge_learned_routes(
         &self,
         device_id: &str,
@@ -360,6 +388,9 @@ impl PeerStore {
             .cloned()
             .collect();
         for adv in advertised {
+            if peer.suppressed_routes.iter().any(|id| id == &adv.id) {
+                continue;
+            }
             if let Some(existing) = next.iter_mut().find(|r| r.id == adv.id) {
                 if existing.kind != adv.kind {
                     existing.kind = adv.kind;

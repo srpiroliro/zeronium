@@ -750,6 +750,19 @@ struct RemovePeerRouteParams {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LanPairingSessionParams {
+    session_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SubmitLanPairingCodeParams {
+    session_id: String,
+    code: String,
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 enum MutateParams {
     #[serde(rename_all = "camelCase")]
@@ -5344,6 +5357,17 @@ impl RpcService for EngineRpc {
                 })?;
                 RpcReply::value(&serde_json::json!({ "peer": peer }))
             }
+            methods::RESET_PEER_ROUTES => {
+                let p: PeerDeviceParams = parse_params(params)?;
+                let updated = self
+                    .peer_node()?
+                    .reset_peer_routes(&p.device_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let peer = updated.ok_or_else(|| {
+                    RpcError::Failed(format!("peer `{}` not found", p.device_id))
+                })?;
+                RpcReply::value(&serde_json::json!({ "peer": peer }))
+            }
             methods::REMOVE_PEER => {
                 let p: PeerDeviceParams = parse_params(params)?;
                 let removed = self
@@ -5357,6 +5381,50 @@ impl RpcService for EngineRpc {
                 let p: PeerDeviceParams = parse_params(params)?;
                 self.peer_node()?.retry_peer(&p.device_id);
                 RpcReply::value(&serde_json::json!({ "ok": true }))
+            }
+            methods::WATCH_NEARBY_PEERS => {
+                let rx = self.peer_node()?.watch_nearby_peers();
+                Ok(RpcReply::Stream(watch_stream(rx)))
+            }
+            methods::SCAN_NEARBY_PEERS => {
+                self.peer_node()?.scan_nearby_peers();
+                RpcReply::value(&serde_json::json!({ "ok": true }))
+            }
+            methods::START_LAN_PAIRING => {
+                let p: PeerDeviceParams = parse_params(params)?;
+                let node = self.peer_node()?.clone();
+                let session = node
+                    .start_lan_pairing(&p.device_id)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&session)
+            }
+            methods::SUBMIT_LAN_PAIRING_CODE => {
+                let p: SubmitLanPairingCodeParams = parse_params(params)?;
+                let node = self.peer_node()?.clone();
+                let outcome = node
+                    .submit_lan_pairing_code(&p.session_id, &p.code)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&outcome)
+            }
+            methods::CANCEL_LAN_PAIRING => {
+                let p: LanPairingSessionParams = parse_params(params)?;
+                let cancelled = self.peer_node()?.cancel_lan_pairing(&p.session_id);
+                RpcReply::value(&serde_json::json!({ "cancelled": cancelled }))
+            }
+            methods::WATCH_INCOMING_PAIRINGS => {
+                let rx = self.peer_node()?.watch_incoming_pairings();
+                Ok(RpcReply::Stream(watch_stream(rx)))
+            }
+            methods::WATCH_OUTGOING_PAIRING => {
+                let rx = self.peer_node()?.watch_outgoing_pairing();
+                Ok(RpcReply::Stream(watch_stream(rx)))
+            }
+            methods::DECLINE_INCOMING_PAIRING => {
+                let p: LanPairingSessionParams = parse_params(params)?;
+                let declined = self.peer_node()?.decline_incoming_pairing(&p.session_id);
+                RpcReply::value(&serde_json::json!({ "declined": declined }))
             }
             other => Err(RpcError::UnknownMethod(other.to_string())),
         }

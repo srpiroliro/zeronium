@@ -545,6 +545,9 @@ return function(): Node
 			boundary.screen(boundary.named("shell.boundary.screen.new_project"), "@app/screens/shell/add_project", function(AddProject): Node
 				return AddProject()
 			end),
+			boundary.screen(boundary.named("shell.boundary.screen.lan_pairing"), "@app/screens/shell/lan_pairing_prompt", function(LanPairingPrompt): Node
+				return LanPairingPrompt()
+			end),
 		},
 	}
 end

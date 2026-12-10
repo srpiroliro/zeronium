@@ -1257,3 +1257,109 @@ async fn e2e_mobile_client_pairs_syncs_and_runs_remote_chat_over_direct_quic() {
     mobile.shutdown();
     rt_host.shutdown().await;
 }
+
+/// 6. Interactive same-LAN 6-digit code pairing & route suppression/reset via engine RPCs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_lan_code_pairing_and_route_suppression_rpcs() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+
+    let (rt_a, rpc_a) = start_peer_engine(dir_a.path(), "imperium", 0, false, "A").await;
+    let (rt_b, rpc_b) = start_peer_engine(dir_b.path(), "empire", 0, false, "B").await;
+
+    let node_a = rt_a.core().peer_node().unwrap().clone();
+    let node_b = rt_b.core().peer_node().unwrap().clone();
+    let id_b = node_b.device_id().to_string();
+
+    let mut incoming_b = rpc_b
+        .subscribe(methods::WATCH_INCOMING_PAIRINGS, json!({}))
+        .await
+        .expect("subscribe WatchIncomingPairings on B");
+
+    let target = zeronium_peer::PeerRoute::new(
+        zeronium_peer::RouteKind::Loopback,
+        "127.0.0.1",
+        node_b.port(),
+        true,
+    );
+    let session = node_a
+        .start_lan_pairing_target(target, Some(node_b.identity().fingerprint.clone()))
+        .await
+        .expect("start LAN code pairing from A -> B");
+
+    // Wait for WatchIncomingPairings on B to push the 6-digit code.
+    let mut code = String::new();
+    wait_for("WatchIncomingPairings delivers 6-digit code on B", || {
+        let mut got = false;
+        if let Some(p) = node_b.incoming_pairings().first() {
+            code = p.code.clone();
+            got = true;
+        }
+        std::future::ready(got)
+    })
+    .await;
+    // Also verify the RPC watch stream itself emits the prompt.
+    let mut saw_stream_code = false;
+    for _ in 0..4 {
+        if let Ok(Some(frame)) =
+            tokio::time::timeout(Duration::from_millis(500), incoming_b.recv()).await
+            && frame
+                .as_array()
+                .is_some_and(|arr| arr.iter().any(|p| p["code"].as_str() == Some(code.as_str())))
+        {
+            saw_stream_code = true;
+            break;
+        }
+    }
+    assert!(saw_stream_code, "expected WatchIncomingPairings RPC stream to carry code");
+
+    // Submit the 6-digit code via Engine RPC on A.
+    let submit = rpc_a
+        .call(
+            methods::SUBMIT_LAN_PAIRING_CODE,
+            json!({ "sessionId": session.session_id, "code": code }),
+        )
+        .await
+        .expect("SubmitLanPairingCode RPC");
+    assert_eq!(submit["outcome"], "paired");
+    assert_eq!(submit["peer"]["deviceId"], id_b);
+
+    // Wait until A connects to B over ALPN_PEER mTLS.
+    wait_for("A online with B after LAN code pairing", || async {
+        let peers = rpc_a.call(methods::LIST_PEERS, json!({})).await.unwrap();
+        peers.as_array().is_some_and(|arr| {
+            arr.iter()
+                .any(|p| p["deviceId"] == id_b && p["status"]["state"] == "online")
+        })
+    })
+    .await;
+
+    // Remove the learned route via RemovePeerRoute and verify ResetPeerRoutes clears suppression.
+    let peers = rpc_a.call(methods::LIST_PEERS, json!({})).await.unwrap();
+    let learned_id = peers[0]["routes"][0]["id"].as_str().unwrap().to_string();
+    let after_rm = rpc_a
+        .call(
+            methods::REMOVE_PEER_ROUTE,
+            json!({ "deviceId": id_b, "routeId": learned_id }),
+        )
+        .await
+        .expect("RemovePeerRoute");
+    assert!(
+        after_rm["peer"]["suppressedRoutes"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(learned_id.as_str())))
+    );
+
+    let after_reset = rpc_a
+        .call(methods::RESET_PEER_ROUTES, json!({ "deviceId": id_b }))
+        .await
+        .expect("ResetPeerRoutes");
+    assert!(
+        after_reset["peer"]["suppressedRoutes"]
+            .as_array()
+            .is_none_or(|a| a.is_empty())
+    );
+
+    rt_a.shutdown().await;
+    rt_b.shutdown().await;
+}

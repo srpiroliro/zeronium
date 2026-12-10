@@ -498,7 +498,25 @@ impl PeerMesh {
                     Ok(PeerEvent::WakeDoc { device_id, chat_id }) => {
                         self.ensure_doc_sync(&device_id, &chat_id);
                     }
-                    Ok(PeerEvent::PreviewCatalog { .. } | PeerEvent::RoutesLearned { .. }) => {}
+                    Ok(PeerEvent::LanPairingRequested(prompt)) => {
+                        if crate::desktop_notify::enabled() {
+                            let formatted = if prompt.code.len() == 6 {
+                                format!("{} {}", &prompt.code[..3], &prompt.code[3..])
+                            } else {
+                                prompt.code.clone()
+                            };
+                            zeronium_notify::post(
+                                &format!("Pairing request from {}", prompt.name),
+                                &format!("Enter code {formatted} on {} to pair.", prompt.name),
+                                None,
+                            );
+                        }
+                    }
+                    Ok(
+                        PeerEvent::PreviewCatalog { .. }
+                        | PeerEvent::RoutesLearned { .. }
+                        | PeerEvent::LanPairingCompleted { .. },
+                    ) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         // Re-sync all currently online peers.
                         for peer in self.inner.node.snapshots() {

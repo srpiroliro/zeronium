@@ -18,6 +18,7 @@ use crate::store::PeerStore;
 
 pub const ALPN_PEER: &[u8] = b"zeronium-peer/1";
 pub const ALPN_PAIR: &[u8] = b"zeronium-pair/1";
+pub const ALPN_PAIR_LAN: &[u8] = b"zeronium-pair-lan/1";
 const IDENTITY_KEY_FILE: &str = "peer-identity.key";
 
 pub fn crypto_provider() -> Arc<CryptoProvider> {
@@ -130,12 +131,35 @@ impl PeerIdentity {
         Ok(Arc::new(cfg))
     }
 
+    /// TLS 1.3 client config for interactive LAN pairing (`ALPN_PAIR_LAN`).
+    /// Verifies the server presents a valid self-signed Ed25519 certificate (and optionally
+    /// matches the mDNS fingerprint hint), while actual identity authentication is enforced
+    /// via SPAKE2 + key confirmation bound to both Ed25519 public keys.
+    pub fn client_tls_config_unpinned(
+        &self,
+        expected_fingerprint: Option<String>,
+        alpn_protocols: Vec<Vec<u8>>,
+    ) -> anyhow::Result<Arc<rustls::ClientConfig>> {
+        let verifier = Arc::new(UnpinnedEd25519ServerVerifier::new(expected_fingerprint));
+        let mut cfg = rustls::ClientConfig::builder_with_provider(crypto_provider())
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_client_auth_cert(self.cert_chain(), self.private_key())?;
+        cfg.alpn_protocols = alpn_protocols;
+        Ok(Arc::new(cfg))
+    }
+
     pub fn server_quic_config(&self, store: Arc<PeerStore>) -> anyhow::Result<quinn::ServerConfig> {
-        // Accept both trusted peer ALPN and pairing ALPN on the same QUIC endpoint;
-        // post-handshake dispatch enforces trusted store membership for ALPN_PEER.
+        // Accept trusted peer ALPN, URI pairing ALPN, and interactive LAN pairing ALPN on
+        // the same QUIC endpoint; post-handshake dispatch enforces trust / pairing rules.
         let tls = self.server_tls_config(
             store,
-            vec![ALPN_PEER.to_vec(), ALPN_PAIR.to_vec()],
+            vec![
+                ALPN_PEER.to_vec(),
+                ALPN_PAIR.to_vec(),
+                ALPN_PAIR_LAN.to_vec(),
+            ],
             true,
         )?;
         let quic_crypto = quinn::crypto::rustls::QuicServerConfig::try_from(tls)?;
@@ -159,21 +183,38 @@ impl PeerIdentity {
         clamp_mtu_1200: bool,
     ) -> anyhow::Result<quinn::ClientConfig> {
         let tls = self.client_tls_config(expected_server_pubkey, vec![alpn.to_vec()])?;
-        let quic_crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls)?;
-        let mut client_cfg = quinn::ClientConfig::new(Arc::new(quic_crypto));
-        let mut transport = quinn::TransportConfig::default();
-        transport.max_idle_timeout(Some(std::time::Duration::from_secs(20).try_into()?));
-        transport.keep_alive_interval(Some(std::time::Duration::from_secs(5)));
-        transport.max_concurrent_bidi_streams(256u32.into());
-        transport.max_concurrent_uni_streams(64u32.into());
-        if clamp_mtu_1200 {
-            transport.initial_mtu(1200);
-            transport.min_mtu(1200);
-            transport.mtu_discovery_config(None);
-        }
-        client_cfg.transport_config(Arc::new(transport));
-        Ok(client_cfg)
+        build_client_quic_config(tls, clamp_mtu_1200)
     }
+
+    pub fn client_quic_config_unpinned(
+        &self,
+        expected_fingerprint: Option<String>,
+        alpn: &[u8],
+        clamp_mtu_1200: bool,
+    ) -> anyhow::Result<quinn::ClientConfig> {
+        let tls = self.client_tls_config_unpinned(expected_fingerprint, vec![alpn.to_vec()])?;
+        build_client_quic_config(tls, clamp_mtu_1200)
+    }
+}
+
+fn build_client_quic_config(
+    tls: Arc<rustls::ClientConfig>,
+    clamp_mtu_1200: bool,
+) -> anyhow::Result<quinn::ClientConfig> {
+    let quic_crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls)?;
+    let mut client_cfg = quinn::ClientConfig::new(Arc::new(quic_crypto));
+    let mut transport = quinn::TransportConfig::default();
+    transport.max_idle_timeout(Some(std::time::Duration::from_secs(20).try_into()?));
+    transport.keep_alive_interval(Some(std::time::Duration::from_secs(5)));
+    transport.max_concurrent_bidi_streams(256u32.into());
+    transport.max_concurrent_uni_streams(64u32.into());
+    if clamp_mtu_1200 {
+        transport.initial_mtu(1200);
+        transport.min_mtu(1200);
+        transport.mtu_discovery_config(None);
+    }
+    client_cfg.transport_config(Arc::new(transport));
+    Ok(client_cfg)
 }
 
 pub fn decode_public_key(b64: &str) -> anyhow::Result<[u8; 32]> {
@@ -300,6 +341,65 @@ impl ServerCertVerifier for PinnedServerVerifier {
                 rustls::CertificateError::UnknownIssuer,
             ))
         }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        verify_tls12_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        verify_tls13_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        vec![SignatureScheme::ED25519]
+    }
+}
+
+#[derive(Debug)]
+struct UnpinnedEd25519ServerVerifier {
+    expected_fingerprint: Option<String>,
+    provider: Arc<CryptoProvider>,
+}
+
+impl UnpinnedEd25519ServerVerifier {
+    fn new(expected_fingerprint: Option<String>) -> Self {
+        Self {
+            expected_fingerprint,
+            provider: crypto_provider(),
+        }
+    }
+}
+
+impl ServerCertVerifier for UnpinnedEd25519ServerVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, TlsError> {
+        let key = extract_ed25519_pubkey(end_entity)?;
+        if let Some(expected) = &self.expected_fingerprint
+            && !expected.is_empty()
+            && format_fingerprint(&key) != *expected
+        {
+            return Err(TlsError::InvalidCertificate(
+                rustls::CertificateError::UnknownIssuer,
+            ));
+        }
+        Ok(ServerCertVerified::assertion())
     }
 
     fn verify_tls12_signature(

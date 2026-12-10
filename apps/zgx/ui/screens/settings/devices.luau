@@ -1,4 +1,5 @@
--- Settings → Devices: the computers your sessions sync across, the shipping app's Devices (crates/ui settings/devices.rs): this one first, each with its system, t
+-- Settings → Devices: local devices, paired remote devices, same-LAN code pairing,
+-- and QR/link pairing fallback for mobile & cross-network hosts.
 
 local ds = require("@ds")
 local Menu = require("@ds/menu")
@@ -45,6 +46,28 @@ function M.describe(d: sessions.Device, now: number): string
 	return table.concat(parts, " · ")
 end
 
+local function describe_peer(p: peers.PeerSnapshot, now: number): string
+	local parts = {}
+	local plat = PLATFORMS[p.platform] or p.platform
+	if plat and plat ~= "" then
+		table.insert(parts, plat)
+	end
+	local st = p.status
+	if st and st.state == "online" then
+		local detail = peers.describe_status(st)
+		if detail ~= "" then
+			table.insert(parts, detail)
+		end
+	elseif st and (st.state == "reconnecting" or st.state == "connecting" or st.state == "disabled") then
+		table.insert(parts, peers.describe_status(st))
+	elseif p.lastSeenMs and p.lastSeenMs > 0 then
+		local seen_s = math.floor(p.lastSeenMs / 1000)
+		table.insert(parts, ui.t("settings.devices.last_seen", { ago = status.ago(math.max(0, now - seen_s)) }):get())
+	else
+		table.insert(parts, ui.t("settings.devices.offline"):get())
+	end
+	return table.concat(parts, " · ")
+end
 
 local renaming = ui.state("settings_device_renaming", "")
 local new_name = ui.state("settings_device_name", "")
@@ -52,17 +75,43 @@ local removing = ui.state("settings_device_removing", "")
 local removing_name = ui.state("settings_device_removing_name", "")
 local removing_open = ui.state("settings_device_removing_open", false)
 local removing_busy = ui.state("settings_device_removing_busy", false)
+
+local unpairing_id = ui.state("settings_peer_unpairing_id", "")
+local unpairing_name = ui.state("settings_peer_unpairing_name", "")
+local unpairing_open = ui.state("settings_peer_unpairing_open", false)
+local unpairing_busy = ui.state("settings_peer_unpairing_busy", false)
+
+local routes_peer_id = ui.state("settings_peer_routes_id", "")
+local routes_open = ui.state("settings_peer_routes_open", false)
+local route_draft = ui.state("settings_peer_route_draft", "")
+local route_busy = ui.state("settings_peer_route_busy", false)
+
+local qr_open = ui.state("settings_peer_qr_open", false)
+local pairing_uri = ui.state("settings_peer_pairing_uri", "")
+local pairing_qr_svg = ui.state("settings_peer_pairing_qr_svg", "")
+local pairing_busy = ui.state("settings_peer_pairing_busy", false)
+
+local link_open = ui.state("settings_peer_link_open", false)
+local connect_uri = ui.state("settings_peer_connect_uri", "")
+local connect_busy = ui.state("settings_peer_connect_busy", false)
+
+local lan_starting_id = ui.state("settings_peer_lan_starting_id", "")
+local lan_code_open = ui.state("settings_peer_lan_code_open", false)
+local lan_session_id = ui.state("settings_peer_lan_session_id", "")
+local lan_target_name = ui.state("settings_peer_lan_target_name", "")
+local lan_code_input = ui.state("settings_peer_lan_code_input", "")
+local lan_code_busy = ui.state("settings_peer_lan_code_busy", false)
+local lan_code_error = ui.state("settings_peer_lan_code_error", "")
+
+local pending = ui.state("settings_device_pending_names", {} :: { [string]: string })
+
 local function trimmed(s: string): string
 	return string.match(s, "^%s*(.-)%s*$") or ""
 end
 
-local pending = ui.state("settings_device_pending_names", {} :: { [string]: string })
-local pairing_uri = ui.state("settings_peer_pairing_uri", "")
-local pairing_qr_svg = ui.state("settings_peer_pairing_qr_svg", "")
-local pairing_busy = ui.state("settings_peer_pairing_busy", false)
-local connect_uri = ui.state("settings_peer_connect_uri", "")
-local connect_busy = ui.state("settings_peer_connect_busy", false)
-local route_drafts = ui.state("settings_peer_route_drafts", {} :: { [string]: string })
+local function code_digits(s: string): string
+	return (string.gsub(s, "[^%d]", ""))
+end
 
 local function err_message(err: any): string
 	if type(err) == "string" then
@@ -73,7 +122,7 @@ local function err_message(err: any): string
 	return "Operation failed"
 end
 
-local function generate_pairing()
+local function open_qr_dialog()
 	if pairing_busy:peek() then
 		return
 	end
@@ -84,13 +133,12 @@ local function generate_pairing()
 			if bundle and bundle.uri then
 				pairing_uri:set(tostring(bundle.uri))
 				pairing_qr_svg:set(if bundle.qrSvg then tostring(bundle.qrSvg) else "")
-				pcall(ui.clipboard.write, tostring(bundle.uri))
-				toast.show { title = "Pairing URI copied", body = "Scan the QR code or paste the URI on the other device within 10 minutes.", tone = "success" }
+				qr_open:set(true)
 			end
 		end)
 	end, function(err: any)
 		pairing_busy:set(false)
-		toast.show { title = "Could not create pairing URI", body = err_message(err), tone = "danger" }
+		toast.show { title = "Could not create pairing link", body = err_message(err), tone = "danger" }
 	end)
 end
 
@@ -104,24 +152,122 @@ local function connect_peer()
 		ui.batch(function()
 			connect_busy:set(false)
 			connect_uri:set("")
+			link_open:set(false)
 		end)
 		local name = if reply and reply.peer and reply.peer.name then tostring(reply.peer.name) else "Remote device"
-		toast.show { title = `Paired with {name}`, body = "Direct peer connection established.", tone = "success" }
+		toast.show { title = `Paired with {name}`, body = "Direct connection established.", tone = "success" }
 	end, function(err: any)
 		connect_busy:set(false)
 		toast.show { title = "Pairing failed", body = err_message(err), tone = "danger" }
 	end)
 end
 
-local function add_route_for(device_id: string)
-	local addr = trimmed((route_drafts:peek() or {})[device_id] or "")
-	if addr == "" then
+local function start_lan_pair(n: peers.NearbyPeer)
+	if lan_starting_id:peek() ~= "" then
 		return
 	end
-	peers.add_route(device_id, addr, nil):after(function()
-		route_drafts:set_key(device_id, "")
+	lan_starting_id:set(n.deviceId)
+	peers.start_lan_pairing(n.deviceId):after(function(session: any)
+		ui.batch(function()
+			lan_starting_id:set("")
+			if session and session.sessionId then
+				lan_session_id:set(tostring(session.sessionId))
+				lan_target_name:set(tostring(session.name or n.name))
+				lan_code_input:set("")
+				lan_code_error:set("")
+				lan_code_busy:set(false)
+				lan_code_open:set(true)
+			end
+		end)
+	end, function(err: any)
+		lan_starting_id:set("")
+		toast.show { title = `Could not reach {n.name}`, body = err_message(err), tone = "danger" }
+	end)
+end
+
+local function submit_lan_code()
+	local sid = lan_session_id:peek()
+	local digits = code_digits(lan_code_input:peek())
+	if sid == "" or #digits ~= 6 or lan_code_busy:peek() then
+		return
+	end
+	lan_code_busy:set(true)
+	lan_code_error:set("")
+	peers.submit_lan_code(sid, digits):after(function(reply: any)
+		if reply and reply.outcome == "wrongCode" then
+			local left = tonumber(reply.attemptsRemaining) or 0
+			ui.batch(function()
+				lan_code_busy:set(false)
+				lan_code_input:set("")
+				lan_code_error:set(
+					if left > 0
+						then `Incorrect code — {left} {if left == 1 then "attempt" else "attempts"} remaining.`
+						else "Incorrect code."
+				)
+			end)
+			return
+		end
+		local name = if reply and reply.peer and reply.peer.name then tostring(reply.peer.name) else lan_target_name:peek()
+		ui.batch(function()
+			lan_code_busy:set(false)
+			lan_code_open:set(false)
+			lan_session_id:set("")
+			lan_code_input:set("")
+			lan_code_error:set("")
+		end)
+		toast.show { title = `Paired with {name}`, body = "Direct connection established.", tone = "success" }
+	end, function(err: any)
+		local msg = err_message(err)
+		ui.batch(function()
+			lan_code_busy:set(false)
+			lan_code_open:set(false)
+			lan_session_id:set("")
+			lan_code_error:set("")
+		end)
+		toast.show { title = "Pairing failed", body = msg, tone = "danger" }
+	end)
+end
+
+local function confirm_unpair()
+	local id = unpairing_id:peek()
+	local name = unpairing_name:peek()
+	if id == "" or unpairing_busy:peek() then
+		return
+	end
+	unpairing_busy:set(true)
+	peers.remove(id):after(function()
+		ui.batch(function()
+			unpairing_busy:set(false)
+			unpairing_open:set(false)
+			if routes_peer_id:peek() == id then
+				routes_open:set(false)
+			end
+		end)
+		toast.show { title = "Device unpaired", body = name, tone = "neutral" }
+	end, function(err: any)
+		ui.batch(function()
+			unpairing_busy:set(false)
+			unpairing_open:set(false)
+		end)
+		toast.show { title = "Could not unpair device", body = err_message(err), tone = "danger" }
+	end)
+end
+
+local function add_route_current()
+	local id = routes_peer_id:peek()
+	local addr = trimmed(route_draft:peek())
+	if id == "" or addr == "" or route_busy:peek() then
+		return
+	end
+	route_busy:set(true)
+	peers.add_route(id, addr, nil):after(function()
+		ui.batch(function()
+			route_busy:set(false)
+			route_draft:set("")
+		end)
 		toast.show { title = "Route added", body = addr, tone = "success" }
 	end, function(err: any)
+		route_busy:set(false)
 		toast.show { title = "Could not add route", body = err_message(err), tone = "danger" }
 	end)
 end
@@ -146,156 +292,6 @@ local function peer_status_label(state: string?): string
 		return "Disabled"
 	end
 	return "Offline"
-end
-
-local function later(on: () -> boolean, build: () -> Node): Node
-	return ui.show(on, function(): Node
-		return ui.column { w_full = true, ds.Settings.Rule(), build() }
-	end)
-end
-
-local function peer_card(_p: peers.PeerSnapshot, _i: number, p: State<peers.PeerSnapshot>): Node
-	local id = p:peek().deviceId
-	local draft = ui.use_state("")
-	ui.effect(function()
-		route_drafts:set_key(id, draft:get())
-	end)
-	local function routes_summary(): string
-		local routes = p:get().routes or {}
-		if #routes == 0 then
-			return "No routes configured"
-		end
-		local parts = {}
-		for _, r in routes do
-			local tag = peers.route_label(r.kind)
-			table.insert(parts, `{r.id} ({tag})`)
-		end
-		return table.concat(parts, " · ")
-	end
-	local manual_routes = ui.computed(function(): { peers.Route }
-		local out = {}
-		for _, r in p:get().routes or {} do
-			if not r.learned then
-				table.insert(out, r)
-			end
-		end
-		return out
-	end)
-	return ds.Settings.Group {
-		ui.column {
-			w_full = true,
-			ds.Settings.Row {
-				label = function(): string
-					return p:get().name
-				end,
-				description = function(): string
-					local cur = p:get()
-					return `{peers.describe_status(cur.status)} · fp {cur.fingerprint}`
-				end,
-				lead = rename.lead(M.icon(p:peek().platform)),
-				badge = ui.presence(function(): string
-					return (p:get().status and p:get().status.state) or "offline"
-				end, function(st: string): Node
-					return ds.Badge {
-						peer_status_label(st),
-						size = "sm",
-						tone = peer_status_tone(st),
-					}
-				end),
-				truncate = true,
-				control = ui.row {
-					gap = "$space.2",
-					items = "center",
-					ds.Button {
-						"Retry",
-						size = "sm",
-						tone = "secondary",
-						on_click = function()
-							peers.retry(id)
-						end,
-					},
-					ds.Button {
-						"Unpair",
-						size = "sm",
-						tone = "ghost",
-						on_click = function()
-							peers.remove(id):after(function()
-								toast.show { title = "Device unpaired", body = p:peek().name, tone = "neutral" }
-							end, function(err: any)
-								toast.show { title = "Could not unpair device", body = err_message(err), tone = "danger" }
-							end)
-						end,
-					},
-				},
-			},
-			ds.Settings.Rule(),
-			ds.Settings.Row {
-				label = "Routes",
-				description = routes_summary,
-				stacked = true,
-				control = ui.row {
-					w_full = true,
-					gap = "$space.2",
-					items = "center",
-					ds.TextField {
-						value = draft,
-						name = "Add route (IP, Tailscale host, or host:port)",
-						placeholder = "192.168.1.42 or host.ts.net",
-						size = "sm",
-						grow = 1,
-						on_commit = function()
-							add_route_for(id)
-							draft:set("")
-						end,
-					},
-					ds.Button {
-						"Add route",
-						size = "sm",
-						tone = "secondary",
-						shrink = 0,
-						on_click = function()
-							add_route_for(id)
-							draft:set("")
-						end,
-					},
-				},
-			},
-			later(function(): boolean
-				return #manual_routes:get() > 0
-			end, function(): Node
-				return ds.Settings.Row {
-					label = "Saved routes",
-					description = "Custom routes kept alongside automatically learned LAN and Tailscale endpoints.",
-					stacked = true,
-					control = ui.row {
-						w_full = true,
-						gap = "$space.2",
-						items = "center",
-						flex_wrap = true,
-						ui.each(manual_routes, function(r: peers.Route): Node
-							local rid = r.id
-							return ds.Button {
-								`Remove {rid}`,
-								size = "xs",
-								tone = "secondary",
-								on_click = function()
-									peers.remove_route(id, rid):after(function()
-										toast.show { title = "Route removed", body = rid, tone = "neutral" }
-									end, function(err: any)
-										toast.show { title = "Could not remove route", body = err_message(err), tone = "danger" }
-									end)
-								end,
-							}
-						end, {
-							key = function(r: peers.Route): string
-								return r.id
-							end,
-						}),
-					},
-				}
-			end),
-		},
-	}
 end
 
 local function device(id: string): sessions.Device?
@@ -431,6 +427,114 @@ end
 
 local clock: State<number> = ui.state("settings_devices_clock", 0)
 
+local function peer_row(_p: peers.PeerSnapshot, _i: number, p: State<peers.PeerSnapshot>): Node
+	local id = p:peek().deviceId
+	local menu_open = ui.use_state(false)
+	local more = ds.IconButton {
+		icon = "more-horizontal",
+		label = `More actions for {p:peek().name}`,
+		size = "md",
+		tone = "quiet",
+		on_click = function()
+			menu_open:set(not menu_open:peek())
+		end,
+	}
+	local menu = ui.menu(Menu.panel {
+		open = menu_open,
+		anchor = more,
+		placement = { side = "bottom", align = "end", offset = 4 },
+		w = 220,
+		Menu.Group {
+			Menu.Row {
+				icon = "refresh",
+				label = "Retry",
+				role = "menuitem",
+				on_click = function()
+					menu_open:set(false)
+					peers.retry(id)
+					toast.show { title = `Reconnecting to {p:peek().name}…`, tone = "neutral" }
+				end,
+			},
+			Menu.Row {
+				icon = "plug-circle",
+				label = "Routes…",
+				role = "menuitem",
+				on_click = function()
+					menu_open:set(false)
+					ui.batch(function()
+						routes_peer_id:set(id)
+						route_draft:set("")
+						routes_open:set(true)
+					end)
+				end,
+			},
+		},
+		Menu.Rule {},
+		Menu.Group {
+			Menu.Row {
+				icon = "trash-bin-minimalistic",
+				label = "Unpair",
+				role = "menuitem",
+				danger = true,
+				on_click = function()
+					menu_open:set(false)
+					ui.batch(function()
+						unpairing_id:set(id)
+						unpairing_name:set(p:peek().name)
+						unpairing_open:set(true)
+					end)
+				end,
+			},
+		},
+	})
+	return ds.Settings.Row {
+		label = function(): string
+			return p:get().name
+		end,
+		description = function(): string
+			return describe_peer(p:get(), clock:get())
+		end,
+		lead = rename.lead(M.icon(p:peek().platform)),
+		badge = ui.presence(function(): string
+			return (p:get().status and p:get().status.state) or "offline"
+		end, function(st: string): Node
+			return ds.Badge {
+				peer_status_label(st),
+				size = "sm",
+				tone = peer_status_tone(st),
+			}
+		end),
+		truncate = true,
+		control = menu,
+	}
+end
+
+local function nearby_row(_n: peers.NearbyPeer, _i: number, n: State<peers.NearbyPeer>): Node
+	local id = n:peek().deviceId
+	return ds.Settings.Row {
+		label = function(): string
+			return n:get().name
+		end,
+		description = function(): string
+			local cur = n:get()
+			local plat = PLATFORMS[cur.platform] or cur.platform
+			return if plat and plat ~= "" then `{plat} · On this network` else "On this network"
+		end,
+		lead = rename.lead(M.icon(n:peek().platform)),
+		truncate = true,
+		control = ds.Button {
+			"Pair",
+			size = "sm",
+			busy = function(): boolean
+				return lan_starting_id:get() == id
+			end,
+			on_click = function()
+				start_lan_pair(n:peek())
+			end,
+		},
+	}
+end
+
 local function device_row(_d: sessions.Device, _i: number, d: State<sessions.Device>): Node
 	local id = d:peek().id
 	local menu_open = ui.use_state(false)
@@ -560,34 +664,96 @@ function M.view(): Node
 		end
 		return out
 	end)
+
 	local nearby_unpaired = ui.computed(function(): { peers.NearbyPeer }
-		local info = peers.info:get()
-		if not info or not info.nearbyPeers then
-			return {}
-		end
 		local paired_ids: { [string]: boolean } = {}
 		for _, p in peers.list:get() do
 			paired_ids[p.deviceId] = true
 		end
 		local out = {}
-		for _, n in info.nearbyPeers do
-			if not paired_ids[n.deviceId] then
+		for _, n in peers.nearby:get() do
+			-- iOS pairs via QR code only and never appears as a LAN code-pairing target.
+			if not paired_ids[n.deviceId] and n.platform ~= "ios" and n.lanPair ~= false then
 				table.insert(out, n)
 			end
 		end
 		return out
 	end)
+
+	local active_routes_peer = ui.computed(function(): peers.PeerSnapshot?
+		local id = routes_peer_id:get()
+		if id == "" then
+			return nil
+		end
+		for _, p in peers.list:get() do
+			if p.deviceId == id then
+				return p
+			end
+		end
+		return nil
+	end)
+
+	local active_routes = ui.computed(function(): { peers.Route }
+		local cur = active_routes_peer:get()
+		return if cur and cur.routes then cur.routes else {}
+	end)
+
 	clock = ui.use_state(os.time())
 	ui.every(60000, function()
 		clock:set(os.time())
 		return true
 	end)
+
+	-- Trigger an immediate LAN mDNS probe whenever Settings → Devices mounts.
+	ui.effect(function()
+		peers.scan_nearby()
+	end)
+
+	-- React to remote Decline / Expiry / Failure while the LAN code-entry dialog is open.
+	ui.effect(function()
+		local out = peers.outgoing:get()
+		if not out or not lan_code_open:peek() then
+			return
+		end
+		if out.sessionId ~= lan_session_id:peek() then
+			return
+		end
+		if out.status == "declined" or out.status == "expired" or out.status == "failed" then
+			local msg = out.error or "Pairing request ended"
+			ui.batch(function()
+				lan_code_open:set(false)
+				lan_session_id:set("")
+				lan_code_busy:set(false)
+				lan_code_error:set("")
+			end)
+			toast.show { title = "Pairing cancelled", body = msg, tone = "neutral" }
+		elseif out.status == "completed" then
+			ui.batch(function()
+				lan_code_open:set(false)
+				lan_session_id:set("")
+				lan_code_busy:set(false)
+				lan_code_error:set("")
+			end)
+		end
+	end)
+
+	-- If user dismisses the LAN code dialog via backdrop/Escape, cancel the backend session cleanly.
+	ui.effect(function()
+		if not lan_code_open:get() then
+			local sid = lan_session_id:peek()
+			if sid ~= "" then
+				lan_session_id:set("")
+				peers.cancel_lan_pairing(sid)
+			end
+		end
+	end)
+
 	return ui.column {
 		w_full = true,
 		items = "center",
 		ds.Settings.Page {
 			title = ui.t("settings.devices.title"),
-			description = "Pair and connect directly to your other devices over LAN, Tailscale, or direct IP — fastest healthy route wins automatically.",
+			description = "Pair and connect directly to your other devices on the same network, over Tailscale, or via QR code.",
 			search.anchor(
 				"devices",
 				ds.Settings.Section {
@@ -630,196 +796,95 @@ function M.view(): Node
 				}
 			),
 			ds.Settings.Section {
-				title = "Direct Peer Pairing",
-				ds.Settings.Group {
-					ui.column {
-						w_full = true,
-						ds.Settings.Row {
-							label = "Share this device",
-							description = function(): string
-								local info = peers.info:get()
-								if not info then
-									return "Starting direct peer listener…"
-								end
-								local route_list = {}
-								for _, r in info.routes or {} do
-									table.insert(route_list, `{r.addr}:{r.port} ({peers.route_label(r.kind)})`)
-								end
-								local routes_text = if #route_list > 0 then table.concat(route_list, ", ") else "loopback only"
-								return `Fingerprint {info.fingerprint} · Port {info.port} · {routes_text}`
-							end,
-							control = ds.Button {
-								"Generate Pairing URI",
-								size = "sm",
-								busy = function(): boolean
-									return pairing_busy:get()
-								end,
-								on_click = generate_pairing,
-							},
-						},
-						later(function(): boolean
-							return pairing_uri:get() ~= ""
-						end, function(): Node
-							return ds.Settings.Row {
-								label = "Active pairing URI",
-								description = "Scan the QR code or paste this URI on another device within 10 minutes.",
-								stacked = true,
-								control = ui.row {
-									w_full = true,
-									gap = "$space.4",
-									items = "center",
-									flex_wrap = true,
-									ui.presence(function(): string
-										return pairing_qr_svg:get()
-									end, function(svg: string): Node
-										if svg == "" then
-											return ui.div {}
-										end
-										return ui.div {
-											shrink = 0,
-											rounded = "$radius.lg",
-											overflow = "hidden",
-											border = 1,
-											border_color = "$border",
-											ui.svg {
-												code = svg,
-												w = 132,
-												h = 132,
-												label = "Pairing QR code",
-											},
-										}
-									end),
-									ui.column {
-										grow = 1,
-										basis = 0,
-										min_w = 220,
-										gap = "$space.2",
-										items = "start",
-										ui.div {
-											w_full = true,
-											px = "$space.3",
-											py = "$space.2",
-											rounded = "$radius.md",
-											bg = "$zeronium.field.bg",
-											border = 1,
-											border_color = "$border.subtle",
-											ui.text {
-												function(): string
-													return pairing_uri:get()
-												end,
-												literal = true,
-												font = "$font.mono",
-												text_size = "$font.size.xs",
-												line_height = "$font.line.sm",
-												color = "$text.secondary",
-												wrap = true,
-											},
-										},
-										ui.row {
-											gap = "$space.2",
-											items = "center",
-											ds.Button {
-												"Copy URI",
-												size = "sm",
-												tone = "secondary",
-												on_click = function()
-													pcall(ui.clipboard.write, pairing_uri:peek())
-													toast.show { title = "Pairing URI copied", tone = "success" }
-												end,
-											},
-											ds.Button {
-												"Dismiss",
-												size = "sm",
-												tone = "ghost",
-												on_click = function()
-													ui.batch(function()
-														pairing_uri:set("")
-														pairing_qr_svg:set("")
-													end)
-												end,
-											},
-										},
-									},
-								},
-							}
-						end),
-						later(function(): boolean
-							return #nearby_unpaired:get() > 0
-						end, function(): Node
-							return ds.Settings.Row {
-								label = "Nearby on LAN",
-								badge = ds.Badge { "mDNS", size = "sm", tone = "neutral" },
-								description = function(): string
-									local parts = {}
-									for _, n in nearby_unpaired:get() do
-										table.insert(parts, `{n.name} ({n.addr}:{n.port} · fp {n.fingerprint})`)
-									end
-									return table.concat(parts, " · ")
-								end,
-							}
-						end),
-						ds.Settings.Rule(),
-						ds.Settings.Row {
-							label = "Connect to a device",
-							description = "Paste a zeronium://pair?... URI from another device or run zeronium pair on a remote host.",
-							stacked = true,
-							control = ui.row {
-								w_full = true,
-								gap = "$space.2",
-								items = "center",
-								ds.TextField {
-									value = connect_uri,
-									name = "Pairing URI",
-									placeholder = "zeronium://pair?v=1&...",
-									size = "sm",
-									grow = 1,
-									on_commit = connect_peer,
-								},
-								ds.Button {
-									"Pair & Connect",
-									size = "sm",
-									shrink = 0,
-									busy = function(): boolean
-										return connect_busy:get()
-									end,
-									on_click = connect_peer,
-								},
-							},
-						},
-					},
-				},
-			},
-			ds.Settings.Section {
 				title = "Paired Remote Devices",
 				ui.show(
 					function(): boolean
 						return #peers.list:get() > 0
 					end,
 					function()
-						return ui.column {
-							w_full = true,
-							gap = "$space.3",
-							ui.each(peers.list, peer_card, {
-								key = function(p: peers.PeerSnapshot): string
-									return p.deviceId
-								end,
-								w_full = true,
-							}),
-						}
+						return ds.Settings.Each(peers.list, peer_row, {
+							key = function(p: peers.PeerSnapshot): string
+								return p.deviceId
+							end,
+						})
 					end,
 					function()
 						return ds.Settings.Group {
 							ds.EmptyState {
 								icon = "laptop",
 								title = "No paired devices yet",
-								body = "Generate a pairing URI above or run zeronium pair on a remote host, then paste it here to connect directly.",
+								body = "Pair a nearby device on your local network below, or connect with a QR code or link.",
 								size = "sm",
 							},
 						}
 					end
 				),
 			},
+			ds.Settings.Section {
+				title = "Pair a Device",
+				trail = ds.Button {
+					ds.Icon { name = "refresh", size = 14 },
+					"Scan",
+					size = "xs",
+					tone = "ghost",
+					on_click = function()
+						peers.scan_nearby()
+						toast.show { title = "Scanning local network…", tone = "neutral" }
+					end,
+				},
+				ui.show(
+					function(): boolean
+						return #nearby_unpaired:get() > 0
+					end,
+					function()
+						return ds.Settings.Each(nearby_unpaired, nearby_row, {
+							key = function(n: peers.NearbyPeer): string
+								return n.deviceId
+							end,
+						})
+					end,
+					function()
+						return ds.Settings.Group {
+							ds.Settings.Row {
+								label = "Nearby on this network",
+								description = "Open Zeronium on another computer on the same Wi-Fi or LAN to pair with a 6-digit code.",
+								lead = rename.lead("laptop"),
+							},
+						}
+					end
+				),
+				ds.Settings.Group {
+					ds.Settings.Row {
+						label = "QR code or pairing link",
+						description = "Scan a QR code from iOS or use a one-time link for remote networks and headless servers.",
+						control = ui.row {
+							gap = "$space.2",
+							items = "center",
+							shrink = 0,
+							ds.Button {
+								"Show QR & Link",
+								size = "sm",
+								tone = "secondary",
+								busy = function(): boolean
+									return pairing_busy:get()
+								end,
+								on_click = open_qr_dialog,
+							},
+							ds.Button {
+								"Enter Link",
+								size = "sm",
+								tone = "ghost",
+								on_click = function()
+									connect_uri:set("")
+									link_open:set(true)
+								end,
+							},
+						},
+					},
+				},
+			},
 		},
+		-- 1. Remove local/synced device confirmation dialog
 		ds.Dialog {
 			open = removing_open,
 			title = (function(): string
@@ -835,6 +900,304 @@ function M.view(): Node
 					return removing_busy:get()
 				end,
 				on_click = remove,
+			},
+		},
+		-- 2. Unpair remote device confirmation dialog
+		ds.Dialog {
+			open = unpairing_open,
+			title = (function(): string
+				return `Unpair {unpairing_name:get()}?`
+			end) :: any,
+			body = "This disconnects the remote device and stops direct syncing until you pair it again.",
+			tone = "danger",
+			size = "sm",
+			confirm = {
+				label = "Unpair",
+				keep_open = true,
+				busy = function(): boolean
+					return unpairing_busy:get()
+				end,
+				on_click = confirm_unpair,
+			},
+		},
+		-- 3. Routes management dialog (opened from three-dot menu → Routes…)
+		ds.Dialog {
+			open = routes_open,
+			title = (function(): string
+				local cur = active_routes_peer:get()
+				return if cur then `Routes for {cur.name}` else "Routes"
+			end) :: any,
+			body = "Addresses used to reach this device. Zeronium automatically uses the fastest healthy route.",
+			size = "md",
+			cancel = "Done",
+			ui.column {
+				w_full = true,
+				gap = "$space.3",
+				ui.show(
+					function(): boolean
+						return #active_routes:get() > 0
+					end,
+					function()
+						return ui.column {
+							w_full = true,
+							gap = "$space.2",
+							ui.each(active_routes, function(r: peers.Route): Node
+								local rid = r.id
+								local rkind = r.kind
+								return ui.row {
+									w_full = true,
+									px = "$space.3",
+									py = "$space.2",
+									gap = "$space.2",
+									items = "center",
+									rounded = "$radius.md",
+									bg = "$zeronium.field.bg",
+									border = 1,
+									border_color = "$border.subtle",
+									ui.text {
+										rid,
+										literal = true,
+										font = "$font.mono",
+										text_size = "$font.size.xs",
+										line_height = "$font.line.sm",
+										color = "$text.primary",
+										grow = 1,
+										min_w = 0,
+										truncate = true,
+									},
+									ui.row {
+										gap = "$space.1",
+										items = "center",
+										shrink = 0,
+										ui.show(function(): boolean
+											local cur = active_routes_peer:get()
+											local st = cur and cur.status
+											return st ~= nil
+												and st.state == "online"
+												and (st.routeId == rid or st.addr == rid)
+										end, function()
+											return ds.Badge { "Active", size = "sm", tone = "success" }
+										end),
+										ds.Badge { peers.route_label(rkind), size = "sm", tone = "neutral" },
+										ds.IconButton {
+											icon = "close",
+											label = `Remove route {rid}`,
+											size = "sm",
+											tone = "quiet",
+											on_click = function()
+												local pid = routes_peer_id:peek()
+												if pid == "" then
+													return
+												end
+												peers.remove_route(pid, rid):after(function()
+													toast.show { title = "Route removed", body = rid, tone = "neutral" }
+												end, function(err: any)
+													toast.show { title = "Could not remove route", body = err_message(err), tone = "danger" }
+												end)
+											end,
+										},
+									},
+								}
+							end, {
+								key = function(r: peers.Route): string
+									return r.id
+								end,
+							}),
+						}
+					end,
+					function()
+						return ui.text {
+							"No routes configured yet. Add an IP address or hostname below.",
+							literal = true,
+							text_size = "$font.size.sm",
+							line_height = "$font.line.sm",
+							color = "$text.secondary",
+						}
+					end
+				),
+				ui.row {
+					w_full = true,
+					gap = "$space.2",
+					items = "center",
+					ds.TextField {
+						value = route_draft,
+						name = "Add route (IP, Tailscale host, or host:port)",
+						placeholder = "192.168.1.42 or host.ts.net",
+						size = "sm",
+						grow = 1,
+						on_commit = add_route_current,
+					},
+					ds.Button {
+						"Add route",
+						size = "sm",
+						tone = "secondary",
+						shrink = 0,
+						busy = function(): boolean
+							return route_busy:get()
+						end,
+						on_click = add_route_current,
+					},
+				},
+				ui.show(function(): boolean
+					local cur = active_routes_peer:get()
+					return cur ~= nil and cur.suppressedRoutes ~= nil and #cur.suppressedRoutes > 0
+				end, function()
+					return ui.row {
+						w_full = true,
+						justify = "start",
+						ds.Button {
+							"Restore auto-discovered routes",
+							size = "xs",
+							tone = "ghost",
+							on_click = function()
+								local pid = routes_peer_id:peek()
+								if pid == "" then
+									return
+								end
+								peers.reset_routes(pid):after(function()
+									toast.show { title = "Auto-discovered routes restored", tone = "success" }
+								end, function(err: any)
+									toast.show { title = "Could not restore routes", body = err_message(err), tone = "danger" }
+								end)
+							end,
+						},
+					}
+				end),
+			},
+		},
+		-- 4. Enter 6-digit LAN pairing code dialog
+		ds.Dialog {
+			open = lan_code_open,
+			title = (function(): string
+				return `Pair with {lan_target_name:get()}`
+			end) :: any,
+			body = (function(): string
+				return `Enter the 6-digit code shown on {lan_target_name:get()}.`
+			end) :: any,
+			size = "sm",
+			confirm = {
+				label = "Pair",
+				keep_open = true,
+				busy = function(): boolean
+					return lan_code_busy:get()
+				end,
+				disabled = function(): boolean
+					return #code_digits(lan_code_input:get()) ~= 6
+				end,
+				on_click = submit_lan_code,
+			},
+			ui.column {
+				w_full = true,
+				gap = "$space.2",
+				ds.TextField {
+					value = lan_code_input,
+					name = "6-digit pairing code",
+					placeholder = "000 000",
+					autofocus = true,
+					w_full = true,
+					on_commit = submit_lan_code,
+				},
+				ui.show(function(): boolean
+					return lan_code_error:get() ~= ""
+				end, function()
+					return ui.text {
+						function(): string
+							return lan_code_error:get()
+						end,
+						literal = true,
+						text_size = "$font.size.xs",
+						line_height = "$font.line.sm",
+						color = "$danger",
+						wrap = true,
+					}
+				end),
+			},
+		},
+		-- 5. Show QR code & copyable link dialog (for iOS / remote hosts)
+		ds.Dialog {
+			open = qr_open,
+			title = "Share this device",
+			body = "Scan this QR code from iOS or copy the one-time link within 10 minutes.",
+			size = "sm",
+			cancel = "Done",
+			confirm = {
+				label = "Copy Link",
+				keep_open = true,
+				on_click = function()
+					pcall(ui.clipboard.write, pairing_uri:peek())
+					toast.show { title = "Pairing link copied", tone = "success" }
+				end,
+			},
+			ui.column {
+				w_full = true,
+				gap = "$space.3",
+				items = "center",
+				ui.presence(function(): string
+					return pairing_qr_svg:get()
+				end, function(svg: string): Node
+					if svg == "" then
+						return ui.div {}
+					end
+					return ui.div {
+						shrink = 0,
+						rounded = "$radius.lg",
+						overflow = "hidden",
+						border = 1,
+						border_color = "$border",
+						ui.svg {
+							code = svg,
+							w = 164,
+							h = 164,
+							label = "Pairing QR code",
+						},
+					}
+				end),
+				ui.div {
+					w_full = true,
+					px = "$space.3",
+					py = "$space.2",
+					rounded = "$radius.md",
+					bg = "$zeronium.field.bg",
+					border = 1,
+					border_color = "$border.subtle",
+					ui.text {
+						function(): string
+							return pairing_uri:get()
+						end,
+						literal = true,
+						font = "$font.mono",
+						text_size = "$font.size.xs",
+						line_height = "$font.line.sm",
+						color = "$text.secondary",
+						wrap = true,
+					},
+				},
+			},
+		},
+		-- 6. Connect with a pairing link dialog (remote / Tailscale / CLI fallback)
+		ds.Dialog {
+			open = link_open,
+			title = "Connect with a link",
+			body = "Paste a one-time pairing link from another device or run zeronium pair on a remote host.",
+			size = "sm",
+			confirm = {
+				label = "Pair & Connect",
+				keep_open = true,
+				busy = function(): boolean
+					return connect_busy:get()
+				end,
+				disabled = function(): boolean
+					return trimmed(connect_uri:get()) == ""
+				end,
+				on_click = connect_peer,
+			},
+			ds.TextField {
+				value = connect_uri,
+				name = "Pairing URI",
+				placeholder = "zeronium://pair?v=1&...",
+				autofocus = true,
+				w_full = true,
+				on_commit = connect_peer,
 			},
 		},
 	}

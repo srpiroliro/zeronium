@@ -31,6 +31,7 @@ export type PeerSnapshot = {
 	platform: string,
 	fingerprint: string,
 	routes: { Route },
+	suppressedRoutes: { string }?,
 	pairedAtMs: number,
 	lastSeenMs: number?,
 	enabled: boolean,
@@ -45,6 +46,28 @@ export type NearbyPeer = {
 	addr: string,
 	port: number,
 	seenAtMs: number,
+	lanPair: boolean?,
+}
+
+export type IncomingLanPairing = {
+	sessionId: string,
+	deviceId: string,
+	name: string,
+	platform: string,
+	code: string,
+	createdAtMs: number,
+	expiresAtMs: number,
+}
+
+export type OutgoingLanPairing = {
+	sessionId: string,
+	deviceId: string,
+	name: string,
+	platform: string,
+	expiresAtMs: number,
+	attemptsRemaining: number,
+	status: string,
+	error: string?,
 }
 
 export type LocalPeerInfo = {
@@ -61,9 +84,19 @@ export type SharedPeers = {
 	state: string,
 	info: LocalPeerInfo?,
 	list: { PeerSnapshot }?,
+	nearby: { NearbyPeer }?,
+	incoming: { IncomingLanPairing }?,
+	outgoing: OutgoingLanPairing?,
 }
 
-M.shared = ui.shared("peers", { state = "loading", info = nil, list = {} } :: SharedPeers)
+M.shared = ui.shared("peers", {
+	state = "loading",
+	info = nil,
+	list = {},
+	nearby = {},
+	incoming = {},
+	outgoing = nil,
+} :: SharedPeers)
 
 M.state = ui.computed(function(): string
 	return (M.shared:get() :: SharedPeers).state or "loading"
@@ -75,6 +108,25 @@ end)
 
 M.list = ui.computed(function(): { PeerSnapshot }
 	return (M.shared:get() :: SharedPeers).list or {}
+end)
+
+M.nearby = ui.computed(function(): { NearbyPeer }
+	local s = M.shared:get() :: SharedPeers
+	if s.nearby ~= nil then
+		return s.nearby
+	end
+	if s.info and s.info.nearbyPeers then
+		return s.info.nearbyPeers
+	end
+	return {}
+end)
+
+M.incoming = ui.computed(function(): { IncomingLanPairing }
+	return (M.shared:get() :: SharedPeers).incoming or {}
+end)
+
+M.outgoing = ui.computed(function(): OutgoingLanPairing?
+	return (M.shared:get() :: SharedPeers).outgoing
 end)
 
 function M.refresh_info()
@@ -105,11 +157,44 @@ function M.retry(device_id: string)
 	return ui.call("peers.retry", { device_id = device_id })
 end
 
+function M.reset_routes(device_id: string)
+	return ui.call("peers.reset_routes", { device_id = device_id })
+end
+
+function M.scan_nearby()
+	return ui.call("peers.scan_nearby")
+end
+
+function M.start_lan_pairing(device_id: string)
+	return ui.call("peers.start_lan_pairing", { device_id = device_id })
+end
+
+function M.submit_lan_code(session_id: string, code: string)
+	return ui.call("peers.submit_lan_code", { session_id = session_id, code = code })
+end
+
+function M.cancel_lan_pairing(session_id: string)
+	return ui.call("peers.cancel_lan_pairing", { session_id = session_id })
+end
+
+function M.decline_incoming_pairing(session_id: string)
+	return ui.call("peers.decline_incoming_pairing", { session_id = session_id })
+end
+
 local ROUTE_LABELS: { [string]: string } = {
 	loopback = "Loopback",
 	lanIp = "LAN",
 	mdns = "mDNS",
-	tailscaleIp = "Tailscale IP",
+	tailscaleIp = "Tailscale",
+	tailscaleMagicDns = "Tailscale",
+	directCustom = "Direct",
+}
+
+local SUMMARY_ROUTE_LABELS: { [string]: string } = {
+	loopback = "Local",
+	lanIp = "LAN",
+	mdns = "LAN",
+	tailscaleIp = "Tailscale",
 	tailscaleMagicDns = "Tailscale",
 	directCustom = "Direct",
 }
@@ -121,28 +206,34 @@ function M.route_label(kind: string?): string
 	return ROUTE_LABELS[kind] or kind
 end
 
+function M.format_code(code: string?): string
+	local s = tostring(code or "")
+	if #s == 6 then
+		return `{string.sub(s, 1, 3)} {string.sub(s, 4, 6)}`
+	end
+	return s
+end
+
 function M.describe_status(status: PeerStatus?): string
 	if not status then
 		return "Offline"
 	end
 	if status.state == "online" then
-		local kind = M.route_label(status.routeKind)
-		local transport = if status.transport == "tcpTls" then "TCP/TLS" else "QUIC"
-		local rtt = if status.rttMs then ` · {math.floor(status.rttMs)}ms` else ""
-		local addr = if status.addr then ` ({status.addr})` else ""
-		return `Online · {kind} {transport}{rtt}{addr}`
-	elseif status.state == "reconnecting" then
-		if status.lastError and status.lastError ~= "" then
-			return `Reconnecting · {status.lastError}`
+		local kind = if status.routeKind then (SUMMARY_ROUTE_LABELS[status.routeKind] or M.route_label(status.routeKind)) else nil
+		local parts = {}
+		if kind then
+			table.insert(parts, kind)
 		end
+		if status.rttMs then
+			table.insert(parts, `{math.floor(status.rttMs)}ms`)
+		end
+		return if #parts > 0 then table.concat(parts, " · ") else "Connected"
+	elseif status.state == "reconnecting" then
 		return "Reconnecting…"
 	elseif status.state == "connecting" then
 		return "Connecting…"
 	elseif status.state == "disabled" then
 		return "Disabled"
-	end
-	if status.lastError and status.lastError ~= "" then
-		return `Offline · {status.lastError}`
 	end
 	return "Offline"
 end

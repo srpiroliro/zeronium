@@ -1,7 +1,7 @@
 -- Isolated visual-audit fixture for Settings → Devices.
--- Renders the real Settings → Devices screen inside the standard Settings scroll container
--- with deterministic local/peer state commands so `scripts/ui-snap.sh` can snapshot and
--- layout-check every state headlessly.
+-- Renders the real Settings → Devices screen + global incoming LAN pairing prompt
+-- inside the standard Settings scroll container with deterministic state commands
+-- so `scripts/ui-snap.sh` can snapshot and layout-check every state headlessly.
 
 ui.theme.strict("warn")
 local ds = require("@ds")
@@ -10,6 +10,7 @@ ds.setup()
 local sessions = require("@account/sessions")
 local peers = require("@account/peers")
 local devices = require("@app/screens/settings/devices")
+local LanPairingPrompt = require("@app/screens/shell/lan_pairing_prompt")
 
 local dark = ui.shared("audit.dark", true)
 
@@ -28,7 +29,7 @@ local SAMPLE_QR_SVG = [[<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 
 <path fill="#111111" d="M1,1h7v7h-7z M2,2v5h5v-5z M3,3h3v3h-3z M13,1h7v7h-7z M14,2v5h5v-5z M15,3h3v3h-3z M1,13h7v7h-7z M2,14v5h5v-5z M3,15h3v3h-3z M9,1h1v2h-1z M11,2h1v3h-1z M9,5h2v2h-2z M1,9h2v1h-2z M5,9h3v1h-3z M9,9h3v3h-3z M13,9h2v2h-2z M17,9h3v1h-3z M2,11h3v1h-3z M7,11h1v1h-1z M15,11h4v1h-4z M9,13h2v2h-2z M12,13h3v1h-3z M17,13h3v2h-3z M10,16h2v4h-2z M13,15h3v3h-3z M17,16h2v2h-2z M14,19h6v1h-6z"/>
 </svg>]]
 
-local SAMPLE_PAIRING_URI = "zeronium://pair?v=1&fp=E83A-3C02-1D41-9C4D&tok=k9f2x7q4m8p1v5n3w6b0&r=192.168.0.31:27655&r=100.121.54.40:27655"
+local SAMPLE_PAIRING_URI = "zeronium://pair?v=1&d=dev-local&k=abc123&s=k9f2x7q4m8p1v5n3w6b0&n=imperium&r=192.168.0.31:27655,100.121.54.40:27655"
 
 local LOCAL_INFO: peers.LocalPeerInfo = {
 	deviceId = "dev-local",
@@ -40,7 +41,6 @@ local LOCAL_INFO: peers.LocalPeerInfo = {
 		{ id = "192.168.0.31:27655", kind = "lanIp", addr = "192.168.0.31", port = 27655, learned = false },
 		{ id = "imperium.local:27655", kind = "mdns", addr = "imperium.local", port = 27655, learned = false },
 		{ id = "100.121.54.40:27655", kind = "tailscaleIp", addr = "100.121.54.40", port = 27655, learned = false },
-		{ id = "fd7a:115c:a1e0::8f3a:3629:27655", kind = "tailscaleIp", addr = "fd7a:115c:a1e0::8f3a:3629", port = 27655, learned = false },
 	},
 	nearbyPeers = {},
 }
@@ -54,29 +54,33 @@ local NEARBY_PEERS: { peers.NearbyPeer } = {
 		addr = "192.168.0.77",
 		port = 27655,
 		seenAtMs = 1700000000000,
+		lanPair = true,
 	},
 }
 
 local PAIRED_PEERS: { peers.PeerSnapshot } = {
 	{
 		deviceId = "dev-studio",
-		name = "Linux-Workstation",
+		name = "empire",
 		platform = "linux",
-		fingerprint = "9988-7766-5544-3322",
+		fingerprint = "F69F-8BE0-6565-A806",
 		routes = {
-			{ id = "192.168.0.42:27655", kind = "lanIp", addr = "192.168.0.42", port = 27655, learned = true, lastRttMs = 4 },
+			{ id = "192.168.0.169:27655", kind = "lanIp", addr = "192.168.0.169", port = 27655, learned = true, lastRttMs = 6 },
+			{ id = "empire.local:27655", kind = "mdns", addr = "empire.local", port = 27655, learned = true },
+			{ id = "100.104.46.92:27655", kind = "tailscaleIp", addr = "100.104.46.92", port = 27655, learned = true, lastRttMs = 18 },
 			{ id = "studio.tail9c1a.ts.net:27655", kind = "tailscaleMagicDns", addr = "studio.tail9c1a.ts.net", port = 27655, learned = false, lastRttMs = 18 },
 		},
+		suppressedRoutes = { "fd7a:115c:a1e0::6d3a:2e5d:27655" },
 		pairedAtMs = 1700000000000,
 		lastSeenMs = 1700000005000,
 		enabled = true,
 		status = {
 			state = "online",
-			routeId = "192.168.0.42:27655",
+			routeId = "192.168.0.169:27655",
 			routeKind = "lanIp",
 			transport = "quic",
-			addr = "192.168.0.42:27655",
-			rttMs = 4,
+			addr = "192.168.0.169:27655",
+			rttMs = 6,
 		},
 	},
 	{
@@ -95,6 +99,18 @@ local PAIRED_PEERS: { peers.PeerSnapshot } = {
 			attempt = 2,
 			lastError = "network changed",
 		},
+	},
+}
+
+local INCOMING_PROMPT: { peers.IncomingLanPairing } = {
+	{
+		sessionId = "lan-sess-1",
+		deviceId = "dev-mini",
+		name = "Mac-Mini-LAN",
+		platform = "macos",
+		code = "482917",
+		createdAtMs = os.time() * 1000,
+		expiresAtMs = (os.time() + 115) * 1000,
 	},
 }
 
@@ -130,10 +146,15 @@ local function set_sessions(devs: { sessions.Device })
 	}
 end
 
-local function clone_info(with_nearby: boolean): peers.LocalPeerInfo
-	local copy = table.clone(LOCAL_INFO)
-	copy.nearbyPeers = if with_nearby then NEARBY_PEERS else {}
-	return copy
+local function set_peers(list: { peers.PeerSnapshot }, nearby: { peers.NearbyPeer }, incoming: { peers.IncomingLanPairing }?)
+	peers.shared:set {
+		state = "ready",
+		info = LOCAL_INFO,
+		list = list,
+		nearby = nearby,
+		incoming = incoming or {},
+		outgoing = nil,
+	}
 end
 
 -- Stub host actions cleanly so button clicks in shots work offline.
@@ -141,6 +162,9 @@ do
 	local p = peers :: any
 	p.refresh_info = function()
 		return ok_promise(nil)
+	end
+	p.scan_nearby = function()
+		return ok_promise({ ok = true })
 	end
 	p.create_pairing = function()
 		return ok_promise({
@@ -150,8 +174,30 @@ do
 		})
 	end
 	p.redeem_pairing = function()
-		peers.shared:set { state = "ready", info = clone_info(true), list = PAIRED_PEERS }
-		return ok_promise({ peer = { deviceId = "dev-studio", name = "Linux-Workstation" } })
+		set_peers(PAIRED_PEERS, NEARBY_PEERS, {})
+		return ok_promise({ peer = { deviceId = "dev-studio", name = "empire" } })
+	end
+	p.start_lan_pairing = function(device_id: string)
+		return ok_promise({
+			sessionId = "out-sess-1",
+			deviceId = device_id,
+			name = "Mac-Mini-LAN",
+			platform = "macos",
+			expiresAtMs = (os.time() + 120) * 1000,
+			attemptsRemaining = 3,
+			status = "waitingForCode",
+		})
+	end
+	p.submit_lan_code = function()
+		set_peers(PAIRED_PEERS, {}, {})
+		return ok_promise({ outcome = "paired", peer = { deviceId = "dev-mini", name = "Mac-Mini-LAN" } })
+	end
+	p.cancel_lan_pairing = function()
+		return ok_promise({ cancelled = true })
+	end
+	p.decline_incoming_pairing = function()
+		set_peers(PAIRED_PEERS, NEARBY_PEERS, {})
+		return ok_promise({ declined = true })
 	end
 	p.add_route = function()
 		return ok_promise({ ok = true })
@@ -159,8 +205,11 @@ do
 	p.remove_route = function()
 		return ok_promise({ ok = true })
 	end
+	p.reset_routes = function()
+		return ok_promise({ ok = true })
+	end
 	p.remove = function()
-		peers.shared:set { state = "ready", info = clone_info(false), list = {} }
+		set_peers({}, NEARBY_PEERS, {})
 		return ok_promise({ ok = true })
 	end
 	p.retry = function()
@@ -176,34 +225,43 @@ do
 	end
 end
 
--- Default initial state: matches the user's screenshot (local device only, no paired devices).
+-- Default initial state: local device only, no paired devices.
 set_sessions({ LOCAL_DEVICE })
-peers.shared:set { state = "ready", info = clone_info(false), list = {} }
+set_peers({}, {}, {})
 
 ui.command {
 	id = "state_empty",
 	title = "Local device only, no paired peers",
 	run = function()
 		set_sessions({ LOCAL_DEVICE })
-		peers.shared:set { state = "ready", info = clone_info(false), list = {} }
+		set_peers({}, {}, {})
 	end,
 }
 
 ui.command {
 	id = "state_pairing",
-	title = "Active pairing URI with QR code and nearby LAN peer",
+	title = "Nearby LAN peer ready to pair",
 	run = function()
 		set_sessions({ LOCAL_DEVICE })
-		peers.shared:set { state = "ready", info = clone_info(true), list = {} }
+		set_peers({}, NEARBY_PEERS, {})
 	end,
 }
 
 ui.command {
 	id = "state_paired",
-	title = "Paired online and reconnecting remote devices",
+	title = "Paired online and reconnecting remote devices plus nearby LAN peer",
 	run = function()
 		set_sessions({ LOCAL_DEVICE })
-		peers.shared:set { state = "ready", info = clone_info(true), list = PAIRED_PEERS }
+		set_peers(PAIRED_PEERS, NEARBY_PEERS, {})
+	end,
+}
+
+ui.command {
+	id = "state_incoming_code",
+	title = "Incoming LAN 6-digit pairing request modal",
+	run = function()
+		set_sessions({ LOCAL_DEVICE })
+		set_peers(PAIRED_PEERS, NEARBY_PEERS, INCOMING_PROMPT)
 	end,
 }
 
@@ -212,7 +270,7 @@ ui.command {
 	title = "Local device plus an additional unpaired device",
 	run = function()
 		set_sessions({ LOCAL_DEVICE, EXTRA_DEVICE })
-		peers.shared:set { state = "ready", info = clone_info(false), list = {} }
+		set_peers({}, {}, {})
 	end,
 }
 
@@ -241,6 +299,7 @@ return ui.overlay {
 			Page {},
 		},
 	},
+	LanPairingPrompt {},
 	require("@ds/menu_at").Host {},
 	ds.toast.Host {},
 }

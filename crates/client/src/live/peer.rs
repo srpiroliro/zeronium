@@ -136,8 +136,10 @@ impl ClientPeerMesh {
             inner.config.device_name.clone(),
             inner.config.platform.clone(),
         );
-        // Mobile clients use an ephemeral listening port to avoid conflicts and OS restrictions.
+        // Mobile clients use an ephemeral listening port to avoid conflicts and OS restrictions,
+        // and pair exclusively via QR code / pairing URI (no LAN code pairing).
         cfg.port = 0;
+        cfg.enable_lan_pairing = false;
 
         // Start PeerNode on the client's dedicated background runtime so Client::new
         // works safely both from synchronous FFI threads and from inside a Tokio runtime.
@@ -563,7 +565,11 @@ impl ClientPeerMesh {
                     Ok(PeerEvent::PreviewCatalog { device_id, services }) => {
                         lock(&self.remote_previews).insert(device_id, services);
                     }
-                    Ok(PeerEvent::RoutesLearned { .. }) => {}
+                    Ok(
+                        PeerEvent::RoutesLearned { .. }
+                        | PeerEvent::LanPairingRequested(_)
+                        | PeerEvent::LanPairingCompleted { .. },
+                    ) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         for peer in self.node.snapshots() {
                             if peer.status.is_online() {

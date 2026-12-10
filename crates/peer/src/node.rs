@@ -10,7 +10,7 @@ use rustls::pki_types::ServerName;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Notify, broadcast, mpsc, watch};
+use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tokio_util::sync::CancellationToken;
@@ -18,11 +18,18 @@ use zeronium_proto::PreviewService;
 
 use crate::discovery::discover_local_routes;
 use crate::identity::{
-    ALPN_PAIR, ALPN_PEER, PeerIdentity, decode_public_key, encode_public_key,
+    ALPN_PAIR, ALPN_PAIR_LAN, ALPN_PEER, PeerIdentity, decode_public_key, encode_public_key,
     extract_ed25519_pubkey, format_fingerprint,
 };
+use crate::lan_pair::{
+    IncomingLanPairing, LAN_PAIRING_MAX_ATTEMPTS, LAN_PAIRING_MAX_CONCURRENT_INCOMING,
+    LAN_PAIRING_RATE_LIMIT_MAX, LAN_PAIRING_RATE_LIMIT_WINDOW, LAN_PAIRING_TTL,
+    OutgoingLanPairing, OutgoingPairingStatus, ROLE_REQUESTER, ROLE_RESPONDER, SubmitCodeOutcome,
+    compute_confirm_mac_b64, finish_spake_requester, generate_six_digit_code, normalize_code,
+    run_spake_responder, start_spake_requester, verify_confirm_mac_b64,
+};
 use crate::mdns::{DiscoveredLanPeer, MdnsAnnouncement, MdnsService};
-use crate::protocol::{CtrlMessage, PairRequest, PairResponse};
+use crate::protocol::{CtrlMessage, LanPairMsg, PairRequest, PairResponse};
 use crate::routes::{
     DEFAULT_PEER_PORT, PeerRoute, RouteHealth, RouteKind, should_promote_route,
 };
@@ -59,6 +66,9 @@ pub struct PeerNodeConfig {
     pub listen_addr: IpAddr,
     pub port: u16,
     pub enable_discovery: bool,
+    /// Enable interactive same-LAN 6-digit code pairing (`ALPN_PAIR_LAN` + mDNS `lp=1`).
+    /// Disabled on iOS (which pairs via QR code / pairing URI only).
+    pub enable_lan_pairing: bool,
     /// Disable QUIC listener/dialing (for tests verifying TCP/TLS fallback when UDP is blocked).
     pub disable_quic: bool,
     /// Extra static routes to advertise (e.g., loopback in local tests).
@@ -77,6 +87,7 @@ impl PeerNodeConfig {
             listen_addr: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             port: DEFAULT_PEER_PORT,
             enable_discovery: true,
+            enable_lan_pairing: true,
             disable_quic: false,
             extra_advertised_routes: Vec::new(),
             better_route_interval: None,
@@ -128,6 +139,8 @@ pub struct PeerSnapshot {
     pub platform: String,
     pub fingerprint: String,
     pub routes: Vec<PeerRoute>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suppressed_routes: Vec<String>,
     pub paired_at_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seen_ms: Option<i64>,
@@ -181,6 +194,11 @@ pub enum PeerEvent {
         device_id: String,
         routes: Vec<PeerRoute>,
     },
+    LanPairingRequested(IncomingLanPairing),
+    LanPairingCompleted {
+        device_id: String,
+        name: String,
+    },
 }
 
 pub type IncomingStreamHandler =
@@ -206,6 +224,25 @@ struct PeerHandle {
     health: Arc<Mutex<HashMap<String, RouteHealth>>>,
 }
 
+struct IncomingPairingEntry {
+    prompt: IncomingLanPairing,
+    decline_tx: Option<oneshot::Sender<()>>,
+}
+
+enum OutgoingCmd {
+    SubmitCode {
+        code: String,
+        reply: oneshot::Sender<anyhow::Result<SubmitCodeOutcome>>,
+    },
+    Cancel,
+}
+
+struct OutgoingPairingHandle {
+    session_id: String,
+    device_id: String,
+    cmd_tx: mpsc::Sender<OutgoingCmd>,
+}
+
 struct NodeInner {
     identity: PeerIdentity,
     store: Arc<PeerStore>,
@@ -216,6 +253,13 @@ struct NodeInner {
     supervisors: Mutex<HashMap<String, PeerHandle>>,
     statuses_tx: watch::Sender<HashMap<String, PeerStatus>>,
     snapshots_tx: watch::Sender<Vec<PeerSnapshot>>,
+    nearby_tx: watch::Sender<Vec<DiscoveredLanPeer>>,
+    incoming_pairings: Mutex<HashMap<String, IncomingPairingEntry>>,
+    incoming_pairings_tx: watch::Sender<Vec<IncomingLanPairing>>,
+    outgoing_pairing: Mutex<Option<OutgoingPairingHandle>>,
+    outgoing_pairing_tx: watch::Sender<Option<OutgoingLanPairing>>,
+    lan_pair_rate: Mutex<HashMap<IpAddr, Vec<Instant>>>,
+    last_advertised_routes: Mutex<HashMap<String, Vec<PeerRoute>>>,
     events_tx: broadcast::Sender<PeerEvent>,
     handler: Mutex<Option<IncomingStreamHandler>>,
     local_routes: Mutex<Vec<PeerRoute>>,
@@ -271,6 +315,9 @@ impl PeerNode {
 
         let (statuses_tx, _) = watch::channel(HashMap::new());
         let (snapshots_tx, _) = watch::channel(Vec::new());
+        let (nearby_tx, _) = watch::channel(Vec::new());
+        let (incoming_pairings_tx, _) = watch::channel(Vec::new());
+        let (outgoing_pairing_tx, _) = watch::channel(None);
         let (events_tx, _) = broadcast::channel(256);
 
         let node = Self {
@@ -284,6 +331,13 @@ impl PeerNode {
                 supervisors: Mutex::new(HashMap::new()),
                 statuses_tx,
                 snapshots_tx,
+                nearby_tx,
+                incoming_pairings: Mutex::new(HashMap::new()),
+                incoming_pairings_tx,
+                outgoing_pairing: Mutex::new(None),
+                outgoing_pairing_tx,
+                lan_pair_rate: Mutex::new(HashMap::new()),
+                last_advertised_routes: Mutex::new(HashMap::new()),
                 events_tx,
                 handler: Mutex::new(None),
                 local_routes: Mutex::new(local_routes),
@@ -307,7 +361,11 @@ impl PeerNode {
             let accept_node = node.clone();
             let tls_cfg = node.inner.identity.server_tls_config(
                 node.inner.store.clone(),
-                vec![ALPN_PEER.to_vec(), ALPN_PAIR.to_vec()],
+                vec![
+                    ALPN_PEER.to_vec(),
+                    ALPN_PAIR.to_vec(),
+                    ALPN_PAIR_LAN.to_vec(),
+                ],
                 true,
             )?;
             let acceptor = TlsAcceptor::from(tls_cfg);
@@ -318,23 +376,15 @@ impl PeerNode {
 
         // Start active RFC 6762 mDNS LAN discovery (`_zeronium._udp.local.`) if enabled.
         if node.inner.config.enable_discovery && bound_port > 0 {
-            let ipv4_addrs: Vec<Ipv4Addr> = lock(&node.inner.local_routes)
-                .iter()
-                .filter(|r| r.kind == RouteKind::LanIp)
-                .filter_map(|r| r.addr.parse::<Ipv4Addr>().ok())
-                .collect();
-            let ann = MdnsAnnouncement {
-                device_id: node.inner.identity.device_id.clone(),
-                name: node.inner.config.device_name.clone(),
-                platform: node.inner.config.platform.clone(),
-                fingerprint: node.inner.identity.fingerprint.clone(),
-                port: bound_port,
-                ipv4_addrs,
-            };
+            let ann = node.build_mdns_announcement();
             let mdns_node = node.clone();
+            let changed_node = node.clone();
             if let Some(svc) = MdnsService::start(
                 ann,
                 Arc::new(move |discovered| mdns_node.ingest_mdns_peer(discovered)),
+                Arc::new(move |list| {
+                    changed_node.inner.nearby_tx.send_replace(list);
+                }),
                 node.inner.stop.child_token(),
             ) {
                 *lock(&node.inner.mdns) = Some(svc);
@@ -390,11 +440,63 @@ impl PeerNode {
         }
     }
 
+    fn build_mdns_announcement(&self) -> MdnsAnnouncement {
+        let ipv4_addrs: Vec<Ipv4Addr> = lock(&self.inner.local_routes)
+            .iter()
+            .filter(|r| r.kind == RouteKind::LanIp)
+            .filter_map(|r| r.addr.parse::<Ipv4Addr>().ok())
+            .collect();
+        MdnsAnnouncement {
+            device_id: self.inner.identity.device_id.clone(),
+            name: self.inner.config.device_name.clone(),
+            platform: self.inner.config.platform.clone(),
+            fingerprint: self.inner.identity.fingerprint.clone(),
+            port: self.inner.bound_port,
+            ipv4_addrs,
+            lan_pair: self.inner.config.enable_lan_pairing,
+        }
+    }
+
     pub fn nearby_lan_peers(&self) -> Vec<DiscoveredLanPeer> {
         lock(&self.inner.mdns)
             .as_ref()
             .map(MdnsService::nearby_peers)
             .unwrap_or_default()
+    }
+
+    pub fn watch_nearby_peers(&self) -> watch::Receiver<Vec<DiscoveredLanPeer>> {
+        self.inner.nearby_tx.subscribe()
+    }
+
+    pub fn scan_nearby_peers(&self) {
+        if let Some(mdns) = lock(&self.inner.mdns).as_ref() {
+            mdns.nudge();
+        }
+    }
+
+    pub fn incoming_pairings(&self) -> Vec<IncomingLanPairing> {
+        self.inner.incoming_pairings_tx.borrow().clone()
+    }
+
+    pub fn watch_incoming_pairings(&self) -> watch::Receiver<Vec<IncomingLanPairing>> {
+        self.inner.incoming_pairings_tx.subscribe()
+    }
+
+    pub fn watch_outgoing_pairing(&self) -> watch::Receiver<Option<OutgoingLanPairing>> {
+        self.inner.outgoing_pairing_tx.subscribe()
+    }
+
+    pub fn decline_incoming_pairing(&self, session_id: &str) -> bool {
+        let mut map = lock(&self.inner.incoming_pairings);
+        let Some(mut entry) = map.remove(session_id) else {
+            return false;
+        };
+        self.publish_incoming_pairings_locked(&map);
+        drop(map);
+        if let Some(tx) = entry.decline_tx.take() {
+            let _ = tx.send(());
+        }
+        true
     }
 
     /// Ingest a LAN mDNS announcement. If it matches a paired peer's device ID and pinned
@@ -472,6 +574,7 @@ impl PeerNode {
                     name: peer.name,
                     platform: peer.platform,
                     routes: peer.routes,
+                    suppressed_routes: peer.suppressed_routes,
                     paired_at_ms: peer.paired_at_ms,
                     last_seen_ms: peer.last_seen_ms,
                     enabled: peer.enabled,
@@ -627,8 +730,9 @@ impl PeerNode {
             ));
         }
         *lock(&self.inner.local_routes) = routes.clone();
+        let ann = self.build_mdns_announcement();
         if let Some(mdns) = lock(&self.inner.mdns).as_ref() {
-            mdns.nudge();
+            mdns.update_announcement(ann);
         }
         let senders: Vec<mpsc::Sender<CtrlMessage>> = lock(&self.inner.active)
             .values()
@@ -765,15 +869,584 @@ impl PeerNode {
             platform: resp.platform,
             public_key_b64: bundle.public_key_b64.clone(),
             routes,
+            suppressed_routes: Vec::new(),
             paired_at_ms: now_ms(),
             last_seen_ms: Some(now_ms()),
             enabled: true,
         };
         let saved = self.inner.store.upsert_peer(peer)?;
+        self.dismiss_pairings_for_device(&saved.device_id);
         self.ensure_supervisor(&saved.device_id);
         self.retry_peer(&saved.device_id);
         self.publish_snapshots();
         Ok(saved)
+    }
+
+    /// Initiate interactive 6-digit code pairing with a discovered same-LAN device.
+    /// The remote device immediately displays a 6-digit code; call `submit_lan_pairing_code`
+    /// once the user enters it, or `cancel_lan_pairing` to abort.
+    pub async fn start_lan_pairing(&self, device_id: &str) -> anyhow::Result<OutgoingLanPairing> {
+        anyhow::ensure!(
+            self.inner.config.enable_lan_pairing,
+            "LAN pairing is disabled on this device"
+        );
+        anyhow::ensure!(
+            device_id != self.inner.identity.device_id,
+            "cannot pair a device with itself"
+        );
+        if self.inner.store.get(device_id).is_some() {
+            anyhow::bail!("device is already paired");
+        }
+        let target = self
+            .nearby_lan_peers()
+            .into_iter()
+            .find(|p| p.device_id == device_id)
+            .ok_or_else(|| {
+                anyhow::anyhow!("device is no longer visible on the local network — try scanning again")
+            })?;
+        anyhow::ensure!(
+            target.lan_pair && target.platform != "ios",
+            "this device does not support LAN code pairing — pair it using a QR code or link instead"
+        );
+        let route = PeerRoute::new(
+            crate::routes::classify_host(&target.addr),
+            target.addr,
+            target.port,
+            true,
+        );
+        self.start_lan_pairing_target(route, Some(target.fingerprint))
+            .await
+    }
+
+    /// Lower-level entry point for starting interactive LAN code pairing against an explicit
+    /// route (used by `start_lan_pairing` and deterministic integration tests).
+    pub async fn start_lan_pairing_target(
+        &self,
+        target_route: PeerRoute,
+        expected_fingerprint: Option<String>,
+    ) -> anyhow::Result<OutgoingLanPairing> {
+        // Cancel any previous outgoing LAN pairing session before starting a new one.
+        self.cancel_any_outgoing_pairing();
+
+        self.refresh_local_routes().await;
+        let local_routes = lock(&self.inner.local_routes).clone();
+
+        let (conn, server_pubkey) = self
+            .dial_unpinned_route(&target_route, expected_fingerprint, ALPN_PAIR_LAN)
+            .await?;
+
+        let mut stream = conn.open_stream(StreamKind::Pair, "").await?;
+        let req = LanPairMsg::Request {
+            device_id: self.inner.identity.device_id.clone(),
+            name: self.inner.config.device_name.clone(),
+            platform: self.inner.config.platform.clone(),
+            routes: local_routes,
+        };
+        write_frame(&mut stream, &serde_json::to_vec(&req)?).await?;
+
+        let mut frame_reader = FrameReader::new();
+        let resp_bytes = tokio::time::timeout(
+            Duration::from_secs(10),
+            frame_reader.read_frame(&mut stream),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("remote device did not respond to pairing request"))??;
+        let msg: LanPairMsg = serde_json::from_slice(&resp_bytes)?;
+
+        let (session_id, remote_device_id, remote_name, remote_platform, expires_at_ms, max_attempts) =
+            match msg {
+                LanPairMsg::Challenge {
+                    session_id,
+                    device_id,
+                    name,
+                    platform,
+                    expires_at_ms,
+                    max_attempts,
+                } => (session_id, device_id, name, platform, expires_at_ms, max_attempts),
+                LanPairMsg::Complete { error, .. } => {
+                    conn.close("lan-pair-rejected");
+                    anyhow::bail!(
+                        "{}",
+                        error.unwrap_or_else(|| "pairing request was rejected".into())
+                    );
+                }
+                LanPairMsg::Declined => {
+                    conn.close("lan-pair-declined");
+                    anyhow::bail!("remote device declined the pairing request");
+                }
+                _ => {
+                    conn.close("lan-pair-unexpected");
+                    anyhow::bail!("unexpected response from remote device");
+                }
+            };
+
+        if remote_device_id.is_empty() || remote_device_id == self.inner.identity.device_id {
+            conn.close("invalid-device-id");
+            anyhow::bail!("cannot pair a device with itself");
+        }
+
+        let initial_state = OutgoingLanPairing {
+            session_id: session_id.clone(),
+            device_id: remote_device_id.clone(),
+            name: remote_name.clone(),
+            platform: remote_platform.clone(),
+            expires_at_ms,
+            attempts_remaining: max_attempts.max(1),
+            status: OutgoingPairingStatus::WaitingForCode,
+            error: None,
+        };
+
+        let (cmd_tx, cmd_rx) = mpsc::channel::<OutgoingCmd>(4);
+        *lock(&self.inner.outgoing_pairing) = Some(OutgoingPairingHandle {
+            session_id: session_id.clone(),
+            device_id: remote_device_id.clone(),
+            cmd_tx,
+        });
+        self.inner
+            .outgoing_pairing_tx
+            .send_replace(Some(initial_state.clone()));
+
+        let node = self.clone();
+        let driver_state = initial_state.clone();
+        tokio::spawn(async move {
+            node.run_outgoing_lan_pairing(
+                conn,
+                stream,
+                frame_reader,
+                server_pubkey,
+                target_route,
+                driver_state,
+                cmd_rx,
+            )
+            .await;
+        });
+
+        Ok(initial_state)
+    }
+
+    pub async fn submit_lan_pairing_code(
+        &self,
+        session_id: &str,
+        code: &str,
+    ) -> anyhow::Result<SubmitCodeOutcome> {
+        let normalized = normalize_code(code)?;
+        let cmd_tx = {
+            let guard = lock(&self.inner.outgoing_pairing);
+            guard
+                .as_ref()
+                .filter(|h| h.session_id == session_id)
+                .map(|h| h.cmd_tx.clone())
+        };
+        let Some(cmd_tx) = cmd_tx else {
+            anyhow::bail!("pairing session is no longer active");
+        };
+        let (reply_tx, reply_rx) = oneshot::channel();
+        cmd_tx
+            .send(OutgoingCmd::SubmitCode {
+                code: normalized,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| anyhow::anyhow!("pairing session closed"))?;
+        reply_rx
+            .await
+            .map_err(|_| anyhow::anyhow!("pairing session ended before confirmation"))?
+    }
+
+    pub fn cancel_lan_pairing(&self, session_id: &str) -> bool {
+        let handle = {
+            let mut guard = lock(&self.inner.outgoing_pairing);
+            if guard
+                .as_ref()
+                .is_some_and(|h| h.session_id == session_id)
+            {
+                guard.take()
+            } else {
+                None
+            }
+        };
+        if let Some(h) = handle {
+            let _ = h.cmd_tx.try_send(OutgoingCmd::Cancel);
+            self.inner.outgoing_pairing_tx.send_replace(None);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn cancel_any_outgoing_pairing(&self) {
+        if let Some(h) = lock(&self.inner.outgoing_pairing).take() {
+            let _ = h.cmd_tx.try_send(OutgoingCmd::Cancel);
+            self.inner.outgoing_pairing_tx.send_replace(None);
+        }
+    }
+
+    fn dismiss_pairings_for_device(&self, device_id: &str) {
+        // Dismiss any active incoming prompt from the same device.
+        let decliners: Vec<oneshot::Sender<()>> = {
+            let mut map = lock(&self.inner.incoming_pairings);
+            map.values_mut()
+                .filter(|e| e.prompt.device_id == device_id)
+                .filter_map(|e| e.decline_tx.take())
+                .collect()
+        };
+        for tx in decliners {
+            let _ = tx.send(());
+        }
+        // Cancel any stale outgoing prompt targeting the same device.
+        let cancel_tx = {
+            let mut guard = lock(&self.inner.outgoing_pairing);
+            if guard.as_ref().is_some_and(|h| h.device_id == device_id) {
+                guard.take().map(|h| h.cmd_tx)
+            } else {
+                None
+            }
+        };
+        if let Some(tx) = cancel_tx {
+            let _ = tx.try_send(OutgoingCmd::Cancel);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_outgoing_lan_pairing(
+        &self,
+        conn: PeerConnection,
+        mut stream: PeerStream,
+        mut frame_reader: FrameReader,
+        server_pubkey: [u8; 32],
+        target_route: PeerRoute,
+        mut state: OutgoingLanPairing,
+        mut cmd_rx: mpsc::Receiver<OutgoingCmd>,
+    ) {
+        let session_id = state.session_id.clone();
+        let remaining_ms = (state.expires_at_ms - now_ms()).max(5_000) as u64;
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(remaining_ms);
+
+        let clear_handle = |node: &PeerNode| {
+            let mut guard = lock(&node.inner.outgoing_pairing);
+            if guard.as_ref().is_some_and(|h| h.session_id == session_id) {
+                *guard = None;
+            }
+        };
+
+        loop {
+            tokio::select! {
+                _ = self.inner.stop.cancelled() => {
+                    state.status = OutgoingPairingStatus::Cancelled;
+                    self.inner.outgoing_pairing_tx.send_replace(None);
+                    break;
+                }
+                _ = tokio::time::sleep_until(deadline) => {
+                    state.status = OutgoingPairingStatus::Expired;
+                    state.error = Some("Pairing code expired".into());
+                    self.inner.outgoing_pairing_tx.send_replace(Some(state.clone()));
+                    break;
+                }
+                inc = frame_reader.read_frame(&mut stream) => {
+                    match inc {
+                        Ok(bytes) => match serde_json::from_slice::<LanPairMsg>(&bytes) {
+                            Ok(LanPairMsg::Declined) => {
+                                state.status = OutgoingPairingStatus::Declined;
+                                state.error = Some(format!("{} declined the pairing request", state.name));
+                                self.inner.outgoing_pairing_tx.send_replace(Some(state.clone()));
+                                break;
+                            }
+                            Ok(LanPairMsg::Complete { accepted: false, error, .. }) => {
+                                state.status = OutgoingPairingStatus::Failed;
+                                state.error = Some(error.unwrap_or_else(|| "Pairing cancelled by remote device".into()));
+                                self.inner.outgoing_pairing_tx.send_replace(Some(state.clone()));
+                                break;
+                            }
+                            _ => {
+                                state.status = OutgoingPairingStatus::Failed;
+                                state.error = Some("Unexpected pairing message".into());
+                                self.inner.outgoing_pairing_tx.send_replace(Some(state.clone()));
+                                break;
+                            }
+                        },
+                        Err(_) => {
+                            state.status = OutgoingPairingStatus::Failed;
+                            state.error = Some("Remote device closed the pairing request".into());
+                            self.inner.outgoing_pairing_tx.send_replace(Some(state.clone()));
+                            break;
+                        }
+                    }
+                }
+                cmd = cmd_rx.recv() => {
+                    let Some(cmd) = cmd else {
+                        self.inner.outgoing_pairing_tx.send_replace(None);
+                        break;
+                    };
+                    match cmd {
+                        OutgoingCmd::Cancel => {
+                            self.inner.outgoing_pairing_tx.send_replace(None);
+                            break;
+                        }
+                        OutgoingCmd::SubmitCode { code, reply } => {
+                            state.status = OutgoingPairingStatus::Verifying;
+                            state.error = None;
+                            self.inner.outgoing_pairing_tx.send_replace(Some(state.clone()));
+
+                            let (spake_state, msg_a_b64) = start_spake_requester(
+                                &code,
+                                &self.inner.identity.device_id,
+                                &self.inner.identity.public_key,
+                                &state.device_id,
+                                &server_pubkey,
+                            );
+                            let send_msg = LanPairMsg::SpakeA {
+                                session_id: session_id.clone(),
+                                msg_a_b64,
+                            };
+                            let frame_bytes = match serde_json::to_vec(&send_msg) {
+                                Ok(b) => b,
+                                Err(err) => {
+                                    let _ = reply.send(Err(err.into()));
+                                    break;
+                                }
+                            };
+                            if let Err(err) = write_frame(&mut stream, &frame_bytes).await {
+                                state.status = OutgoingPairingStatus::Failed;
+                                state.error = Some(format!("Connection lost: {err}"));
+                                self.inner.outgoing_pairing_tx.send_replace(Some(state.clone()));
+                                let _ = reply.send(Err(anyhow::anyhow!("connection lost while verifying code")));
+                                break;
+                            }
+
+                            let next_bytes = match tokio::time::timeout(
+                                Duration::from_secs(10),
+                                frame_reader.read_frame(&mut stream),
+                            )
+                            .await
+                            {
+                                Ok(Ok(b)) => b,
+                                _ => {
+                                    state.status = OutgoingPairingStatus::Failed;
+                                    state.error = Some("Timed out waiting for remote device".into());
+                                    self.inner.outgoing_pairing_tx.send_replace(Some(state.clone()));
+                                    let _ = reply.send(Err(anyhow::anyhow!("timed out verifying pairing code")));
+                                    break;
+                                }
+                            };
+                            let next_msg: LanPairMsg = match serde_json::from_slice(&next_bytes) {
+                                Ok(m) => m,
+                                Err(err) => {
+                                    state.status = OutgoingPairingStatus::Failed;
+                                    state.error = Some("Invalid response from remote device".into());
+                                    self.inner.outgoing_pairing_tx.send_replace(Some(state.clone()));
+                                    let _ = reply.send(Err(anyhow::anyhow!("invalid pairing frame: {err}")));
+                                    break;
+                                }
+                            };
+
+                            match next_msg {
+                                LanPairMsg::Declined => {
+                                    let msg = format!("{} declined the pairing request", state.name);
+                                    state.status = OutgoingPairingStatus::Declined;
+                                    state.error = Some(msg.clone());
+                                    self.inner.outgoing_pairing_tx.send_replace(Some(state.clone()));
+                                    let _ = reply.send(Err(anyhow::anyhow!(msg)));
+                                    break;
+                                }
+                                LanPairMsg::Complete { accepted: false, error, .. } => {
+                                    let msg = error.unwrap_or_else(|| "Pairing rejected".into());
+                                    state.status = OutgoingPairingStatus::Failed;
+                                    state.error = Some(msg.clone());
+                                    self.inner.outgoing_pairing_tx.send_replace(Some(state.clone()));
+                                    let _ = reply.send(Err(anyhow::anyhow!(msg)));
+                                    break;
+                                }
+                                LanPairMsg::SpakeB { msg_b_b64, mac_b_b64 } => {
+                                    let shared_key = match finish_spake_requester(spake_state, &msg_b_b64) {
+                                        Ok(k) => k,
+                                        Err(err) => {
+                                            state.status = OutgoingPairingStatus::Failed;
+                                            state.error = Some(err.to_string());
+                                            self.inner.outgoing_pairing_tx.send_replace(Some(state.clone()));
+                                            let _ = reply.send(Err(err));
+                                            break;
+                                        }
+                                    };
+                                    let mac_b_ok = verify_confirm_mac_b64(
+                                        &shared_key,
+                                        ROLE_RESPONDER,
+                                        &session_id,
+                                        &self.inner.identity.public_key,
+                                        &server_pubkey,
+                                        &mac_b_b64,
+                                    );
+                                    let confirm = if mac_b_ok {
+                                        let mac_a = compute_confirm_mac_b64(
+                                            &shared_key,
+                                            ROLE_REQUESTER,
+                                            &session_id,
+                                            &self.inner.identity.public_key,
+                                            &server_pubkey,
+                                        );
+                                        LanPairMsg::Confirm {
+                                            ok: true,
+                                            mac_a_b64: Some(mac_a),
+                                        }
+                                    } else {
+                                        LanPairMsg::Confirm {
+                                            ok: false,
+                                            mac_a_b64: None,
+                                        }
+                                    };
+                                    let Ok(confirm_bytes) = serde_json::to_vec(&confirm) else { break };
+                                    if write_frame(&mut stream, &confirm_bytes).await.is_err() {
+                                        state.status = OutgoingPairingStatus::Failed;
+                                        state.error = Some("Connection lost".into());
+                                        self.inner.outgoing_pairing_tx.send_replace(Some(state.clone()));
+                                        let _ = reply.send(Err(anyhow::anyhow!("connection lost while confirming code")));
+                                        break;
+                                    }
+
+                                    let outcome_bytes = match tokio::time::timeout(
+                                        Duration::from_secs(10),
+                                        frame_reader.read_frame(&mut stream),
+                                    )
+                                    .await
+                                    {
+                                        Ok(Ok(b)) => b,
+                                        _ => {
+                                            state.status = OutgoingPairingStatus::Failed;
+                                            state.error = Some("Timed out waiting for pairing confirmation".into());
+                                            self.inner.outgoing_pairing_tx.send_replace(Some(state.clone()));
+                                            let _ = reply.send(Err(anyhow::anyhow!("timed out waiting for pairing confirmation")));
+                                            break;
+                                        }
+                                    };
+                                    match serde_json::from_slice::<LanPairMsg>(&outcome_bytes) {
+                                        Ok(LanPairMsg::Retry { attempts_remaining }) => {
+                                            state.status = OutgoingPairingStatus::WaitingForCode;
+                                            state.attempts_remaining = attempts_remaining;
+                                            state.error = Some(format!(
+                                                "Incorrect code ({attempts_remaining} {} remaining)",
+                                                if attempts_remaining == 1 { "attempt" } else { "attempts" }
+                                            ));
+                                            self.inner.outgoing_pairing_tx.send_replace(Some(state.clone()));
+                                            let _ = reply.send(Ok(SubmitCodeOutcome::WrongCode {
+                                                attempts_remaining,
+                                            }));
+                                        }
+                                        Ok(LanPairMsg::Complete {
+                                            accepted: true,
+                                            device_id,
+                                            name,
+                                            platform,
+                                            routes: resp_routes,
+                                            ..
+                                        }) if mac_b_ok => {
+                                            let peer_id = if device_id.is_empty() {
+                                                state.device_id.clone()
+                                            } else {
+                                                device_id
+                                            };
+                                            let mut routes = vec![PeerRoute::new(
+                                                target_route.kind,
+                                                target_route.addr.clone(),
+                                                target_route.port,
+                                                true,
+                                            )];
+                                            for adv in resp_routes {
+                                                if !routes.iter().any(|r| r.id == adv.id) {
+                                                    let mut learned = adv;
+                                                    learned.learned = true;
+                                                    routes.push(learned);
+                                                }
+                                            }
+                                            routes.sort_by_key(|r| {
+                                                (r.kind.priority_rank(), r.learned, r.id.clone())
+                                            });
+                                            let peer = TrustedPeer {
+                                                device_id: peer_id.clone(),
+                                                name: if name.is_empty() {
+                                                    state.name.clone()
+                                                } else {
+                                                    name
+                                                },
+                                                platform: if platform.is_empty() {
+                                                    state.platform.clone()
+                                                } else {
+                                                    platform
+                                                },
+                                                public_key_b64: encode_public_key(&server_pubkey),
+                                                routes,
+                                                suppressed_routes: Vec::new(),
+                                                paired_at_ms: now_ms(),
+                                                last_seen_ms: Some(now_ms()),
+                                                enabled: true,
+                                            };
+                                            match self.inner.store.upsert_peer(peer) {
+                                                Ok(saved) => {
+                                                    self.dismiss_pairings_for_device(&saved.device_id);
+                                                    self.ensure_supervisor(&saved.device_id);
+                                                    self.retry_peer(&saved.device_id);
+                                                    self.publish_snapshots();
+                                                    state.status = OutgoingPairingStatus::Completed;
+                                                    state.error = None;
+                                                    self.inner.outgoing_pairing_tx.send_replace(Some(state.clone()));
+                                                    let _ = self.inner.events_tx.send(
+                                                        PeerEvent::LanPairingCompleted {
+                                                            device_id: saved.device_id.clone(),
+                                                            name: saved.name.clone(),
+                                                        },
+                                                    );
+                                                    let _ = reply.send(Ok(SubmitCodeOutcome::Paired {
+                                                        peer: saved,
+                                                    }));
+                                                }
+                                                Err(err) => {
+                                                    state.status = OutgoingPairingStatus::Failed;
+                                                    state.error = Some(err.to_string());
+                                                    self.inner.outgoing_pairing_tx.send_replace(Some(state.clone()));
+                                                    let _ = reply.send(Err(err));
+                                                }
+                                            }
+                                            break;
+                                        }
+                                        Ok(LanPairMsg::Complete { error, .. }) => {
+                                            let msg = error.unwrap_or_else(|| "Pairing failed".into());
+                                            state.status = OutgoingPairingStatus::Failed;
+                                            state.error = Some(msg.clone());
+                                            self.inner.outgoing_pairing_tx.send_replace(Some(state.clone()));
+                                            let _ = reply.send(Err(anyhow::anyhow!(msg)));
+                                            break;
+                                        }
+                                        Ok(LanPairMsg::Declined) => {
+                                            let msg = format!("{} declined the pairing request", state.name);
+                                            state.status = OutgoingPairingStatus::Declined;
+                                            state.error = Some(msg.clone());
+                                            self.inner.outgoing_pairing_tx.send_replace(Some(state.clone()));
+                                            let _ = reply.send(Err(anyhow::anyhow!(msg)));
+                                            break;
+                                        }
+                                        _ => {
+                                            state.status = OutgoingPairingStatus::Failed;
+                                            state.error = Some("Unexpected pairing response".into());
+                                            self.inner.outgoing_pairing_tx.send_replace(Some(state.clone()));
+                                            let _ = reply.send(Err(anyhow::anyhow!("unexpected pairing response")));
+                                            break;
+                                        }
+                                    }
+                                }
+                                _ => {
+                                    state.status = OutgoingPairingStatus::Failed;
+                                    state.error = Some("Unexpected response during pairing".into());
+                                    self.inner.outgoing_pairing_tx.send_replace(Some(state.clone()));
+                                    let _ = reply.send(Err(anyhow::anyhow!("unexpected response during pairing")));
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        clear_handle(self);
+        conn.close("lan-pairing-done");
     }
 
     pub fn add_peer_route(&self, device_id: &str, route: PeerRoute) -> anyhow::Result<Option<TrustedPeer>> {
@@ -792,9 +1465,43 @@ impl PeerNode {
     ) -> anyhow::Result<Option<TrustedPeer>> {
         let updated = self.inner.store.remove_route(device_id, route_id)?;
         if updated.is_some() {
+            // If the deleted route is currently backing the active connection, drop and migrate.
+            let should_drop = lock(&self.inner.active)
+                .get(device_id)
+                .is_some_and(|link| link.route_id == route_id || link.addr == route_id);
+            if should_drop {
+                self.drop_active_connection(device_id);
+                self.retry_peer(device_id);
+            }
             self.publish_snapshots();
         }
         Ok(updated)
+    }
+
+    /// Clear all suppressed auto-discovered routes for a peer and immediately restore any
+    /// previously advertised routes so auto-discovery resumes cleanly.
+    pub fn reset_peer_routes(&self, device_id: &str) -> anyhow::Result<Option<TrustedPeer>> {
+        let Some(mut updated) = self.inner.store.clear_suppressed_routes(device_id)? else {
+            return Ok(None);
+        };
+        let advertised = lock(&self.inner.last_advertised_routes)
+            .get(device_id)
+            .cloned();
+        if let Some(routes) = advertised
+            && !routes.is_empty()
+            && let Ok(Some(merged)) =
+                self.inner
+                    .store
+                    .merge_learned_routes(device_id, &routes, None, None)
+        {
+            updated = merged;
+        }
+        if let Some(mdns) = lock(&self.inner.mdns).as_ref() {
+            mdns.nudge();
+        }
+        self.retry_peer(device_id);
+        self.publish_snapshots();
+        Ok(Some(updated))
     }
 
     pub fn remove_peer(&self, device_id: &str) -> anyhow::Result<bool> {
@@ -886,7 +1593,7 @@ impl PeerNode {
 
     fn publish_snapshots(&self) {
         let snaps = self.snapshots();
-        let _ = self.inner.snapshots_tx.send(snaps);
+        self.inner.snapshots_tx.send_replace(snaps);
     }
 
     async fn run_quic_accept(&self, endpoint: quinn::Endpoint) {
@@ -958,6 +1665,10 @@ impl PeerNode {
     ) {
         if alpn == Some(ALPN_PAIR) {
             let _ = self.handle_inbound_pairing(conn, peer_pubkey).await;
+            return;
+        }
+        if alpn == Some(ALPN_PAIR_LAN) {
+            let _ = self.handle_inbound_lan_pairing(conn, peer_pubkey).await;
             return;
         }
         if alpn != Some(ALPN_PEER) {
@@ -1056,11 +1767,13 @@ impl PeerNode {
             platform: req.platform,
             public_key_b64: encode_public_key(&client_pubkey),
             routes,
+            suppressed_routes: Vec::new(),
             paired_at_ms: now_ms(),
             last_seen_ms: Some(now_ms()),
             enabled: true,
         };
         let saved = self.inner.store.upsert_peer(peer)?;
+        self.dismiss_pairings_for_device(&saved.device_id);
         self.ensure_supervisor(&saved.device_id);
         self.publish_snapshots();
 
@@ -1077,6 +1790,420 @@ impl PeerNode {
         // Keep the pairing connection alive briefly until the client reads the response and closes.
         let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
         tracing::info!(peer = %saved.device_id, name = %saved.name, "paired new peer device");
+        Ok(())
+    }
+
+    fn publish_incoming_pairings_locked(
+        &self,
+        map: &HashMap<String, IncomingPairingEntry>,
+    ) {
+        let mut list: Vec<IncomingLanPairing> = map.values().map(|e| e.prompt.clone()).collect();
+        list.sort_by_key(|p| p.created_at_ms);
+        self.inner.incoming_pairings_tx.send_replace(list);
+    }
+
+    fn allow_lan_pair_request(&self, ip: IpAddr) -> bool {
+        let now = Instant::now();
+        let mut rate = lock(&self.inner.lan_pair_rate);
+        let entries = rate.entry(ip).or_default();
+        entries.retain(|t| now.duration_since(*t) < LAN_PAIRING_RATE_LIMIT_WINDOW);
+        if entries.len() >= LAN_PAIRING_RATE_LIMIT_MAX {
+            return false;
+        }
+        entries.push(now);
+        true
+    }
+
+    async fn handle_inbound_lan_pairing(
+        &self,
+        conn: PeerConnection,
+        client_pubkey: [u8; 32],
+    ) -> anyhow::Result<()> {
+        let (kind, _, mut stream) =
+            tokio::time::timeout(Duration::from_secs(10), conn.accept_stream()).await??;
+        if kind != StreamKind::Pair {
+            conn.close("expected-pair-stream");
+            return Ok(());
+        }
+
+        if !self.inner.config.enable_lan_pairing {
+            let msg = LanPairMsg::Complete {
+                accepted: false,
+                error: Some("LAN code pairing is not enabled on this device".into()),
+                device_id: String::new(),
+                name: String::new(),
+                platform: String::new(),
+                routes: Vec::new(),
+            };
+            let _ = write_frame(&mut stream, &serde_json::to_vec(&msg)?).await;
+            let _ = stream.shutdown().await;
+            let _ = tokio::time::timeout(Duration::from_millis(500), conn.closed()).await;
+            conn.close("lan-pair-disabled");
+            return Ok(());
+        }
+
+        let remote_ip = conn.remote_addr().ip();
+        if !self.allow_lan_pair_request(remote_ip) {
+            let msg = LanPairMsg::Complete {
+                accepted: false,
+                error: Some("Too many pairing requests — wait a moment and try again".into()),
+                device_id: String::new(),
+                name: String::new(),
+                platform: String::new(),
+                routes: Vec::new(),
+            };
+            let _ = write_frame(&mut stream, &serde_json::to_vec(&msg)?).await;
+            conn.close("lan-pair-rate-limited");
+            return Ok(());
+        }
+
+        let mut frame_reader = FrameReader::new();
+        let req_bytes = tokio::time::timeout(
+            Duration::from_secs(10),
+            frame_reader.read_frame(&mut stream),
+        )
+        .await??;
+        let LanPairMsg::Request {
+            device_id,
+            name,
+            platform,
+            routes: req_routes,
+        } = serde_json::from_slice(&req_bytes)?
+        else {
+            conn.close("expected-lan-pair-request");
+            return Ok(());
+        };
+
+        if device_id.is_empty() || device_id == self.inner.identity.device_id {
+            let msg = LanPairMsg::Complete {
+                accepted: false,
+                error: Some("Invalid device id".into()),
+                device_id: String::new(),
+                name: String::new(),
+                platform: String::new(),
+                routes: Vec::new(),
+            };
+            let _ = write_frame(&mut stream, &serde_json::to_vec(&msg)?).await;
+            return Ok(());
+        }
+
+        if self.inner.store.get(&device_id).is_some() {
+            let msg = LanPairMsg::Complete {
+                accepted: false,
+                error: Some("These devices are already paired".into()),
+                device_id: String::new(),
+                name: String::new(),
+                platform: String::new(),
+                routes: Vec::new(),
+            };
+            let _ = write_frame(&mut stream, &serde_json::to_vec(&msg)?).await;
+            return Ok(());
+        }
+
+        // Replace any existing incoming prompt from the same device, and cap total concurrent prompts.
+        let (too_many, replaced_decliners) = {
+            let mut map = lock(&self.inner.incoming_pairings);
+            let same_device_ids: Vec<String> = map
+                .iter()
+                .filter(|(_, e)| e.prompt.device_id == device_id)
+                .map(|(k, _)| k.clone())
+                .collect();
+            let mut out = Vec::new();
+            for sid in same_device_ids {
+                if let Some(mut old) = map.remove(&sid)
+                    && let Some(tx) = old.decline_tx.take()
+                {
+                    out.push(tx);
+                }
+            }
+            (map.len() >= LAN_PAIRING_MAX_CONCURRENT_INCOMING, out)
+        };
+        for tx in replaced_decliners {
+            let _ = tx.send(());
+        }
+        if too_many {
+            let msg = LanPairMsg::Complete {
+                accepted: false,
+                error: Some("Too many active pairing requests on remote device".into()),
+                device_id: String::new(),
+                name: String::new(),
+                platform: String::new(),
+                routes: Vec::new(),
+            };
+            let _ = write_frame(&mut stream, &serde_json::to_vec(&msg)?).await;
+            return Ok(());
+        }
+
+        let code = generate_six_digit_code()?;
+        let session_id = uuid::Uuid::new_v4().to_string();
+        let created_at_ms = now_ms();
+        let expires_at_ms = created_at_ms + LAN_PAIRING_TTL.as_millis() as i64;
+        let display_name = if name.is_empty() {
+            device_id.clone()
+        } else {
+            name.clone()
+        };
+        let prompt = IncomingLanPairing {
+            session_id: session_id.clone(),
+            device_id: device_id.clone(),
+            name: display_name.clone(),
+            platform: platform.clone(),
+            code: code.clone(),
+            created_at_ms,
+            expires_at_ms,
+        };
+        let (decline_tx, mut decline_rx) = oneshot::channel::<()>();
+        {
+            let mut map = lock(&self.inner.incoming_pairings);
+            map.insert(
+                session_id.clone(),
+                IncomingPairingEntry {
+                    prompt: prompt.clone(),
+                    decline_tx: Some(decline_tx),
+                },
+            );
+            self.publish_incoming_pairings_locked(&map);
+        }
+        let _ = self
+            .inner
+            .events_tx
+            .send(PeerEvent::LanPairingRequested(prompt));
+
+        tracing::info!(
+            peer = %device_id,
+            name = %display_name,
+            code = %code,
+            "incoming LAN pairing request — enter 6-digit code on requesting device"
+        );
+
+        // Ensure the incoming prompt is always removed when this task exits (for any reason).
+        struct PromptCleanupGuard {
+            node: PeerNode,
+            session_id: String,
+        }
+        impl Drop for PromptCleanupGuard {
+            fn drop(&mut self) {
+                let mut map = lock(&self.node.inner.incoming_pairings);
+                if map.remove(&self.session_id).is_some() {
+                    self.node.publish_incoming_pairings_locked(&map);
+                }
+            }
+        }
+        let _cleanup = PromptCleanupGuard {
+            node: self.clone(),
+            session_id: session_id.clone(),
+        };
+
+        let challenge = LanPairMsg::Challenge {
+            session_id: session_id.clone(),
+            device_id: self.inner.identity.device_id.clone(),
+            name: self.inner.config.device_name.clone(),
+            platform: self.inner.config.platform.clone(),
+            expires_at_ms,
+            max_attempts: LAN_PAIRING_MAX_ATTEMPTS,
+        };
+        write_frame(&mut stream, &serde_json::to_vec(&challenge)?).await?;
+
+        let deadline = tokio::time::Instant::now() + LAN_PAIRING_TTL;
+        let mut attempts: u8 = 0;
+
+        loop {
+            tokio::select! {
+                _ = self.inner.stop.cancelled() => break,
+                _ = tokio::time::sleep_until(deadline) => {
+                    let msg = LanPairMsg::Complete {
+                        accepted: false,
+                        error: Some("Pairing code expired".into()),
+                        device_id: String::new(),
+                        name: String::new(),
+                        platform: String::new(),
+                        routes: Vec::new(),
+                    };
+                    if let Ok(bytes) = serde_json::to_vec(&msg) {
+                        let _ = write_frame(&mut stream, &bytes).await;
+                        let _ = stream.shutdown().await;
+                        let _ = tokio::time::timeout(Duration::from_millis(500), conn.closed()).await;
+                    }
+                    break;
+                }
+                _ = &mut decline_rx => {
+                    if let Ok(bytes) = serde_json::to_vec(&LanPairMsg::Declined) {
+                        let _ = write_frame(&mut stream, &bytes).await;
+                        let _ = stream.shutdown().await;
+                        let _ = tokio::time::timeout(Duration::from_millis(500), conn.closed()).await;
+                    }
+                    break;
+                }
+                inc = frame_reader.read_frame(&mut stream) => {
+                    let Ok(bytes) = inc else {
+                        break;
+                    };
+                    let Ok(LanPairMsg::SpakeA { session_id: sid, msg_a_b64 }) =
+                        serde_json::from_slice::<LanPairMsg>(&bytes)
+                    else {
+                        break;
+                    };
+                    if sid != session_id {
+                        break;
+                    }
+
+                    let spake_res = run_spake_responder(
+                        &code,
+                        &device_id,
+                        &client_pubkey,
+                        &self.inner.identity.device_id,
+                        &self.inner.identity.public_key,
+                        &msg_a_b64,
+                    );
+                    let Ok((shared_key, msg_b_b64)) = spake_res else {
+                        attempts = attempts.saturating_add(1);
+                        if attempts >= LAN_PAIRING_MAX_ATTEMPTS {
+                            let msg = LanPairMsg::Complete {
+                                accepted: false,
+                                error: Some("Too many incorrect attempts".into()),
+                                device_id: String::new(),
+                                name: String::new(),
+                                platform: String::new(),
+                                routes: Vec::new(),
+                            };
+                            let _ = write_frame(&mut stream, &serde_json::to_vec(&msg)?).await;
+                            break;
+                        }
+                        let retry = LanPairMsg::Retry {
+                            attempts_remaining: LAN_PAIRING_MAX_ATTEMPTS - attempts,
+                        };
+                        let _ = write_frame(&mut stream, &serde_json::to_vec(&retry)?).await;
+                        continue;
+                    };
+
+                    let mac_b_b64 = compute_confirm_mac_b64(
+                        &shared_key,
+                        ROLE_RESPONDER,
+                        &session_id,
+                        &client_pubkey,
+                        &self.inner.identity.public_key,
+                    );
+                    let spake_b = LanPairMsg::SpakeB {
+                        msg_b_b64,
+                        mac_b_b64,
+                    };
+                    if write_frame(&mut stream, &serde_json::to_vec(&spake_b)?).await.is_err() {
+                        break;
+                    }
+
+                    let confirm_bytes = match tokio::time::timeout(
+                        Duration::from_secs(10),
+                        frame_reader.read_frame(&mut stream),
+                    )
+                    .await
+                    {
+                        Ok(Ok(b)) => b,
+                        _ => break,
+                    };
+                    let Ok(LanPairMsg::Confirm { ok, mac_a_b64 }) =
+                        serde_json::from_slice::<LanPairMsg>(&confirm_bytes)
+                    else {
+                        break;
+                    };
+
+                    let verified = ok
+                        && mac_a_b64.as_deref().is_some_and(|mac| {
+                            verify_confirm_mac_b64(
+                                &shared_key,
+                                ROLE_REQUESTER,
+                                &session_id,
+                                &client_pubkey,
+                                &self.inner.identity.public_key,
+                                mac,
+                            )
+                        });
+
+                    if !verified {
+                        attempts = attempts.saturating_add(1);
+                        if attempts >= LAN_PAIRING_MAX_ATTEMPTS {
+                            let msg = LanPairMsg::Complete {
+                                accepted: false,
+                                error: Some("Too many incorrect attempts".into()),
+                                device_id: String::new(),
+                                name: String::new(),
+                                platform: String::new(),
+                                routes: Vec::new(),
+                            };
+                            let _ = write_frame(&mut stream, &serde_json::to_vec(&msg)?).await;
+                            let _ = stream.shutdown().await;
+                            let _ = tokio::time::timeout(Duration::from_millis(500), conn.closed()).await;
+                            break;
+                        }
+                        let retry = LanPairMsg::Retry {
+                            attempts_remaining: LAN_PAIRING_MAX_ATTEMPTS - attempts,
+                        };
+                        if write_frame(&mut stream, &serde_json::to_vec(&retry)?).await.is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+
+                    // Code verified with SPAKE2 + mutual key confirmation: persist peer trust!
+                    let mut routes: Vec<PeerRoute> = req_routes
+                        .clone()
+                        .into_iter()
+                        .map(|mut r| {
+                            r.learned = true;
+                            r
+                        })
+                        .collect();
+                    if routes.is_empty() {
+                        routes.push(PeerRoute::new(
+                            crate::routes::classify_host(&remote_ip.to_string()),
+                            remote_ip.to_string(),
+                            DEFAULT_PEER_PORT,
+                            true,
+                        ));
+                    }
+                    let peer = TrustedPeer {
+                        device_id: device_id.clone(),
+                        name: display_name.clone(),
+                        platform: platform.clone(),
+                        public_key_b64: encode_public_key(&client_pubkey),
+                        routes,
+                        suppressed_routes: Vec::new(),
+                        paired_at_ms: now_ms(),
+                        last_seen_ms: Some(now_ms()),
+                        enabled: true,
+                    };
+                    let saved = self.inner.store.upsert_peer(peer)?;
+                    // Dismiss the prompt immediately before replying so UI feels instant.
+                    {
+                        let mut map = lock(&self.inner.incoming_pairings);
+                        if map.remove(&session_id).is_some() {
+                            self.publish_incoming_pairings_locked(&map);
+                        }
+                    }
+                    self.ensure_supervisor(&saved.device_id);
+                    self.publish_snapshots();
+                    let _ = self.inner.events_tx.send(PeerEvent::LanPairingCompleted {
+                        device_id: saved.device_id.clone(),
+                        name: saved.name.clone(),
+                    });
+
+                    self.refresh_local_routes().await;
+                    let complete = LanPairMsg::Complete {
+                        accepted: true,
+                        error: None,
+                        device_id: self.inner.identity.device_id.clone(),
+                        name: self.inner.config.device_name.clone(),
+                        platform: self.inner.config.platform.clone(),
+                        routes: lock(&self.inner.local_routes).clone(),
+                    };
+                    write_frame(&mut stream, &serde_json::to_vec(&complete)?).await?;
+                    let _ = stream.shutdown().await;
+                    let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
+                    tracing::info!(peer = %saved.device_id, name = %saved.name, "paired new peer device via LAN code");
+                    break;
+                }
+            }
+        }
+        conn.close("lan-pairing-complete");
         Ok(())
     }
 
@@ -1515,22 +2642,26 @@ impl PeerNode {
                             };
                             match msg {
                                 CtrlMessage::Hello { name, platform, routes, .. } => {
-                                    if !routes.is_empty()
-                                        && let Ok(Some(updated)) = node.inner.store.merge_learned_routes(
+                                    if !routes.is_empty() {
+                                        lock(&node.inner.last_advertised_routes)
+                                            .insert(peer_id.clone(), routes.clone());
+                                        if let Ok(Some(updated)) = node.inner.store.merge_learned_routes(
                                             &peer_id,
                                             &routes,
                                             Some(&name),
                                             Some(&platform),
-                                        )
-                                    {
-                                        let _ = node.inner.events_tx.send(PeerEvent::RoutesLearned {
-                                            device_id: peer_id.clone(),
-                                            routes: updated.routes,
-                                        });
-                                        node.publish_snapshots();
+                                        ) {
+                                            let _ = node.inner.events_tx.send(PeerEvent::RoutesLearned {
+                                                device_id: peer_id.clone(),
+                                                routes: updated.routes,
+                                            });
+                                            node.publish_snapshots();
+                                        }
                                     }
                                 }
                                 CtrlMessage::RoutesUpdate { routes } => {
+                                    lock(&node.inner.last_advertised_routes)
+                                        .insert(peer_id.clone(), routes.clone());
                                     if let Ok(Some(updated)) = node.inner.store.merge_learned_routes(
                                         &peer_id,
                                         &routes,
@@ -1773,6 +2904,120 @@ impl PeerNode {
         let mux = TcpMux::new(tls, true);
         Ok(PeerConnection::Tcp { mux, remote: addr })
     }
+
+    async fn dial_unpinned_route(
+        &self,
+        route: &PeerRoute,
+        expected_fingerprint: Option<String>,
+        alpn: &[u8],
+    ) -> anyhow::Result<(PeerConnection, [u8; 32])> {
+        let host_port = route.socket_host_port();
+        let addrs: Vec<SocketAddr> = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::net::lookup_host(&host_port),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("DNS lookup timed out for {host_port}"))??
+        .collect();
+        let Some(&target_addr) = addrs.first() else {
+            anyhow::bail!("no IP resolved for {host_port}");
+        };
+
+        let clamp_mtu = route.kind.is_tailscale();
+        if self.inner.config.disable_quic || self.inner.quic_endpoint.is_none() {
+            return self
+                .dial_tcp_tls_unpinned(target_addr, expected_fingerprint, alpn)
+                .await;
+        }
+
+        let fallback_fp = expected_fingerprint.clone();
+        let quic_fut = self.dial_quic_unpinned(
+            target_addr,
+            expected_fingerprint.clone(),
+            alpn,
+            clamp_mtu,
+        );
+        let tcp_fut = async {
+            tokio::time::sleep(TCP_FALLBACK_DELAY).await;
+            self.dial_tcp_tls_unpinned(target_addr, expected_fingerprint.clone(), alpn)
+                .await
+        };
+        tokio::pin!(quic_fut);
+        tokio::pin!(tcp_fut);
+
+        tokio::select! {
+            q = &mut quic_fut => match q {
+                Ok(res) => Ok(res),
+                Err(_) => self.dial_tcp_tls_unpinned(target_addr, fallback_fp, alpn).await,
+            },
+            t = &mut tcp_fut => match t {
+                Ok(res) => Ok(res),
+                Err(_) => quic_fut.await,
+            }
+        }
+    }
+
+    async fn dial_quic_unpinned(
+        &self,
+        addr: SocketAddr,
+        expected_fingerprint: Option<String>,
+        alpn: &[u8],
+        clamp_mtu_1200: bool,
+    ) -> anyhow::Result<(PeerConnection, [u8; 32])> {
+        let endpoint = self
+            .inner
+            .quic_endpoint
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("QUIC endpoint disabled"))?;
+        let client_cfg = self.inner.identity.client_quic_config_unpinned(
+            expected_fingerprint,
+            alpn,
+            clamp_mtu_1200,
+        )?;
+        let connecting = endpoint.connect_with(client_cfg, addr, "peer.zeronium.local")?;
+        let conn = tokio::time::timeout(DIAL_TIMEOUT, connecting)
+            .await
+            .map_err(|_| anyhow::anyhow!("QUIC handshake timed out to {addr}"))??;
+        let pubkey = conn
+            .peer_identity()
+            .and_then(|id| {
+                id.downcast::<Vec<rustls::pki_types::CertificateDer<'static>>>()
+                    .ok()
+            })
+            .and_then(|certs| certs.first().and_then(|c| extract_ed25519_pubkey(c).ok()))
+            .ok_or_else(|| anyhow::anyhow!("remote server missing Ed25519 certificate"))?;
+        Ok((PeerConnection::Quic { conn, remote: addr }, pubkey))
+    }
+
+    async fn dial_tcp_tls_unpinned(
+        &self,
+        addr: SocketAddr,
+        expected_fingerprint: Option<String>,
+        alpn: &[u8],
+    ) -> anyhow::Result<(PeerConnection, [u8; 32])> {
+        let tcp = tokio::time::timeout(DIAL_TIMEOUT, TcpStream::connect(addr))
+            .await
+            .map_err(|_| anyhow::anyhow!("TCP connect timed out to {addr}"))??;
+        let _ = tcp.set_nodelay(true);
+        let tls_cfg = self
+            .inner
+            .identity
+            .client_tls_config_unpinned(expected_fingerprint, vec![alpn.to_vec()])?;
+        let connector = TlsConnector::from(tls_cfg);
+        let server_name = ServerName::try_from("peer.zeronium.local")?;
+        let tls = tokio::time::timeout(DIAL_TIMEOUT, connector.connect(server_name, tcp))
+            .await
+            .map_err(|_| anyhow::anyhow!("TLS handshake timed out to {addr}"))??;
+        let pubkey = tls
+            .get_ref()
+            .1
+            .peer_certificates()
+            .and_then(|certs| certs.first())
+            .and_then(|c| extract_ed25519_pubkey(c).ok())
+            .ok_or_else(|| anyhow::anyhow!("remote server missing Ed25519 certificate"))?;
+        let mux = TcpMux::new(tls, true);
+        Ok((PeerConnection::Tcp { mux, remote: addr }, pubkey))
+    }
 }
 
 fn select_dial_candidates(
@@ -1974,6 +3219,7 @@ mod tests {
             platform: "macos".into(),
             public_key_b64: node_b.identity().public_key_b64.clone(),
             routes: vec![PeerRoute::new(RouteKind::LanIp, "192.0.2.55", 27655, false)],
+            suppressed_routes: Vec::new(),
             paired_at_ms: now_ms(),
             last_seen_ms: None,
             enabled: true,
@@ -1990,6 +3236,7 @@ mod tests {
             addr: "127.0.0.1".into(),
             port: node_b.port(),
             seen_at_ms: now_ms(),
+            lan_pair: true,
         });
         assert_eq!(node_a.store().get("dev-b").unwrap().routes.len(), 1);
 
@@ -2000,6 +3247,7 @@ mod tests {
             platform: "macos".into(),
             public_key_b64: node_a.identity().public_key_b64.clone(),
             routes: vec![],
+            suppressed_routes: Vec::new(),
             paired_at_ms: now_ms(),
             last_seen_ms: None,
             enabled: true,
@@ -2014,6 +3262,7 @@ mod tests {
             addr: "127.0.0.1".into(),
             port: node_b.port(),
             seen_at_ms: now_ms(),
+            lan_pair: true,
         });
         assert!(
             node_a
@@ -2034,5 +3283,183 @@ mod tests {
 
         node_a.shutdown();
         node_b.shutdown();
+    }
+
+    #[tokio::test]
+    async fn lan_code_pairing_spake2_retry_and_connect() {
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+
+        let mut cfg_a = PeerNodeConfig::new(dir_a.path().into(), "dev-a".into(), "imperium".into(), "macos".into());
+        cfg_a.listen_addr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        cfg_a.port = 0;
+        cfg_a.enable_discovery = false;
+
+        let mut cfg_b = PeerNodeConfig::new(dir_b.path().into(), "dev-b".into(), "empire".into(), "linux".into());
+        cfg_b.listen_addr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        cfg_b.port = 0;
+        cfg_b.enable_discovery = false;
+
+        let node_a = PeerNode::start(cfg_a).await.unwrap();
+        let node_b = PeerNode::start(cfg_b).await.unwrap();
+
+        let mut incoming_b = node_b.watch_incoming_pairings();
+        let target = PeerRoute::new(RouteKind::Loopback, "127.0.0.1", node_b.port(), true);
+
+        let outgoing = node_a
+            .start_lan_pairing_target(target, Some(node_b.identity().fingerprint.clone()))
+            .await
+            .expect("start LAN pairing");
+        assert_eq!(outgoing.device_id, "dev-b");
+        assert_eq!(outgoing.status, OutgoingPairingStatus::WaitingForCode);
+
+        // Device B must expose the 6-digit code prompt.
+        let prompt = {
+            let cur = incoming_b.borrow().clone();
+            if let Some(p) = cur.first().cloned() {
+                p
+            } else {
+                tokio::time::timeout(Duration::from_secs(3), incoming_b.changed())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                incoming_b.borrow()[0].clone()
+            }
+        };
+        assert_eq!(prompt.device_id, "dev-a");
+        assert_eq!(prompt.name, "imperium");
+        assert_eq!(prompt.code.len(), 6);
+
+        // Attempt 1: wrong code must fail cleanly without closing the session.
+        let wrong = if prompt.code == "000000" { "111111" } else { "000000" };
+        let res1 = node_a
+            .submit_lan_pairing_code(&outgoing.session_id, wrong)
+            .await
+            .expect("wrong code reply");
+        assert!(matches!(res1, SubmitCodeOutcome::WrongCode { attempts_remaining: 2 }));
+
+        // Attempt 2: correct code (with formatting space) succeeds and pairs both sides.
+        let formatted = format!("{} {}", &prompt.code[..3], &prompt.code[3..]);
+        let res2 = node_a
+            .submit_lan_pairing_code(&outgoing.session_id, &formatted)
+            .await
+            .expect("correct code reply");
+        assert!(matches!(res2, SubmitCodeOutcome::Paired { ref peer } if peer.device_id == "dev-b"));
+
+        // Prompt on B should be cleared immediately.
+        assert!(node_b.incoming_pairings().is_empty());
+
+        // Both peers must now connect over ALPN_PEER mTLS.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && !node_a.is_online("dev-b") {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(node_a.is_online("dev-b"), "expected node_a to connect after LAN code pairing");
+        assert!(node_b.store().get("dev-a").is_some(), "expected node_b to persist node_a");
+
+        // Test learned-route suppression + restoration!
+        let learned_id = node_a.store().get("dev-b").unwrap().routes[0].id.clone();
+        node_a.remove_peer_route("dev-b", &learned_id).unwrap();
+        assert!(
+            node_a
+                .store()
+                .get("dev-b")
+                .unwrap()
+                .suppressed_routes
+                .contains(&learned_id)
+        );
+        // Re-advertising the deleted route via merge_learned_routes must NOT resurrect it.
+        let adv = vec![PeerRoute::new(RouteKind::Loopback, "127.0.0.1", node_b.port(), true)];
+        let merged = node_a
+            .store()
+            .merge_learned_routes("dev-b", &adv, None, None)
+            .unwrap()
+            .unwrap();
+        assert!(
+            !merged.routes.iter().any(|r| r.id == learned_id),
+            "suppressed route should not reappear on merge"
+        );
+        // Resetting peer routes restores suppressed routes cleanly.
+        node_a.reset_peer_routes("dev-b").unwrap();
+        assert!(node_a.store().get("dev-b").unwrap().suppressed_routes.is_empty());
+
+        node_a.shutdown();
+        node_b.shutdown();
+    }
+
+    #[tokio::test]
+    async fn lan_code_pairing_decline_cancel_and_disabled() {
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+
+        let mut cfg_a = PeerNodeConfig::new(dir_a.path().into(), "dev-a".into(), "A".into(), "macos".into());
+        cfg_a.listen_addr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        cfg_a.port = 0;
+        cfg_a.enable_discovery = false;
+
+        let mut cfg_b = PeerNodeConfig::new(dir_b.path().into(), "dev-b".into(), "B".into(), "linux".into());
+        cfg_b.listen_addr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        cfg_b.port = 0;
+        cfg_b.enable_discovery = false;
+
+        let node_a = PeerNode::start(cfg_a).await.unwrap();
+        let node_b = PeerNode::start(cfg_b).await.unwrap();
+        let target = PeerRoute::new(RouteKind::Loopback, "127.0.0.1", node_b.port(), true);
+
+        // 1. Decline on B notifies A immediately.
+        let mut out_rx = node_a.watch_outgoing_pairing();
+        let out = node_a
+            .start_lan_pairing_target(target.clone(), None)
+            .await
+            .unwrap();
+        assert!(node_b.decline_incoming_pairing(&out.session_id));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if out_rx
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.status == OutgoingPairingStatus::Declined)
+            {
+                break;
+            }
+            let _ = tokio::time::timeout(Duration::from_millis(50), out_rx.changed()).await;
+        }
+        assert_eq!(
+            out_rx.borrow().as_ref().map(|s| s.status),
+            Some(OutgoingPairingStatus::Declined)
+        );
+        assert!(node_b.incoming_pairings().is_empty());
+
+        // 2. Cancel on A dismisses prompt on B immediately.
+        let out2 = node_a
+            .start_lan_pairing_target(target.clone(), None)
+            .await
+            .unwrap();
+        assert_eq!(node_b.incoming_pairings().len(), 1);
+        assert!(node_a.cancel_lan_pairing(&out2.session_id));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && !node_b.incoming_pairings().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(node_b.incoming_pairings().is_empty(), "expected cancel on A to clear prompt on B");
+
+        // 3. Disabled LAN pairing (e.g. iOS) rejects ALPN_PAIR_LAN cleanly.
+        let dir_ios = tempfile::tempdir().unwrap();
+        let mut cfg_ios = PeerNodeConfig::new(dir_ios.path().into(), "dev-ios".into(), "iPhone".into(), "ios".into());
+        cfg_ios.listen_addr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        cfg_ios.port = 0;
+        cfg_ios.enable_discovery = false;
+        cfg_ios.enable_lan_pairing = false;
+        let node_ios = PeerNode::start(cfg_ios).await.unwrap();
+        let ios_target = PeerRoute::new(RouteKind::Loopback, "127.0.0.1", node_ios.port(), true);
+        let err = node_a
+            .start_lan_pairing_target(ios_target, None)
+            .await
+            .expect_err("iOS / disabled node must reject LAN code pairing");
+        assert!(err.to_string().contains("not enabled"));
+
+        node_a.shutdown();
+        node_b.shutdown();
+        node_ios.shutdown();
     }
 }

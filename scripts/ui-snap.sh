@@ -104,9 +104,13 @@ add_preset() {
 		devices)
 			SPECS+=(
 				'devices@860x820|!state_empty|~empty'
-				'devices@860x960|!state_pairing|^role:button "Generate Pairing URI"|~pairing'
-				'devices@860x1160|!state_paired|~paired'
-				'devices@720x820|!state_empty|~narrow'
+				'devices@860x860|!state_paired|~paired'
+				'devices@860x860|!state_paired|^role:button "More actions for empire"|~menu'
+				'devices@860x860|!state_paired|^role:button "More actions for empire"|^role:menuitem "Routes…"|~routes'
+				'devices@860x860|!state_pairing|^role:button "Show QR & Link"|~qr'
+				'devices@860x860|!state_pairing|^role:button "Pair"|~lan-code'
+				'devices@860x860|!state_incoming_code|~incoming-code'
+				'devices@720x820|!state_paired|~narrow'
 			)
 			;;
 		question)

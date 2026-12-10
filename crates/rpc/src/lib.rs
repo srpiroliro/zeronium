@@ -264,8 +264,17 @@ pub mod methods {
     pub const WATCH_PEERS: &str = "WatchPeers";
     pub const ADD_PEER_ROUTE: &str = "AddPeerRoute";
     pub const REMOVE_PEER_ROUTE: &str = "RemovePeerRoute";
+    pub const RESET_PEER_ROUTES: &str = "ResetPeerRoutes";
     pub const REMOVE_PEER: &str = "RemovePeer";
     pub const RETRY_PEER: &str = "RetryPeer";
+    pub const WATCH_NEARBY_PEERS: &str = "WatchNearbyPeers";
+    pub const SCAN_NEARBY_PEERS: &str = "ScanNearbyPeers";
+    pub const START_LAN_PAIRING: &str = "StartLanPairing";
+    pub const SUBMIT_LAN_PAIRING_CODE: &str = "SubmitLanPairingCode";
+    pub const CANCEL_LAN_PAIRING: &str = "CancelLanPairing";
+    pub const WATCH_INCOMING_PAIRINGS: &str = "WatchIncomingPairings";
+    pub const WATCH_OUTGOING_PAIRING: &str = "WatchOutgoingPairing";
+    pub const DECLINE_INCOMING_PAIRING: &str = "DeclineIncomingPairing";
 }
 
 pub fn local_only(method: &str) -> bool {
@@ -279,8 +288,17 @@ pub fn local_only(method: &str) -> bool {
             | methods::WATCH_PEERS
             | methods::ADD_PEER_ROUTE
             | methods::REMOVE_PEER_ROUTE
+            | methods::RESET_PEER_ROUTES
             | methods::REMOVE_PEER
             | methods::RETRY_PEER
+            | methods::WATCH_NEARBY_PEERS
+            | methods::SCAN_NEARBY_PEERS
+            | methods::START_LAN_PAIRING
+            | methods::SUBMIT_LAN_PAIRING_CODE
+            | methods::CANCEL_LAN_PAIRING
+            | methods::WATCH_INCOMING_PAIRINGS
+            | methods::WATCH_OUTGOING_PAIRING
+            | methods::DECLINE_INCOMING_PAIRING
             | methods::GET_BACKGROUND_SETTINGS
             | methods::SET_BACKGROUND_SETTINGS
             | methods::QUIT_CHECK
