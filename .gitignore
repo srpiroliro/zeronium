@@ -11,9 +11,6 @@ build/
 edge/dist/
 apps/admin-web/dist/
 edge/public/
-.agents
-.claude
-CLAUDE.md
 /scripts/**/__pycache__/
 .dev.vars
 .dev.vars.*
