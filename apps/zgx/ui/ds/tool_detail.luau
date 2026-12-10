@@ -391,7 +391,7 @@ local function highlighted_node(
 		shrink: number?,
 	}
 ): Node
-	local base_color = opts.color or "$zeron.title"
+	local base_color = opts.color or "$zeronium.title"
 	if lang ~= nil and Syntax.highlighter(lang) ~= nil and #text > 0 and #text <= HIGHLIGHT_MAX_BYTES then
 		local props: { [any]: any } = {
 			class = opts.class,
@@ -508,7 +508,7 @@ local CopyButton = ui.component(function(props: { text: () -> string, compact: b
 			return if copied:get() then locale.s("ds.markdown.copied") else locale.s("common.copy")
 		end,
 		h = 20,
-		px = "$zeron.space.tight",
+		px = "$zeronium.space.tight",
 		gap = "$space.1",
 		shrink = 0,
 		items = "center",
@@ -576,7 +576,7 @@ local function call_header(now: () -> Tool, embedded: boolean): Node
 	return ui.row {
 		w_full = true,
 		px = "$space.3",
-		py = "$zeron.space.snug",
+		py = "$zeronium.space.snug",
 		gap = "$space.2",
 		items = "start",
 		class = "tool-call-header",
@@ -661,7 +661,7 @@ local function affordance_button(affordance: () -> (string?, string?)): Node
 			return label or ""
 		end,
 		h = 20,
-		px = "$zeron.space.tight",
+		px = "$zeronium.space.tight",
 		shrink = 0,
 		items = "center",
 		rounded = "$radius.sm",
@@ -763,7 +763,7 @@ local function output_view(source: () -> Source, tool: () -> Tool, affordance: (
 	local function body_column(): Node
 		return ui.column {
 			w_full = true,
-			py = "$zeron.space.snug",
+			py = "$zeronium.space.snug",
 			gap = "$space.1",
 			ui.show(function(): boolean
 				return cleaned:get().earlier or source().earlier == true
@@ -797,14 +797,14 @@ local function output_view(source: () -> Source, tool: () -> Tool, affordance: (
 									font = "$font.mono",
 									text_size = "$font.size.sm",
 									line_height = ui.raw(OUT_LINE, "comfortable mono leading"),
-									color = "$zeron.title",
+									color = "$zeronium.title",
 								}
 							end
 							return highlighted_node(full_text(), lang:peek(), {
 								class = "tool-output-text",
 								px = "$space.3",
 								line_height = ui.raw(OUT_LINE, "comfortable mono leading"),
-								color = "$zeron.title",
+								color = "$zeronium.title",
 							})
 						end),
 					}
@@ -846,7 +846,7 @@ local function output_view(source: () -> Source, tool: () -> Tool, affordance: (
 					ui.row {
 						w_full = true,
 						h = FOOTER_HEIGHT,
-						px = "$zeron.space.tight",
+						px = "$zeronium.space.tight",
 						gap = "$space.1",
 						items = "center",
 						selectable = false,
@@ -874,7 +874,7 @@ local function output_view(source: () -> Source, tool: () -> Tool, affordance: (
 										return locale.s("ds.tool_detail.loading_all_lines", { n = tostring(total_lines()) })
 									end,
 									class = "tool-output-loading",
-									ml = "$zeron.space.tight",
+									ml = "$zeronium.space.tight",
 									text_size = "$font.size.xs",
 									tabular = true,
 									color = "$text.tertiary",
@@ -890,7 +890,7 @@ local function output_view(source: () -> Source, tool: () -> Tool, affordance: (
 									label = locale.t("common.retry"),
 									class = "tool-output-retry",
 									h = 20,
-									px = "$zeron.space.tight",
+									px = "$zeronium.space.tight",
 									shrink = 0,
 									items = "center",
 									rounded = "$radius.sm",
@@ -920,7 +920,7 @@ local function output_view(source: () -> Source, tool: () -> Tool, affordance: (
 									function(): string
 										return locale.s("ds.file_viewer.lines", { n = #cleaned:get().lines })
 									end,
-									ml = "$zeron.space.tight",
+									ml = "$zeronium.space.tight",
 									text_size = "$font.size.xs",
 									tabular = true,
 									color = "$text.tertiary",
@@ -991,8 +991,8 @@ local function diff_line(l: Line): Node
 			color = "$text.tertiary",
 		}
 	end
-	local wash = if l.kind == "+" then "$zeron.tone.success.wash" elseif l.kind == "-" then "$zeron.tone.danger.wash" else nil
-	local ink = if l.kind == "+" then "$zeron.diff.added" elseif l.kind == "-" then "$zeron.diff.removed" else "$text.tertiary"
+	local wash = if l.kind == "+" then "$zeronium.tone.success.wash" elseif l.kind == "-" then "$zeronium.tone.danger.wash" else nil
+	local ink = if l.kind == "+" then "$zeronium.diff.added" elseif l.kind == "-" then "$zeronium.diff.removed" else "$text.tertiary"
 	local function num(n: number?): Node
 		return ui.text {
 			if n then tostring(n) else "",
@@ -1062,10 +1062,10 @@ local function diff_view(d: Diff, hide_header: boolean): Node
 						color = "$text.secondary",
 					},
 					if type(d.added) == "number" and d.added > 0
-						then ui.text { `+{d.added}`, shrink = 0, tabular = true, font = "$font.mono", text_size = "$font.size.xs", color = "$zeron.diff.added" }
+						then ui.text { `+{d.added}`, shrink = 0, tabular = true, font = "$font.mono", text_size = "$font.size.xs", color = "$zeronium.diff.added" }
 						else nil,
 					if type(d.removed) == "number" and d.removed > 0
-						then ui.text { `−{d.removed}`, shrink = 0, tabular = true, font = "$font.mono", text_size = "$font.size.xs", color = "$zeron.diff.removed" }
+						then ui.text { `−{d.removed}`, shrink = 0, tabular = true, font = "$font.mono", text_size = "$font.size.xs", color = "$zeronium.diff.removed" }
 						else nil,
 				},
 				divider(),
@@ -1104,9 +1104,9 @@ local function stats_view(stats: { Stat }, affordance: () -> (string?, string?))
 					gap = "$space.2",
 					items = "center",
 					h = 24,
-					ui.text { if type(s.path) == "string" then s.path else "", literal = true, truncate = true, grow = 1, font = "$font.mono", text_size = "$font.size.sm", color = "$zeron.title", min_w = 0 },
-					ui.text { `+{s.added or 0}`, shrink = 0, tabular = true, font = "$font.mono", text_size = "$font.size.xs", color = "$zeron.diff.added" },
-					ui.text { `−{s.removed or 0}`, shrink = 0, tabular = true, font = "$font.mono", text_size = "$font.size.xs", color = "$zeron.diff.removed" },
+					ui.text { if type(s.path) == "string" then s.path else "", literal = true, truncate = true, grow = 1, font = "$font.mono", text_size = "$font.size.sm", color = "$zeronium.title", min_w = 0 },
+					ui.text { `+{s.added or 0}`, shrink = 0, tabular = true, font = "$font.mono", text_size = "$font.size.xs", color = "$zeronium.diff.added" },
+					ui.text { `−{s.removed or 0}`, shrink = 0, tabular = true, font = "$font.mono", text_size = "$font.size.xs", color = "$zeronium.diff.removed" },
 				})
 			end
 		end
@@ -1132,7 +1132,7 @@ local function stats_view(stats: { Stat }, affordance: () -> (string?, string?))
 					ui.row {
 						w_full = true,
 						h = FOOTER_HEIGHT,
-						px = "$zeron.space.tight",
+						px = "$zeronium.space.tight",
 						items = "center",
 						selectable = false,
 						affordance_button(affordance),
@@ -1296,7 +1296,7 @@ M.ToolDetail = ui.component(function(props: { tool: () -> Tool, embedded: boolea
 						return ui.row {
 							w_full = true,
 							h = FOOTER_HEIGHT,
-							px = "$zeron.space.tight",
+							px = "$zeronium.space.tight",
 							items = "center",
 							selectable = false,
 							affordance_button(diff_affordance),
@@ -1329,7 +1329,7 @@ M.ToolDetail = ui.component(function(props: { tool: () -> Tool, embedded: boolea
 								ui.row {
 									w_full = true,
 									h = FOOTER_HEIGHT,
-									px = "$zeron.space.tight",
+									px = "$zeronium.space.tight",
 									items = "center",
 									selectable = false,
 									affordance_button(diff_affordance),
@@ -1357,7 +1357,7 @@ M.ToolDetail = ui.component(function(props: { tool: () -> Tool, embedded: boolea
 						return ui.row {
 							w_full = true,
 							h = FOOTER_HEIGHT,
-							px = "$zeron.space.tight",
+							px = "$zeronium.space.tight",
 							items = "center",
 							selectable = false,
 							affordance_button(output_affordance),
@@ -1407,9 +1407,9 @@ M.ToolDetail = ui.component(function(props: { tool: () -> Tool, embedded: boolea
 	}
 	if not embedded then
 		container_props.rounded = "$radius.lg"
-		container_props.bg = "$zeron.prose.code.bg"
+		container_props.bg = "$zeronium.prose.code.bg"
 		container_props.border = 1
-		container_props.border_color = "$zeron.prose.code.edge"
+		container_props.border_color = "$zeronium.prose.code.edge"
 		container_props.overflow = "hidden"
 	end
 	return ui.column(container_props)

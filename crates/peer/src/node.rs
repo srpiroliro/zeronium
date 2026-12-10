@@ -14,7 +14,7 @@ use tokio::sync::{Notify, broadcast, mpsc, watch};
 use tokio::task::JoinSet;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tokio_util::sync::CancellationToken;
-use zeron_proto::PreviewService;
+use zeronium_proto::PreviewService;
 
 use crate::discovery::discover_local_routes;
 use crate::identity::{
@@ -1415,7 +1415,7 @@ impl PeerNode {
             name: self.inner.config.device_name.clone(),
             platform: self.inner.config.platform.clone(),
             version: env!("CARGO_PKG_VERSION").to_string(),
-            capabilities: zeron_proto::capabilities::current(),
+            capabilities: zeronium_proto::capabilities::current(),
             routes: lock(&self.inner.local_routes).clone(),
         };
         let _ = ctrl_tx.send(hello).await;

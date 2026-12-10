@@ -11,7 +11,7 @@ local Draft = require("@ds/draft_text")
 local prefs = require("@app/screens/settings/prefs")
 local Invocations = require("@app/screens/chat/invocations")
 local store = require("@app/screens/chat/store")
-local ZeronCommands = require("@app/screens/chat/zeron_commands")
+local ZeroniumCommands = require("@app/screens/chat/zeronium_commands")
 
 local M = {}
 
@@ -83,8 +83,8 @@ function M.bind(b: Bind): { [string]: any }
 					detail = if c.project then names[c.project] else nil,
 					tile = if c.project and names[c.project]
 						then (function(): any
-							local l: any = route.look(c.project) or { hue = route.hue(c.project) }
-							return { label = names[c.project], hue = l.hue, src = l.src, emoji = l.emoji, project = c.project }
+							local l: any = route.look(c.project) or { hue = route.hue(c.project), seed = route.seed(c.project) }
+							return { label = names[c.project], hue = l.hue, seed = l.seed, src = l.src, emoji = l.emoji, project = c.project }
 						end)()
 						else nil,
 					icon = "side-chat",
@@ -159,7 +159,7 @@ function M.bind(b: Bind): { [string]: any }
 				table.insert(slash, skill)
 			end
 		end
-		for _, row in ZeronCommands.rows(taken, b.in_chat()) do
+		for _, row in ZeroniumCommands.rows(taken, b.in_chat()) do
 			table.insert(slash, row)
 		end
 		given["/"] = slash
@@ -256,8 +256,8 @@ function M.bind(b: Bind): { [string]: any }
 		lists = lists,
 		sections = { ["@"] = sections },
 		on_mention = function(item: any, trigger: string, token: string)
-			if item.zeron then
-				b.run(item.zeron)
+			if item.zeronium then
+				b.run(item.zeronium)
 			elseif trigger == "@" then
 				Invocations.remember(item, trigger, token)
 			else
@@ -279,7 +279,7 @@ function M.bind(b: Bind): { [string]: any }
 			end,
 		}) :: any,
 		command_of = function(draft: string): string?
-			return ZeronCommands.of_text(draft, (lists:peek() or {})["/"] or {})
+			return ZeroniumCommands.of_text(draft, (lists:peek() or {})["/"] or {})
 		end,
 	}
 end

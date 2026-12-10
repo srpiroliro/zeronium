@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use tokio::sync::{Notify, watch};
-use zeron_proto::{BackgroundTask, BackgroundTaskOutput, WaitingKind, WaitingOn};
+use zeronium_proto::{BackgroundTask, BackgroundTaskOutput, WaitingKind, WaitingOn};
 
 pub const OUTPUT_TAIL_BYTES: usize = 16 * 1024;
 

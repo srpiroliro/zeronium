@@ -2,10 +2,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use zeron_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry, SubagentStatus};
-use zeron_engine::{EngineCore, EngineProfile, HarnessRegistry};
-use zeron_harness::CodexHarness;
-use zeron_proto::{HarnessId, RunRequest, SandboxLevel, SessionStatus};
+use zeronium_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry, SubagentStatus};
+use zeronium_engine::{EngineCore, EngineProfile, HarnessRegistry};
+use zeronium_harness::CodexHarness;
+use zeronium_proto::{HarnessId, RunRequest, SandboxLevel, SessionStatus};
 
 const CHAT: &str = "codex-subagents";
 
@@ -62,7 +62,7 @@ async fn check_persistence(
         access: Default::default(),
         plan: false,
         code_mode: false,
-        zeron_mcp_only: false,
+        zeronium_mcp_only: false,
         attachments: vec![],
         worktree: None,
         resume: None,

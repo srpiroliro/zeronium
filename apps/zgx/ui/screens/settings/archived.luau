@@ -1,4 +1,4 @@
--- Settings → Archived: the sessions put away, hidden from the sidebar until restored (Zeron's: crates/ui/src/settings/archived.rs).
+-- Settings → Archived: the sessions put away, hidden from the sidebar until restored (Zeronium's: crates/ui/src/settings/archived.rs).
 
 local ds = require("@ds")
 local SessionRow = require("@ds/session_row")
@@ -149,14 +149,14 @@ local Row = ui.component(function(props: { now: State<any> }): Node
 				items = "center",
 				justify = "center",
 				rounded = "$radius.lg",
-				bg = "$zeron.secondary.bg",
+				bg = "$zeronium.secondary.bg",
 				SessionRow.mark(cur, function(): boolean
 					return true
 				end),
 			}
 		end
-		local l = route.look(p.id) or { hue = route.hue(p.id) }
-		return Tile { label = p.name, hue = l.hue, src = l.src, emoji = l.emoji, size = 28, project = p.id }
+		local l = route.look(p.id) or { hue = route.hue(p.id), seed = route.seed(p.id) }
+		return Tile { label = p.name, hue = l.hue, seed = l.seed, src = l.src, emoji = l.emoji, size = 28, project = p.id }
 	end)
 	local function lit(): boolean
 		return over:get()
@@ -320,7 +320,7 @@ local function delete_all_button(): Node
 			return #all() > 0
 		end,
 		ui.div {
-			mx = ui.raw(-((ui.theme.get("zeron.space.snug") :: number?) or 10), "the ghost's own padding"),
+			mx = ui.raw(-((ui.theme.get("zeronium.space.snug") :: number?) or 10), "the ghost's own padding"),
 			ds.Button {
 				id = "archived-delete-all",
 				tone = "ghost",

@@ -14,19 +14,19 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use zeron_doc::SessionCommandPayload;
-use zeron_engine::{
+use zeronium_doc::SessionCommandPayload;
+use zeronium_engine::{
     Engine, EngineConfig, EngineRuntime, HarnessId, HarnessRegistry, WorkspaceScope,
 };
-use zeron_harness::mock::MockHarness;
-use zeron_peer::{PairingBundle, PeerNodeConfig, PeerRoute, RouteKind};
-use zeron_proto::{
+use zeronium_harness::mock::MockHarness;
+use zeronium_peer::{PairingBundle, PeerNodeConfig, PeerRoute, RouteKind};
+use zeronium_proto::{
     AccessMode, AgentEvent, ChatConfig, DoneStatus, ListWorkspaceDirectoryRequest,
     ReadWorkspaceFileRequest, RunRequest, SandboxLevel, SearchWorkspaceContentRequest,
     SearchWorkspaceFilesRequest, WorkspaceTarget, WorkspaceWritableEncoding,
     WorkspaceWritableLineEnding, WriteWorkspaceFileRequest,
 };
-use zeron_rpc::{RpcClient, memory_client, methods};
+use zeronium_rpc::{RpcClient, memory_client, methods};
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -65,7 +65,7 @@ fn make_run_request(prompt: &str, cwd: &Path, attachments: Vec<String>) -> RunRe
         access: AccessMode::FullAccess,
         plan: false,
         code_mode: false,
-        zeron_mcp_only: false,
+        zeronium_mcp_only: false,
         resume: None,
         attachments,
         worktree: None,
@@ -237,7 +237,7 @@ async fn e2e_zero_account_boot_pairing_and_restart_persistence() {
     let caps = engine_info["capabilities"].as_array().unwrap();
     assert!(
         caps.iter()
-            .any(|c| c == zeron_proto::capabilities::DIRECT_PEER_V1),
+            .any(|c| c == zeronium_proto::capabilities::DIRECT_PEER_V1),
         "missing direct-peer-v1 capability"
     );
 
@@ -247,7 +247,7 @@ async fn e2e_zero_account_boot_pairing_and_restart_persistence() {
         .await
         .unwrap();
     let uri = bundle["uri"].as_str().unwrap().to_string();
-    assert!(uri.starts_with("zeron://pair?v=1&"));
+    assert!(uri.starts_with("zeronium://pair?v=1&"));
 
     let redeem = rpc_a
         .call(methods::REDEEM_PAIRING, json!({ "uri": uri }))
@@ -347,7 +347,7 @@ async fn e2e_multi_route_dead_route_failover_and_tcp_tls_fallback() {
     let bundle = PairingBundle::parse_uri(raw_bundle["uri"].as_str().unwrap()).unwrap();
     let mut routes = vec![PeerRoute::new(RouteKind::LanIp, "192.0.2.1", 27655, false)];
     routes.extend(bundle.routes.clone());
-    let pubkey = zeron_peer::identity::decode_public_key(&bundle.public_key_b64).unwrap();
+    let pubkey = zeronium_peer::identity::decode_public_key(&bundle.public_key_b64).unwrap();
     let rebuilt = PairingBundle::build(
         bundle.device_id,
         bundle.name,
@@ -513,9 +513,9 @@ async fn e2e_remote_chat_streaming_offline_queueing_and_attachment_delivery() {
         };
         let entries = handle.doc_ref().read_entries_shared().unwrap_or_default();
         entries.iter().any(|e| {
-            e.role == zeron_doc::MessageRole::Assistant
+            e.role == zeronium_doc::MessageRole::Assistant
                 && e.parts.iter().any(|p| match p {
-                    zeron_doc::MessagePart::Text { text, .. } => text.contains("HOST-B: direct-p2p-ok"),
+                    zeronium_doc::MessagePart::Text { text, .. } => text.contains("HOST-B: direct-p2p-ok"),
                     _ => false,
                 })
         })
@@ -573,7 +573,7 @@ async fn e2e_remote_chat_streaming_offline_queueing_and_attachment_delivery() {
         .uploads
         .commit(upload_id, "note.txt")
         .expect("commit local upload on A");
-    let pending_ref = zeron_engine::uploads::pending_ref(upload_id, "note.txt");
+    let pending_ref = zeronium_engine::uploads::pending_ref(upload_id, "note.txt");
     let run2 = SessionCommandPayload::Run {
         message_id: "msg-turn-2".into(),
         request: make_run_request("queued while offline", work_b.path(), vec![pending_ref]),
@@ -616,9 +616,9 @@ async fn e2e_remote_chat_streaming_offline_queueing_and_attachment_delivery() {
         };
         let entries = handle.doc_ref().read_entries_shared().unwrap_or_default();
         entries.iter().any(|e| {
-            e.role == zeron_doc::MessageRole::Assistant
+            e.role == zeronium_doc::MessageRole::Assistant
                 && e.parts.iter().any(|p| match p {
-                    zeron_doc::MessagePart::Text { text, .. } => text.contains("HOST-B2: direct-p2p-ok"),
+                    zeronium_doc::MessagePart::Text { text, .. } => text.contains("HOST-B2: direct-p2p-ok"),
                     _ => false,
                 })
         })
@@ -1003,15 +1003,15 @@ async fn e2e_remote_companion_preview_proxy_over_direct_quic() {
 
     // Register the real local HTTP server in Engine B's preview catalog (with real process pid/started_at).
     let pid = std::process::id();
-    let started_at = zeron_preview::discovery::process_started_at(pid).expect("process started_at");
-    let listener = zeron_preview::discovery::Listener {
+    let started_at = zeronium_preview::discovery::process_started_at(pid).expect("process started_at");
+    let listener = zeronium_preview::discovery::Listener {
         pid,
         parent: 0,
         cwd: project_b.path().to_path_buf(),
         args: vec!["vite".into()],
         started_at,
         address: http_addr,
-        zeron_owned: true,
+        zeronium_owned: true,
         origin: Some("chat:chat-preview".into()),
         chat_id: Some("chat-preview".into()),
         signing_in: false,
@@ -1069,8 +1069,8 @@ async fn e2e_remote_companion_preview_proxy_over_direct_quic() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_mobile_client_pairs_syncs_and_runs_remote_chat_over_direct_quic() {
     struct NoopListener;
-    impl zeron_client::ClientListener for NoopListener {
-        fn on_event(&self, _event: zeron_client::ClientEvent) {}
+    impl zeronium_client::ClientListener for NoopListener {
+        fn on_event(&self, _event: zeronium_client::ClientEvent) {}
     }
 
     let dir_host = tempfile::tempdir().unwrap();
@@ -1098,11 +1098,11 @@ async fn e2e_mobile_client_pairs_syncs_and_runs_remote_chat_over_direct_quic() {
         .unwrap();
 
     // Boot `zeron-client` in direct `Credentials::Peer` mode (zero Edge URL, zero WorkOS!).
-    let mut mobile_cfg = zeron_client::ClientConfig::peer(dir_mobile.path());
+    let mut mobile_cfg = zeronium_client::ClientConfig::peer(dir_mobile.path());
     mobile_cfg.device_name = "iPhone-E2E".into();
-    let mobile = zeron_client::Client::new(
+    let mobile = zeronium_client::Client::new(
         mobile_cfg,
-        zeron_client::Credentials::Peer,
+        zeronium_client::Credentials::Peer,
         Arc::new(NoopListener),
     )
     .expect("boot mobile client in Peer mode");
@@ -1129,8 +1129,8 @@ async fn e2e_mobile_client_pairs_syncs_and_runs_remote_chat_over_direct_quic() {
 
     // Create a new session on Desktop-Host from the mobile client & send a real prompt!
     let chat_id = mobile
-        .create_session(zeron_client::NewSession {
-            target: zeron_client::SessionTarget::Project {
+        .create_session(zeronium_client::NewSession {
+            target: zeronium_client::SessionTarget::Project {
                 space_id: space_id.into(),
             },
             config: Some(ChatConfig {
@@ -1159,7 +1159,7 @@ async fn e2e_mobile_client_pairs_syncs_and_runs_remote_chat_over_direct_quic() {
 
     // Send message from mobile client -> Desktop-Host runs MockHarness -> streams reply back to mobile!
     handle
-        .send(zeron_client::SendRequest::text(
+        .send(zeronium_client::SendRequest::text(
             "hello from iPhone direct P2P",
         ))
         .expect("mobile handle.send");
@@ -1167,9 +1167,9 @@ async fn e2e_mobile_client_pairs_syncs_and_runs_remote_chat_over_direct_quic() {
     wait_for("Mobile receives Desktop-Host reply over direct QUIC doc sync", || {
         let snap = handle.snapshot();
         let has_reply = snap.entries.iter().any(|e| {
-            e.role() == zeron_doc::MessageRole::Assistant
+            e.role() == zeronium_doc::MessageRole::Assistant
                 && e.parts().iter().any(|p| match p {
-                    zeron_doc::MessagePart::Text { text, .. } => text.contains("DESKTOP: direct-p2p-ok"),
+                    zeronium_doc::MessagePart::Text { text, .. } => text.contains("DESKTOP: direct-p2p-ok"),
                     _ => false,
                 })
         });
@@ -1208,15 +1208,15 @@ async fn e2e_mobile_client_pairs_syncs_and_runs_remote_chat_over_direct_quic() {
             }
         });
         let pid = std::process::id();
-        let started_at = zeron_preview::discovery::process_started_at(pid).expect("process started_at");
-        let listener = zeron_preview::discovery::Listener {
+        let started_at = zeronium_preview::discovery::process_started_at(pid).expect("process started_at");
+        let listener = zeronium_preview::discovery::Listener {
             pid,
             parent: 0,
             cwd: work_host.path().to_path_buf(),
             args: vec!["next".into()],
             started_at,
             address: http_addr,
-            zeron_owned: true,
+            zeronium_owned: true,
             origin: Some(format!("chat:{chat_id}")),
             chat_id: Some(chat_id.clone()),
             signing_in: false,

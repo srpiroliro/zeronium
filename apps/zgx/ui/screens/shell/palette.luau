@@ -49,6 +49,7 @@ local function session_items(): { Item }
 				agent = c.agent,
 				project = if p then p.name else nil,
 				project_id = if p then p.id else nil,
+				seed = if p then (route.look(p.id) or { seed = route.seed(p.id) }).seed else nil,
 				hue = if p then (route.look(p.id) or { hue = route.hue(p.id) }).hue else nil,
 				src = if p then (route.look(p.id) or {}).src else nil,
 				emoji = if p then (route.look(p.id) or {}).emoji else nil,
@@ -93,6 +94,7 @@ local function projects_page(): any
 					label = p.name,
 					section = locale.s("shell.palette.projects"),
 					project = p.id,
+					seed = (route.look(p.id) or { seed = route.seed(p.id) }).seed,
 					hue = (route.look(p.id) or { hue = route.hue(p.id) }).hue,
 					src = (route.look(p.id) or {}).src,
 					emoji = (route.look(p.id) or {}).emoji,
@@ -217,7 +219,7 @@ local LISTED: { [string]: boolean } = {
 	["shell.reload_interface"] = true,
 	["shell.palette"] = true,
 }
-local DEFAULT_INTERFACE = "zeron.use-zeron-template"
+local DEFAULT_INTERFACE = "zeronium.use-zeronium-template"
 local function command_items(): { Item }
 	local out: { Item } = {}
 	for _, c in menu_commands:get() do
@@ -444,7 +446,7 @@ local function root(): { Item }
 	end
 	table.insert(out, {
 		id = "a-reload",
-		label = locale.s("shell.palette.reload_zeron"),
+		label = locale.s("shell.palette.reload_zeronium"),
 		section = locale.s("shell.palette.app"),
 		icon = "restart",
 		shortcut = key_of("shell.reload"),
@@ -508,7 +510,7 @@ return function(): Node
 		CommandPalette {
 			open = view.palette,
 			recent = recent,
-			root = setmetatable({ id = "root", title = "Zeron", items = root, search = search_files, scopes = true }, {
+			root = setmetatable({ id = "root", title = "Zeronium", items = root, search = search_files, scopes = true }, {
 				__index = function(_, field: string): any
 					return if field == "placeholder" then locale.s("shell.palette.search") else nil
 				end,

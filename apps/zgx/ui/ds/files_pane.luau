@@ -33,9 +33,9 @@ M.keys = KEYS
 
 local made = ui.component(function(props: Props): Node
 	local shown = props.shown
-	local tree_w = props.width or num("zeron.files.tree", 288)
-	local head_h = num(if props.head == "stack" then "zeron.files.stack" else "zeron.files.head", 40)
-	local square = num("zeron.icon_button.lg", 28)
+	local tree_w = props.width or num("zeronium.files.tree", 288)
+	local head_h = num(if props.head == "stack" then "zeronium.files.stack" else "zeronium.files.head", 40)
+	local square = num("zeronium.icon_button.lg", 28)
 	local pad = num("space.2", 8)
 	local lead_w = pad + square + pad
 

@@ -653,14 +653,14 @@ function M.view(): Node
 					end),
 					ds.Settings.Row {
 						label = "Connect to a device",
-						description = "Paste a zeron://pair?... URI from another device (or `zeron pair`).",
+						description = "Paste a zeronium://pair?... URI from another device (or `zeronium pair`).",
 						control = ui.row {
 							gap = "$space.1",
 							items = "center",
 							ds.TextField {
 								value = connect_uri,
 								name = "Pairing URI",
-								placeholder = "zeron://pair?v=1&...",
+								placeholder = "zeronium://pair?v=1&...",
 								size = "sm",
 								w = 260,
 								on_commit = connect_peer,

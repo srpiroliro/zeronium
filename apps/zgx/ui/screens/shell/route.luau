@@ -8,7 +8,7 @@ local M = {}
 export type Current = { name: string, project: string?, session: string?, page: string?, plugin: string? }
 export type Project = { id: string, device: string?, path: string?, name: string? }
 export type Session = { id: string, device: string?, cwd: string?, title: string?, project: string? }
-export type Choice = { value: string, label: string, hue: string?, src: string?, emoji: string?, project: string? }
+export type Choice = { value: string, label: string, hue: string?, seed: string?, src: string?, emoji: string?, project: string? }
 
 local ROUTES = {
 	home = "/",
@@ -86,7 +86,7 @@ function M.make()
 	router = ui.router {
 		routes = ROUTES,
 		initial = entries[1],
-		scheme = "zeron",
+		scheme = "zeronium",
 		history = math.huge,
 	}
 	replaying = true
@@ -281,13 +281,14 @@ M.needs_project = ui.computed(function(): boolean
 end)
 
 M.hue = look.hue
+M.seed = look.seed
 M.look = look.by_id
 
 M.projects = steady(function(): { Choice }
 	local out: { Choice } = {}
 	for _, p in sessions.projects:get() do
 		local l = look.of(p)
-		table.insert(out, { value = p.id, label = p.name, hue = l.hue, src = l.src, emoji = l.emoji, project = p.id })
+		table.insert(out, { value = p.id, label = p.name, hue = l.hue, seed = l.seed, src = l.src, emoji = l.emoji, project = p.id })
 	end
 	return out
 end)

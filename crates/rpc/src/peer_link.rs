@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use tokio::sync::mpsc;
-use zeron_peer::{FrameReader, PeerEvent, PeerNode, PeerStatus, PeerStream, StreamKind, write_frame};
+use zeronium_peer::{FrameReader, PeerEvent, PeerNode, PeerStatus, PeerStream, StreamKind, write_frame};
 
 use crate::{Caller, RpcClient, RpcError, RpcReply, RpcService, peer_refused, serve_connection, with_caller};
 
@@ -91,7 +91,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Direct P2P RPC pool backed by `zeron_peer::PeerNode`.
+/// Direct P2P RPC pool backed by `zeronium_peer::PeerNode`.
 /// Opens dedicated multiplexed `StreamKind::Rpc` streams per peer and fails fast
 /// (`< 1ms`) when a peer is `Offline` so UI requests never hang.
 pub struct PeerRpcPool {

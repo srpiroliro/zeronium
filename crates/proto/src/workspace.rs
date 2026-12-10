@@ -192,7 +192,7 @@ mod tests {
     #[test]
     fn error_reporting_is_permanently_disabled_in_zeronium() {
         let dir = std::env::temp_dir().join(format!(
-            "zeron-proto-err-pref-{}",
+            "zeronium-proto-err-pref-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);

@@ -396,6 +396,9 @@ local function project_row(_p: Row, _i: number, p: State<Row>): Node
 			hue = function(): string?
 				return look.of(p:get()).hue
 			end,
+			seed = function(): string?
+				return look.of(p:get()).seed
+			end,
 			src = function(): string?
 				return look.of(p:get()).src
 			end,
@@ -415,7 +418,7 @@ local function project_row(_p: Row, _i: number, p: State<Row>): Node
 			rounded = "$radius.md",
 			hover = { opacity = 0.85 },
 			active = { opacity = 0.7 },
-			focus = { outline = "$zeron.focus.width", outline_color = "$zeron.focus.ring", outline_offset = 2 },
+			focus = { outline = "$zeronium.focus.width", outline_color = "$zeronium.focus.ring", outline_offset = 2 },
 			on_click = edit,
 			face(),
 		}

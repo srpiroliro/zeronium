@@ -98,7 +98,7 @@ local Hidden = ui.component(function(p: { props: Props, value: () -> string }): 
 			end
 			return false
 		end
-		box.focus = { outline = "$zeron.focus.width", outline_color = "$zeron.focus.ring", outline_offset = ui.raw(2, "the ring clear of the text's own ink") }
+		box.focus = { outline = "$zeronium.focus.width", outline_color = "$zeronium.focus.ring", outline_offset = ui.raw(2, "the ring clear of the text's own ink") }
 	end
 	table.insert(
 		box,

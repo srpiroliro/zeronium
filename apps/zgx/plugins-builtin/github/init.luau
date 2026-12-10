@@ -1,29 +1,29 @@
 --!strict
 
-local zeron = require("./zeron")("github")
+local zeronium = require("./zeronium")("github")
 local Badge = require("./badge")
 local CardRow = require("./card_row")
-local pulls = require("./pulls")(zeron)
-local watch = require("./watch")(zeron, pulls)
-local Viewer = require("./viewer")(zeron, pulls)
-local Board = require("./board")(zeron, pulls, Viewer)
-require("./notices")(zeron, watch)
+local pulls = require("./pulls")(zeronium)
+local watch = require("./watch")(zeronium, pulls)
+local Viewer = require("./viewer")(zeronium, pulls)
+local Board = require("./board")(zeronium, pulls, Viewer)
+require("./notices")(zeronium, watch)
 
-zeron.place {
+zeronium.place {
 	at = ".session-title",
 	after = function(): Node
-		local id = zeron.need("session").id
+		local id = zeronium.need("session").id
 		local pr = watch.pr(id)
-		local panel = zeron.context("panel")
+		local panel = zeronium.context("panel")
 		return ui.show(function(): boolean
 			return pr() ~= nil
 		end, Badge {
-			words = zeron,
+			words = zeronium,
 			pr = pr,
 			on_open = function()
 				local now = pr()
 				if now and panel then
-					zeron.open({ session = id })
+					zeronium.open({ session = id })
 					panel.open_tab {
 						kind = "github-pr",
 						title = if now.title and now.title ~= "" then now.title else `#{now.number}`,
@@ -36,38 +36,38 @@ zeron.place {
 	end,
 }
 
-zeron.place {
+zeronium.place {
 	at = ".session-card-end",
 	after = function(): Node
-		local pr = watch.pr(zeron.need("session").id)
+		local pr = watch.pr(zeronium.need("session").id)
 		return ui.show(function(): boolean
 			return pr() ~= nil
 		end, CardRow(pr))
 	end,
 }
 
-local GitSlot = require("./git_slot")(zeron, watch)
-zeron.place {
+local GitSlot = require("./git_slot")(zeronium, watch)
+zeronium.place {
 	at = "slot:git.branch",
 	after = GitSlot.build,
 }
 
-require("./git_history")(zeron, pulls)
+require("./git_history")(zeronium, pulls)
 
-zeron.place {
-	at = "slot:zeron.panel.details",
-	after = require("./panel_row")(zeron, watch),
+zeronium.place {
+	at = "slot:zeronium.panel.details",
+	after = require("./panel_row")(zeronium, watch),
 }
 
-zeron.tab("github-pr", function(tab: any): Node
+zeronium.tab("github-pr", function(tab: any): Node
 	return Viewer { tab = tab }
 end)
 
-zeron.page {
+zeronium.page {
 	id = "pulls",
-	title = zeron.t("page.pulls"),
+	title = zeronium.t("page.pulls"),
 	icon = "pull-request",
 	build = function(page: any): Node
-		return Board { page = page, panel = zeron.context("panel") }
+		return Board { page = page, panel = zeronium.context("panel") }
 	end,
 }

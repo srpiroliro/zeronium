@@ -2,15 +2,15 @@ use super::*;
 use serde_json::json;
 
 const SERVICE: &str = r#"
-local zeron = require("./zeron")("svc")
-zeron.serve("hello", function(args, call)
-	return { hi = args.name, from = call.from.id, device = zeron.device.id }
+local zeronium = require("./zeronium")("svc")
+zeronium.serve("hello", function(args, call)
+	return { hi = args.name, from = call.from.id, device = zeronium.device.id }
 end, { safe = true })
-zeron.serve("shout", function(args)
-	zeron.emit("shouted", { word = args.word })
+zeronium.serve("shout", function(args)
+	zeronium.emit("shouted", { word = args.word })
 	return true
 end)
-zeron.tool { name = "count", run = function(args) return #args.text end }
+zeronium.tool { name = "count", run = function(args) return #args.text end }
 "#;
 
 struct Fixture {
@@ -38,7 +38,7 @@ async fn write(plugins: &Plugins, version: &str, manifest: serde_json::Value, se
     let dir = plugins.plugins_dir().join("svc");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("init.luau"), "return nil").unwrap();
-    std::fs::write(dir.join("zeron.luau"), scaffold::SDK).unwrap();
+    std::fs::write(dir.join("zeronium.luau"), scaffold::SDK).unwrap();
     if let Some(service) = service {
         std::fs::write(dir.join("service.luau"), service).unwrap();
     }
@@ -230,10 +230,10 @@ async fn the_checkout_status_example_answers_from_git() {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/zgx/plugins-dev/checkout-status");
     let dir = f.plugins.plugins_dir().join("checkout-status");
     std::fs::create_dir_all(&dir).unwrap();
-    for file in ["zeron-plugin.json", "init.luau", "service.luau"] {
+    for file in ["zeronium-plugin.json", "init.luau", "service.luau"] {
         std::fs::copy(example.join(file), dir.join(file)).unwrap();
     }
-    std::fs::write(dir.join("zeron.luau"), scaffold::SDK).unwrap();
+    std::fs::write(dir.join("zeronium.luau"), scaffold::SDK).unwrap();
     let signed = call(&f.plugins, methods::SIGN_PLUGIN, json!({ "id": "checkout-status" })).await;
     let decided = call(
         &f.plugins,

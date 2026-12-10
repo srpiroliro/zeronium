@@ -122,7 +122,7 @@ function M.state(kind: status.Kind): Node
 		h = 16,
 		items = "center",
 		justify = "center",
-		color = `$zeron.status.{kind}`,
+		color = `$zeronium.status.{kind}`,
 		tooltip = k.long,
 		label = k.long,
 		if k.glyph then status.StatusIcon { kind = kind, size = 14 } else status.StatusDot { kind = kind, size = 6 },
@@ -216,7 +216,7 @@ end
 
 function M.pr_badge(pr: { number: number, state: string?, title: string? }): Node
 	local state = pr.state or "open"
-	local hue = `$zeron.pr.{state}`
+	local hue = `$zeronium.pr.{state}`
 	local known = state == "open" or state == "merged" or state == "closed" or state == "draft"
 	local named = locale.s(`ds.sidebar.pr.{if known then state else "open"}`)
 	return ui.row {
@@ -224,7 +224,7 @@ function M.pr_badge(pr: { number: number, state: string?, title: string? }): Nod
 		relative = true,
 		h = 16,
 		px = "$space.1",
-		gap = "$zeron.space.hair",
+		gap = "$zeronium.space.hair",
 		items = "center",
 		rounded = "$radius.sm",
 		tooltip = if pr.title
@@ -257,7 +257,7 @@ function M.subagents(n: () -> number): Node
 			label = function(): string
 				return locale.s("ds.sidebar.subagents_running", { n = n() })
 			end,
-			ui.div { absolute = true, left = 0, right = 0, top = 0, bottom = 0, rounded = "$radius.full", bg = "$zeron.status.working", opacity = 0.1 },
+			ui.div { absolute = true, left = 0, right = 0, top = 0, bottom = 0, rounded = "$radius.full", bg = "$zeronium.status.working", opacity = 0.1 },
 			status.StatusDot { kind = "working", size = 5 },
 			ui.text {
 				function(): string
@@ -266,7 +266,7 @@ function M.subagents(n: () -> number): Node
 				end,
 				text_size = "$font.size.xs",
 				weight = "$font.weight.medium",
-				color = "$zeron.status.working",
+				color = "$zeronium.status.working",
 				tabular = true,
 			},
 		}
@@ -318,7 +318,7 @@ function M.on_tree(body: Node, now_tree: () -> Tree?, lead_at: () -> number, gap
 			pointer_events = "none",
 			draw = function(c, _, h)
 				for _, tx in (t.through :: () -> { number })() do
-					c:fill(tree_line.trunk(tx, h), "$zeron.tree")
+					c:fill(tree_line.trunk(tx, h), "$zeronium.tree")
 				end
 				local x = t.trunk()
 				c:fill(tree_line.branch {
@@ -328,7 +328,7 @@ function M.on_tree(body: Node, now_tree: () -> Tree?, lead_at: () -> number, gap
 					h = h,
 					bend = M.BEND,
 					on = not t.last(),
-				}, "$zeron.tree")
+				}, "$zeronium.tree")
 			end,
 		},
 	}
@@ -513,12 +513,12 @@ function M.Section(props: SectionProps): Node
 	return ui.row(row)
 end
 
-function M.tile(inside: Node, badge: (() -> status.Kind?)?, hue: string?, src: string?, emoji: string?, project: string?): Node
+function M.tile(inside: Node?, badge: (() -> status.Kind?)?, hue: string?, src: string?, emoji: string?, project: string?, seed: (string | () -> string?)?, label: (string | () -> string?)?): Node
 	return ui.div {
 		relative = true,
 		w = 18,
 		h = 18,
-		Tile { hue = hue, inside = inside, size = 18, src = src, emoji = emoji, project = project },
+		Tile { label = label, hue = hue, inside = inside, size = 18, src = src, emoji = emoji, seed = seed, project = project },
 		if badge
 			then ui.presence(badge, function(kind: status.Kind): Node
 				return ui.div { absolute = true, right = -3, top = -3, status.StatusDot { kind = kind, size = 8 } }
@@ -688,7 +688,7 @@ function M.Row(props: RowProps): Node
 		title = ui.row {
 			grow = 1,
 			min_w = 0,
-			gap = "$zeron.space.tight",
+			gap = "$zeronium.space.tight",
 			items = "center",
 			ui.show(props.title_lead_shown or function(): boolean
 				return true
@@ -717,7 +717,7 @@ function M.Row(props: RowProps): Node
 			else nil,
 		words = ui.column {
 			w_full = true,
-			gap = "$zeron.space.hair",
+			gap = "$zeronium.space.hair",
 			M.line(
 				ui.row {
 					class = "session-title",

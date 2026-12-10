@@ -1,14 +1,14 @@
 [workspace]
 
 [package]
-name = "zeron-zgx"
+name = "zeronium-zgx"
 version = "0.0.0"
 edition = "2024"
 license = "MIT"
 publish = false
 
 [[bin]]
-name = "zeron-zgx"
+name = "zeronium-zgx"
 path = "src/main.rs"
 
 [features]
@@ -42,22 +42,22 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 libc = "0.2"
 base64 = "0.22"
 zatex = { path = "../../crates/zatex", features = ["bundled"] }
-zeron-theme = { path = "../../crates/theme" }
-zeron-preview-label = { path = "../../crates/preview-label" }
-zeron-voice = { path = "../../crates/voice" }
-zeron-cli = { path = "../../crates/cli" }
-zeron-launch = { path = "../../crates/launch" }
-zeron-notify = { path = "../../crates/notify" }
-zeron-proto = { path = "../../crates/proto" }
+zeronium-theme = { path = "../../crates/theme" }
+zeronium-preview-label = { path = "../../crates/preview-label" }
+zeronium-voice = { path = "../../crates/voice" }
+zeronium-cli = { path = "../../crates/cli" }
+zeronium-launch = { path = "../../crates/launch" }
+zeronium-notify = { path = "../../crates/notify" }
+zeronium-proto = { path = "../../crates/proto" }
 chrono = "0.4"
 serde = "1"
-zeron-update = { path = "../../crates/update" }
+zeronium-update = { path = "../../crates/update" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 json5 = "0.4"
-zeron-visual = { path = "../../crates/visual" }
-zeron-plugin-guard = { path = "../../crates/plugin-guard" }
-zeron-visual-gpu = { path = "../../crates/visual-gpu" }
-zeron-zgx-pixels = { path = "pixels" }
+zeronium-visual = { path = "../../crates/visual" }
+zeronium-plugin-guard = { path = "../../crates/plugin-guard" }
+zeronium-visual-gpu = { path = "../../crates/visual-gpu" }
+zeronium-zgx-pixels = { path = "pixels" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
@@ -93,7 +93,7 @@ debug = "line-tables-only"
 [profile.dev.package.naga]
 opt-level = 1
 
-[profile.dev.package.zeron-zgx-pixels]
+[profile.dev.package.zeronium-zgx-pixels]
 opt-level = 3
 
 [profile.release]

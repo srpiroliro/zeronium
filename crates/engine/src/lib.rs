@@ -3,10 +3,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-pub use zeron_proto::{EngineInfo, HarnessId, WorkspaceScope};
-use zeron_rpc::{RpcError, RpcReply, RpcService, methods};
+pub use zeronium_proto::{EngineInfo, HarnessId, WorkspaceScope};
+use zeronium_rpc::{RpcError, RpcReply, RpcService, methods};
 
-use zeron_sync::DocsStore;
+use zeronium_sync::DocsStore;
 
 pub mod acp_registry;
 pub mod agent_accounts;
@@ -20,7 +20,7 @@ pub fn build_id() -> &'static str {
             .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_secs());
-        format!("{}.{built}", env!("ZERON_GIT_COMMIT"))
+        format!("{}.{built}", env!("ZERONIUM_GIT_COMMIT"))
     })
 }
 
@@ -125,22 +125,22 @@ pub use workspace_host::{
     DEFAULT_ORG_ID, DEFAULT_USER_ID, WORKSPACE_DOC_ID, WorkspaceHost, WorkspaceHostConfig,
 };
 pub use workspace_search::WorkspaceSearch;
-pub use zeron_preview::Scope as PreviewScope;
+pub use zeronium_preview::Scope as PreviewScope;
 
 pub(crate) const LEGACY_UNKNOWN_DEVICE_NAME: &str = "unknown-device";
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
     #[error(transparent)]
-    Token(#[from] zeron_rpc::TokenError),
+    Token(#[from] zeronium_rpc::TokenError),
     #[error("doc: {0}")]
-    Doc(#[from] zeron_doc::DocError),
+    Doc(#[from] zeronium_doc::DocError),
     #[error("journal: {0}")]
     Journal(#[from] run_journal::JournalError),
     #[error("store: {0}")]
-    Store(#[from] zeron_sync::StoreError),
+    Store(#[from] zeronium_sync::StoreError),
     #[error("harness: {0}")]
-    Harness(#[from] zeron_harness::HarnessError),
+    Harness(#[from] zeronium_harness::HarnessError),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
     #[error("{0}")]
@@ -178,7 +178,7 @@ pub struct EngineCore {
     pub commands: commands::Commands,
     pub remote_terminals: remote_terminals::RemoteTerminals,
     pub project_actions: ProjectActionsStore,
-    pub previews: zeron_preview::PreviewService,
+    pub previews: zeronium_preview::PreviewService,
     pub change_requests: CheckoutChangeRequests,
     pub diff_sync: CheckoutDiffSync,
     pub spaces_sync: SpacesSync,
@@ -192,13 +192,13 @@ pub struct EngineCore {
     pub mcp_servers: Arc<mcp_servers::McpServers>,
     workspace_scope: WorkspaceScope,
     auth: std::sync::Mutex<Option<Auth>>,
-    links: std::sync::Mutex<Option<Arc<zeron_rpc::LinkCache>>>,
-    peer_node: std::sync::Mutex<Option<zeron_peer::PeerNode>>,
+    links: std::sync::Mutex<Option<Arc<zeronium_rpc::LinkCache>>>,
+    peer_node: std::sync::Mutex<Option<zeronium_peer::PeerNode>>,
     peer_mesh: std::sync::Mutex<Option<peer_mesh::PeerMesh>>,
-    updater: std::sync::Mutex<Option<zeron_update::Updater>>,
+    updater: std::sync::Mutex<Option<zeronium_update::Updater>>,
     updater_wake: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     cloud: std::sync::Mutex<Option<runner::CloudRunner>>,
-    _agent_ledger: zeron_harness::process::registry::Attachment,
+    _agent_ledger: zeronium_harness::process::registry::Attachment,
     _instance_lock: InstanceLock,
 }
 
@@ -209,8 +209,8 @@ impl EngineCore {
         default_harness: HarnessId,
         edge: Option<EdgeConfig>,
     ) -> Result<Self, EngineError> {
-        let org_id = env_or("ZERON_ORG_ID", DEFAULT_ORG_ID);
-        let user_id = env_or("ZERON_USER_ID", DEFAULT_USER_ID);
+        let org_id = env_or("ZERONIUM_ORG_ID", DEFAULT_ORG_ID);
+        let user_id = env_or("ZERONIUM_USER_ID", DEFAULT_USER_ID);
         let profile = EngineProfile::development(data_dir, &org_id, &user_id);
         Self::assemble_with_profile(profile, registry, default_harness, edge)
     }
@@ -249,8 +249,8 @@ impl EngineCore {
         let data_dir = profile.device_root();
         std::fs::create_dir_all(data_dir)?;
         update_trial::refuse_mid_update(data_dir)?;
-        let agent_ledger = zeron_harness::process::registry::attach(data_dir);
-        zeron_harness::process::registry::sweep_in_background(data_dir);
+        let agent_ledger = zeronium_harness::process::registry::attach(data_dir);
+        zeronium_harness::process::registry::sweep_in_background(data_dir);
         let legacy_uploads_root = profile.claim_legacy_uploads_root()?;
         let device_id = load_or_create_device_id(data_dir)?;
         registry.load_prefs(data_dir);
@@ -270,7 +270,7 @@ impl EngineCore {
                 edge: edge.clone(),
             },
         );
-        let holds_work = zeron_update::transaction::in_trial() || wake_update::armed();
+        let holds_work = zeronium_update::transaction::in_trial() || wake_update::armed();
         if holds_work {
             doc_host.hold_work();
         }
@@ -330,7 +330,7 @@ impl EngineCore {
         let mcp_servers = mcp_servers::McpServers::new(&profile, data_dir, &device_id, edge.as_ref());
         sessions.set_mcp_servers(mcp_servers.clone());
         if let Some(bin_dir) = managed::ensure_cli_shim(data_dir) {
-            zeron_harness::set_zeron_cli_bin_dir(bin_dir);
+            zeronium_harness::set_zeronium_cli_bin_dir(bin_dir);
             sessions.set_cli_shim_ready(true);
         } else {
             sessions.set_cli_shim_ready(false);
@@ -373,7 +373,7 @@ impl EngineCore {
         commands.follow_chats(workspace.watch_chats());
         let project_actions = ProjectActionsStore::open(profile.store_root())?;
         doc_host.set_project_action_runtime(project_actions.clone(), terminals.clone());
-        let previews = zeron_preview::PreviewService::new(
+        let previews = zeronium_preview::PreviewService::new(
             profile.store_root().join("previews.json"),
             device_id.clone(),
             local_device_name(&device_id),
@@ -495,7 +495,7 @@ impl EngineCore {
         self.workspace_scope
     }
 
-    pub fn update_quiescence(&self, cloud: bool) -> zeron_update::QuiescentCheck {
+    pub fn update_quiescence(&self, cloud: bool) -> zeronium_update::QuiescentCheck {
         let sessions = self.sessions.clone();
         let terminals = self.terminals.clone();
         let commands = self.commands.clone();
@@ -523,7 +523,7 @@ impl EngineCore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         slot.get_or_insert_with(|| {
-            let dev_user = std::env::var("ZERON_EDGE_TOKEN")
+            let dev_user = std::env::var("ZERONIUM_EDGE_TOKEN")
                 .ok()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "dev-user".into());
@@ -534,7 +534,7 @@ impl EngineCore {
         .clone()
     }
 
-    pub fn set_links(&self, links: Arc<zeron_rpc::LinkCache>) {
+    pub fn set_links(&self, links: Arc<zeronium_rpc::LinkCache>) {
         self.doc_host.set_links(links.clone());
         self.plugins.set_links(links.clone());
         *self
@@ -543,21 +543,21 @@ impl EngineCore {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(links);
     }
 
-    pub fn links(&self) -> Option<Arc<zeron_rpc::LinkCache>> {
+    pub fn links(&self) -> Option<Arc<zeronium_rpc::LinkCache>> {
         self.links
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
 
-    pub fn set_peer_node(&self, node: zeron_peer::PeerNode) {
+    pub fn set_peer_node(&self, node: zeronium_peer::PeerNode) {
         *self
             .peer_node
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(node);
     }
 
-    pub fn peer_node(&self) -> Option<zeron_peer::PeerNode> {
+    pub fn peer_node(&self) -> Option<zeronium_peer::PeerNode> {
         self.peer_node
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -585,14 +585,14 @@ impl EngineCore {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
     }
 
-    pub fn set_updater(&self, updater: zeron_update::Updater) {
+    pub fn set_updater(&self, updater: zeronium_update::Updater) {
         *self
             .updater
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(updater);
     }
 
-    pub fn updater(&self) -> Option<zeron_update::Updater> {
+    pub fn updater(&self) -> Option<zeronium_update::Updater> {
         self.updater
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -602,7 +602,7 @@ impl EngineCore {
     pub async fn dial_device(
         &self,
         device_id: &str,
-    ) -> Result<Arc<zeron_rpc::RpcClient>, EngineError> {
+    ) -> Result<Arc<zeronium_rpc::RpcClient>, EngineError> {
         let links = self
             .links()
             .ok_or_else(|| EngineError::Other("peer links unavailable (offline)".into()))?;
@@ -612,16 +612,16 @@ impl EngineCore {
             .map_err(|e| EngineError::Other(e.to_string()))
     }
 
-    pub fn start_host_relay(&self, edge_url: &str) -> zeron_rpc::HostRelay {
+    pub fn start_host_relay(&self, edge_url: &str) -> zeronium_rpc::HostRelay {
         let auth = self.auth();
         let mut config =
-            zeron_rpc::HostRelayConfig::new(edge_url, self.device_id.clone(), Arc::new(auth));
+            zeronium_rpc::HostRelayConfig::new(edge_url, self.device_id.clone(), Arc::new(auth));
         if runner::is_cloud_platform() {
             config.max_jitter = std::time::Duration::from_millis(100);
             config.on_connected = Some(Arc::new(|| wake_trace::mark(wake_trace::Stage::Relay)));
         }
         let doc_host = self.doc_host.clone();
-        let on_nudge: zeron_rpc::NudgeHandler = Arc::new(move |chat_id: String| {
+        let on_nudge: zeronium_rpc::NudgeHandler = Arc::new(move |chat_id: String| {
             wake_trace::mark(wake_trace::Stage::Nudge);
             match doc_host.enqueue_wakeup(&chat_id) {
                 Ok(()) => true,
@@ -635,7 +635,7 @@ impl EngineCore {
         if let Some(activity) = self.relay_activity() {
             service = activity.wrap(service);
         }
-        zeron_rpc::HostRelay::spawn(config, service, on_nudge)
+        zeronium_rpc::HostRelay::spawn(config, service, on_nudge)
     }
 
     pub fn rpc_service(&self) -> Arc<EngineRpc> {
@@ -782,7 +782,7 @@ pub struct Engine {
 
 pub struct EngineRuntime {
     core: EngineCore,
-    host_relay: std::sync::Mutex<Option<zeron_rpc::HostRelay>>,
+    host_relay: std::sync::Mutex<Option<zeronium_rpc::HostRelay>>,
     notifier: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
@@ -890,13 +890,13 @@ impl Engine {
         }
         let mut auth_config = AuthConfig::new(config.edge_url.clone(), config.data_dir.clone());
         auth_config.workos_client_id = config.workos_client_id.clone();
-        if let Ok(base) = std::env::var("ZERON_WORKOS_API_BASE")
+        if let Ok(base) = std::env::var("ZERONIUM_WORKOS_API_BASE")
             && !base.trim().is_empty()
         {
             auth_config.workos_api_base = base;
         }
         auth_config.callback_port = Some(
-            std::env::var("ZERON_CALLBACK_PORT")
+            std::env::var("ZERONIUM_CALLBACK_PORT")
                 .ok()
                 .and_then(|p| p.parse().ok())
                 .unwrap_or(27641),
@@ -927,12 +927,12 @@ impl Engine {
         Ok(EngineInfo {
             device_id: load_or_create_device_id(&config.data_dir)?,
             workspace_scope,
-            cursor_sdk_version: Some(zeron_harness::CursorHarness::sdk_version().into()),
+            cursor_sdk_version: Some(zeronium_harness::CursorHarness::sdk_version().into()),
             capabilities: {
-                let mut capabilities = zeron_proto::capabilities::current();
+                let mut capabilities = zeronium_proto::capabilities::current();
                 if desktop_notify::enabled() {
                     capabilities
-                        .push(zeron_proto::capabilities::DESKTOP_NOTIFICATIONS_V1.to_string());
+                        .push(zeronium_proto::capabilities::DESKTOP_NOTIFICATIONS_V1.to_string());
                 }
                 capabilities
             },
@@ -962,7 +962,7 @@ impl Engine {
         auth: Auth,
         profile: EngineProfile,
         registry: Arc<HarnessRegistry>,
-        peer_config: zeron_peer::PeerNodeConfig,
+        peer_config: zeronium_peer::PeerNodeConfig,
     ) -> anyhow::Result<EngineRuntime> {
         Self::assemble_runtime_inner(
             config,
@@ -981,10 +981,10 @@ impl Engine {
         profile: EngineProfile,
         lock: Option<InstanceLock>,
         registry_override: Option<Arc<HarnessRegistry>>,
-        peer_config_override: Option<zeron_peer::PeerNodeConfig>,
+        peer_config_override: Option<zeronium_peer::PeerNodeConfig>,
     ) -> anyhow::Result<EngineRuntime> {
-        // Zeronium operates strictly local-first + direct P2P with zero Zeron Cloud/Edge relays.
-        zeron_sync::net_path::spawn_path_monitor();
+        // Zeronium operates strictly local-first + direct P2P with zero Cloud/Edge relays.
+        zeronium_sync::net_path::spawn_path_monitor();
         let edge: Option<EdgeConfig> = None;
 
         let device_root = profile.device_root().to_path_buf();
@@ -1014,7 +1014,7 @@ impl Engine {
         let preview_device = core.device_id.clone();
         let preview_terminals = core.terminals.clone();
         let preview_sessions = core.sessions.clone();
-        let projects = Arc::new(move || zeron_preview::Scope {
+        let projects = Arc::new(move || zeronium_preview::Scope {
             chats: preview_chats
                 .borrow()
                 .iter()
@@ -1022,7 +1022,7 @@ impl Engine {
                 .filter_map(|chat| Some((chat.id.clone(), std::path::PathBuf::from(chat.cwd.clone()?))))
                 .collect(),
             terminals: preview_terminals.chats(),
-            reserved_ports: zeron_harness::agent_ports::reserved(),
+            reserved_ports: zeronium_harness::agent_ports::reserved(),
             live: preview_sessions.active_count() > 0 || preview_terminals.any_open(),
         });
         {
@@ -1031,7 +1031,7 @@ impl Engine {
             let mut terminals = core.terminals.watch_opened();
             let mut chats = core.workspace.watch_chats();
             let device = core.device_id.clone();
-            let folders = move |chats: &[zeron_proto::Chat]| -> Vec<(String, Option<String>)> {
+            let folders = move |chats: &[zeronium_proto::Chat]| -> Vec<(String, Option<String>)> {
                 chats
                     .iter()
                     .filter(|chat| chat.device_id == device)
@@ -1060,7 +1060,7 @@ impl Engine {
 
         // Direct P2P transport node (mTLS QUIC + TLS/TCP fallback, multi-route LAN + Tailscale).
         let peer_cfg = peer_config_override.unwrap_or_else(|| {
-            let mut cfg = zeron_peer::PeerNodeConfig::new(
+            let mut cfg = zeronium_peer::PeerNodeConfig::new(
                 device_root.clone(),
                 core.device_id.clone(),
                 local_device_name(&core.device_id),
@@ -1069,7 +1069,7 @@ impl Engine {
             cfg.port = config.peer_port;
             cfg
         });
-        let peer_node = match zeron_peer::PeerNode::start(peer_cfg.clone()).await {
+        let peer_node = match zeronium_peer::PeerNode::start(peer_cfg.clone()).await {
             Ok(node) => node,
             Err(err) if peer_cfg.port != 0 => {
                 tracing::warn!(
@@ -1079,11 +1079,11 @@ impl Engine {
                 );
                 let mut fallback = peer_cfg;
                 fallback.port = 0;
-                zeron_peer::PeerNode::start(fallback).await?
+                zeronium_peer::PeerNode::start(fallback).await?
             }
             Err(err) => return Err(err),
         };
-        let links = zeron_rpc::LinkCache::from_peer_node(peer_node.clone());
+        let links = zeronium_rpc::LinkCache::from_peer_node(peer_node.clone());
         let links_for_presence = links.clone();
         core.workspace
             .set_peer_alive_hook(Arc::new(move |device_id: &str| {
@@ -1107,7 +1107,7 @@ impl Engine {
             peer_port = core.peer_node().map(|n| n.port()).unwrap_or(0),
             "engine core assembled (direct P2P mode)"
         );
-        zeron_harness::acp::prewarm_managed_adapters();
+        zeronium_harness::acp::prewarm_managed_adapters();
 
         let notifier = desktop_notify::enabled()
             .then(|| desktop_notify::spawn(&core, config.data_dir.clone()));
@@ -1143,14 +1143,14 @@ impl Engine {
         runtime
             .core()
             .sessions
-            .set_ipc_token_file(zeron_rpc::ipc_auth::agent_token_path(&config.data_dir));
+            .set_ipc_token_file(zeronium_rpc::ipc_auth::agent_token_path(&config.data_dir));
         if let Err(err) = runtime
             .core()
             .sessions
             .serve_mcp_endpoint(runtime.core().rpc_service())
             .await
         {
-            tracing::warn!(error = %err, "agent MCP endpoint not served; agents get `zeron mcp`");
+            tracing::warn!(error = %err, "agent MCP endpoint not served; agents get `zeronium mcp`");
         }
         runtime.core().sessions.set_ipc_port(config.ipc_port);
         update_trial::prove_and_commit(runtime.core(), &config);
@@ -1162,7 +1162,7 @@ impl Engine {
 
         tokio::select! {
             result = shutdown_signal() => {
-                zeron_update::transaction::note_trial_interrupted();
+                zeronium_update::transaction::note_trial_interrupted();
                 result?
             }
             requested = stop_rx.recv() => {
@@ -1193,8 +1193,8 @@ fn watch_store_corruption(store: PathBuf, restart: bool) -> tokio::task::JoinHan
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-            if zeron_sync::corruption_seen() {
-                zeron_sync::request_store_check(&store);
+            if zeronium_sync::corruption_seen() {
+                zeronium_sync::request_store_check(&store);
                 if restart {
                     tracing::error!("the docs store is damaged; restarting to rebuild it");
                     std::process::exit(STORE_DAMAGED_EXIT);
@@ -1242,12 +1242,12 @@ async fn shutdown_signal() -> std::io::Result<()> {
 pub async fn serve_ipc(
     port: u16,
     data_dir: &Path,
-    service: std::sync::Arc<dyn zeron_rpc::RpcService>,
+    service: std::sync::Arc<dyn zeronium_rpc::RpcService>,
 ) -> std::io::Result<tokio::task::JoinHandle<()>> {
-    let tokens = zeron_rpc::ipc_auth::issue_tokens(data_dir)?;
+    let tokens = zeronium_rpc::ipc_auth::issue_tokens(data_dir)?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     tracing::info!(port, "IPC server listening");
-    Ok(tokio::spawn(zeron_rpc::serve_ws_listener_scoped(
+    Ok(tokio::spawn(zeronium_rpc::serve_ws_listener_scoped(
         listener, service, tokens,
     )))
 }
@@ -1269,7 +1269,7 @@ pub async fn terminal_sign_in(auth: &Auth) -> Result<(), EngineError> {
             AuthState::NeedsOrganization { user } => {
                 if !interactive {
                     return Err(EngineError::Other(format!(
-                        "signed in as {} but no workspace is selected — run `zeron login` on this machine to pick one",
+                        "signed in as {} but no workspace is selected — run `zeronium login` on this machine to pick one",
                         user.email
                     )));
                 }
@@ -1281,12 +1281,12 @@ pub async fn terminal_sign_in(auth: &Auth) -> Result<(), EngineError> {
             AuthState::SignedOut => {
                 if !interactive {
                     return Err(EngineError::Other(
-                        "not signed in — run `zeron login` on this machine first".into(),
+                        "not signed in — run `zeronium login` on this machine first".into(),
                     ));
                 }
                 if stdin_reader.is_none() {
                     let url = auth.start_headless_sign_in();
-                    println!("Sign in to Zeron:\n\n  {url}\n");
+                    println!("Sign in to Zeronium:\n\n  {url}\n");
                     println!("Then paste the code shown in the browser here and press enter.");
                     let auth = auth.clone();
                     stdin_reader = Some(tokio::spawn(async move {
@@ -1338,7 +1338,7 @@ async fn run_org_onboarding(auth: Auth) {
         Ok(orgs) => orgs,
         Err(err) => {
             println!(
-                "Could not list workspaces ({err}) — create or select one from the Zeron UI to continue."
+                "Could not list workspaces ({err}) — create or select one from the Zeronium UI to continue."
             );
             return;
         }
@@ -1399,7 +1399,7 @@ async fn run_org_onboarding(auth: Auth) {
 fn local_device_name(device_id: &str) -> String {
     select_local_device_name(
         [
-            std::env::var("ZERON_DEVICE_NAME").ok(),
+            std::env::var("ZERONIUM_DEVICE_NAME").ok(),
             native_friendly_device_name(),
             std::env::var("HOSTNAME").ok(),
             gethostname::gethostname().into_string().ok(),

@@ -20,6 +20,7 @@ export type Session = {
 	agent: Mark.Name?,
 	project: string?,
 	project_id: string?,
+	seed: string?,
 	hue: string?,
 	src: string?,
 	emoji: string?,
@@ -37,6 +38,7 @@ export type Item = {
 	icon: Icon.Name?,
 	mark: Mark.Name?,
 	hue: string?,
+	seed: string?,
 	src: string?,
 	emoji: string?,
 	project: string?,
@@ -100,7 +102,7 @@ local GROW: TweenOptions = { duration = 140, ease = "out(3)" }
 local SLIDE_MS, SLIDE_EASE = 140, "outQuint"
 
 local function gap(): number
-	return (ui.theme.get("zeron.list.gap") :: number?) or 2
+	return (ui.theme.get("zeronium.list.gap") :: number?) or 2
 end
 
 local SCOPES = {
@@ -454,9 +456,9 @@ local function marked(text: string, at: { number }?, style: TextStyle): Node
 			table.insert(rich, ui.span {
 				piece,
 				literal = true,
-				color = "$zeron.match.ink",
+				color = "$zeronium.match.ink",
 				weight = "$font.weight.semibold" :: any,
-				bg = "$zeron.match.wash",
+				bg = "$zeronium.match.wash",
 				radius = 3,
 				padding = { 0, 1 },
 			})
@@ -494,10 +496,10 @@ local scope_chip = ui.variants {
 	variants = {
 		chosen = {
 			[true] = {
-				bg = "$zeron.menu.selected",
+				bg = "$zeronium.menu.selected",
 				color = "$text.primary",
-				hover = { bg = "$zeron.menu.selected" },
-				active = { bg = "$zeron.menu.selected" },
+				hover = { bg = "$zeronium.menu.selected" },
+				active = { bg = "$zeronium.menu.selected" },
 			},
 			[false] = {
 				bg = "#00000000",
@@ -514,13 +516,13 @@ local rule = Menu.Rule
 
 local function pr_badge(pr: { number: number, state: ("open" | "merged" | "closed" | "draft")? }): Node
 	local state = pr.state or "open"
-	local hue = `$zeron.pr.{state}`
+	local hue = `$zeronium.pr.{state}`
 	return ui.row {
 		shrink = 0,
 		relative = true,
 		h = 16,
 		px = "$space.1",
-		gap = "$zeron.space.hair",
+		gap = "$zeronium.space.hair",
 		items = "center",
 		rounded = "$radius.sm",
 		label = locale.t("ds.command_palette.pr", { n = tostring(pr.number), state = state }),
@@ -1257,7 +1259,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 					return control.text(props.root.title) or ""
 				end,
 				literal = true,
-				pl = "$zeron.space.tight",
+				pl = "$zeronium.space.tight",
 				pr = "$space.1",
 				text_size = "$font.size.sm",
 				weight = "$font.weight.medium",
@@ -1279,15 +1281,15 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 				tooltip = locale.s("ds.command_palette.back_tip"),
 				tooltip_delay = 500,
 				h = 24,
-				pl = "$zeron.space.tight",
+				pl = "$zeronium.space.tight",
 				pr = "$space.2",
 				gap = "$space.1",
 				items = "center",
 				rounded = "$radius.lg",
-				bg = "$zeron.secondary.bg",
+				bg = "$zeronium.secondary.bg",
 				color = "$text.primary",
-				hover = { bg = "$zeron.secondary.hover" },
-				active = { bg = "$zeron.secondary.active" },
+				hover = { bg = "$zeronium.secondary.hover" },
+				active = { bg = "$zeronium.secondary.active" },
 				text_size = "$font.size.sm",
 				weight = "$font.weight.medium",
 				on_click = back,
@@ -1356,7 +1358,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 				tooltip_delay = 500,
 				h = 26,
 				px = "$space.2",
-				gap = "$zeron.space.tight",
+				gap = "$zeronium.space.tight",
 				items = "center",
 				rounded = "$radius.lg",
 				text_size = "$font.size.sm",
@@ -1381,7 +1383,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		h = SCOPES_H,
 		w_full = true,
 		px = "$space.1",
-		gap = "$zeron.space.hair",
+		gap = "$zeronium.space.hair",
 		items = "center",
 	}
 	for _, node in scopes do
@@ -1392,7 +1394,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		scope_items,
 		ui.row {
 			pr = "$space.2",
-			gap = "$zeron.space.tight",
+			gap = "$zeronium.space.tight",
 			items = "center",
 			Kbd { keys = "tab", tone = "quiet" },
 			ui.text { locale.t("ds.command_palette.next_scope"), text_size = "$font.size.xs", color = "$text.tertiary" },
@@ -1413,7 +1415,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 				then Mark { name = s.agent, size = 14, bare = true }
 				else ui.div { w = 5, h = 5, rounded = "$radius.full", bg = "$text.disabled" }
 		elseif item.hue or item.src or item.emoji then
-			inner = Tile { label = item.label, hue = item.hue, src = item.src, emoji = item.emoji, size = SLOT, project = item.project }
+			inner = Tile { label = item.label, hue = item.hue, seed = item.seed, src = item.src, emoji = item.emoji, size = SLOT, project = item.project }
 		elseif item.mark then
 			inner = Mark { name = item.mark, size = 14, bare = true }
 		elseif item.icon then
@@ -1439,7 +1441,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 				h = 16,
 				items = "center",
 				justify = "center",
-				color = `$zeron.status.{s.status}`,
+				color = `$zeronium.status.{s.status}`,
 				tooltip = k.long,
 				label = k.long,
 				if k.glyph then status.StatusIcon { kind = s.status, size = 14 } else status.StatusDot { kind = s.status, size = 6 },
@@ -1459,7 +1461,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 			px = "$space.1",
 			items = "center",
 			rounded = "$radius.sm",
-			bg = "$zeron.secondary.bg",
+			bg = "$zeronium.secondary.bg",
 			ui.text { text, literal = true, text_size = "$font.size.xs", color = "$text.tertiary" },
 		}
 	end
@@ -1486,7 +1488,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 				w_full = true,
 				h_full = true,
 				px = "$space.3",
-				pb = "$zeron.space.tight",
+				pb = "$zeronium.space.tight",
 				gap = "$space.2",
 				items = "end",
 				Text {
@@ -1537,8 +1539,8 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 					gap = "$space.2",
 					items = "center",
 					opacity = breath,
-					ui.div { w = SLOT, h = SLOT, shrink = 0, rounded = "$radius.sm", bg = "$zeron.secondary.bg" },
-					ui.div { w = widths[r.count or 1], h = 10, rounded = "$radius.sm", bg = "$zeron.secondary.bg" },
+					ui.div { w = SLOT, h = SLOT, shrink = 0, rounded = "$radius.sm", bg = "$zeronium.secondary.bg" },
+					ui.div { w = widths[r.count or 1], h = 10, rounded = "$radius.sm", bg = "$zeronium.secondary.bg" },
 				},
 			}
 		end
@@ -1588,7 +1590,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 					)
 				end
 				if s.project then
-					part(Tile { label = s.project, hue = s.hue, src = s.src, emoji = s.emoji, size = 12, project = s.project_id }, "project", s.project, s.branch == nil and s.device == nil)
+					part(Tile { label = s.project, hue = s.hue, seed = s.seed, src = s.src, emoji = s.emoji, size = 12, project = s.project_id }, "project", s.project, s.branch == nil and s.device == nil)
 				end
 				if s.branch then
 					part(ui.div { color = "$text.tertiary", Icon { name = "git-branch", size = 11 } }, "branch", s.branch, s.device == nil)
@@ -1605,7 +1607,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 				for _, node in line do
 					table.insert(line_row, node)
 				end
-				table.insert(content, ui.column { grow = 1, min_w = 0, gap = "$zeron.space.hair", ui.row(line_row), ui.row(detail_row) })
+				table.insert(content, ui.column { grow = 1, min_w = 0, gap = "$zeronium.space.hair", ui.row(line_row), ui.row(detail_row) })
 			else
 				table.insert(content, glyph(item))
 				table.insert(content, live(item.id, "label", item.label, { text_size = "$font.size.md", color = "$text.primary", grow = 1 }))
@@ -1660,7 +1662,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 					w_full = true,
 					h_full = true,
 					rounded = row_corner,
-					bg = "$zeron.menu.selected",
+					bg = "$zeronium.menu.selected",
 					border = 1,
 					border_color = "$border.subtle",
 				}
@@ -1803,7 +1805,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 	end
 	local function legend(keys: Node, what: string | () -> string, strong: boolean?): Node
 		return ui.row {
-			gap = "$zeron.space.tight",
+			gap = "$zeronium.space.tight",
 			items = "center",
 			shrink = 0,
 			keys,
@@ -1828,7 +1830,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		ui.div { grow = 1 },
 		ui.show(function(): boolean
 			return shown_rows:get() > 1
-		end, legend(ui.row { gap = "$zeron.space.hair", Kbd { keys = "up" }, Kbd { keys = "down" } }, function(): string
+		end, legend(ui.row { gap = "$zeronium.space.hair", Kbd { keys = "up" }, Kbd { keys = "down" } }, function(): string
 			return locale.s("ds.command_palette.navigate")
 		end)),
 		legend(Kbd { text = "esc" }, way_out),
@@ -1841,15 +1843,15 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		rounded = "$radius.xl",
 		overflow = "hidden",
 		bg = function()
-			return if material.see_through() then "$zeron.palette.tint" else "$zeron.palette.solid"
+			return if material.see_through() then "$zeronium.palette.tint" else "$zeronium.palette.solid"
 		end,
 		backdrop_blur = function()
-			return if material.see_through() then "$zeron.menu.blur" else 0
+			return if material.see_through() then "$zeronium.menu.blur" else 0
 		end,
 		border = 1,
 		border_color = "$border",
-		inset_shadow = "$zeron.highlight",
-		shadow = "$zeron.menu.shadow",
+		inset_shadow = "$zeronium.highlight",
+		shadow = "$zeronium.menu.shadow",
 		on_mount = function(el)
 			local opening: ElementParams = { opacity = { 0, 1 }, scale = { 0.97, 1 }, duration = OPEN.duration, ease = OPEN.ease }
 			anime.animate(el, motion.params(opening))

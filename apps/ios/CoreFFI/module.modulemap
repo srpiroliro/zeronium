@@ -1,5 +1,5 @@
-module zeron_coreFFI {
-    header "zeron_coreFFI.h"
+module zeronium_coreFFI {
+    header "zeronium_coreFFI.h"
     export *
     use "Darwin"
     use "_Builtin_stdbool"

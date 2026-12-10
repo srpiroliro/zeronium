@@ -1,4 +1,4 @@
--- Settings → Appearance: how Zeron looks on this Mac, the shell's own look (screens/shell/appearance: the scheme, which setup chose too; a new chat's wallpaper an
+-- Settings → Appearance: how Zeronium looks on this Mac, the shell's own look (screens/shell/appearance: the scheme, which setup chose too; a new chat's wallpaper an
 
 local ds = require("@ds")
 local material = require("@ds/material")
@@ -53,7 +53,7 @@ local function settings_rule(): Node
 		h = 1,
 		w_full = true,
 		shrink = 0,
-		bg = "$zeron.settings.rule",
+		bg = "$zeronium.settings.rule",
 		aria_hidden = true,
 	}
 end
@@ -124,7 +124,7 @@ local function thumbnail(): Node
 		overflow = "hidden",
 		border = 1,
 		border_color = "$border",
-		bg = "$zeron.secondary.bg",
+		bg = "$zeronium.secondary.bg",
 		ui.presence(function(): string
 			local image = appearance.image:get()
 			return if image then image.path else ""
@@ -183,7 +183,7 @@ local function adjust_dialog(): Node
 				relative = true,
 				rounded = "$radius.lg",
 				overflow = "hidden",
-				bg = "$zeron.secondary.bg",
+				bg = "$zeronium.secondary.bg",
 				cursor = "grab",
 				role = "img",
 				label = ui.t("settings.appearance.wallpaper.adjust.preview"),

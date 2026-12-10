@@ -127,7 +127,7 @@ function M.Heading(props: { label: string | Message | () -> string, trail: Node?
 	}
 end
 
-export type LaneGroup = { key: string, name: string, kind: "project" | "device", hue: string?, src: string?, emoji: string?, here: boolean?, cloud: boolean? }
+export type LaneGroup = { key: string, name: string, kind: "project" | "device", hue: string?, seed: string?, src: string?, emoji: string?, project: string?, here: boolean?, cloud: boolean? }
 export type Lane = {
 	id: string,
 	title: string,
@@ -136,7 +136,7 @@ export type Lane = {
 	at: number?,
 	created: number?,
 	corner: string?,
-	project: { id: string, name: string, hue: string?, src: string?, emoji: string? }?,
+	project: { id: string, name: string, hue: string?, seed: string?, src: string?, emoji: string? }?,
 	device: { id: string, name: string, here: boolean?, cloud: boolean? }?,
 	branch: string?,
 	detail: string?,
@@ -234,7 +234,7 @@ function M.Lanes(props: LanesProps): Node
 		if level == "project" then
 			local p = l.project
 			if p then
-				return { key = `{prefix}project:{p.id}`, name = p.name, kind = "project", hue = p.hue or "gray", src = p.src, emoji = p.emoji, project = p.id }
+				return { key = `{prefix}project:{p.id}`, name = p.name, kind = "project", hue = p.hue or "gray", seed = p.seed or p.id, src = p.src, emoji = p.emoji, project = p.id }
 			end
 			return { key = `{prefix}project:none`, name = locale.s("shell.sidebar.chats"), kind = "project", hue = "gray" }
 		end
@@ -665,6 +665,9 @@ function M.Lanes(props: LanesProps): Node
 					end,
 					lead = function(badge: () -> any): Node
 						if g.kind == "project" then
+							if g.project then
+								return SessionRow.tile(nil, badge, g.hue or "gray", g.src, g.emoji, g.project, g.seed or g.project, g.name)
+							end
 							return SessionRow.tile(ui.text {
 								string.upper(string.sub(g.name, 1, 1)),
 								text_size = "$font.size.xs",
@@ -720,13 +723,13 @@ function M.Lanes(props: LanesProps): Node
 				end,
 				title_lead = ui.presence(function(): string
 					local p = lane().project
-					return if p then `{p.name}\0{p.hue or ""}\0{p.src or ""}\0{p.emoji or ""}` else ""
+					return if p then `{p.name}\0{p.hue or ""}\0{p.seed or ""}\0{p.src or ""}\0{p.emoji or ""}` else ""
 				end, function(_key: string): Node
 					local p = lane().project
 					if not p then
 						return ui.div {}
 					end
-					return Tile { label = p.name, hue = p.hue, src = p.src, emoji = p.emoji, size = 16, project = p.id }
+					return Tile { label = p.name, hue = p.hue, seed = p.seed or p.id, src = p.src, emoji = p.emoji, size = 16, project = p.id }
 				end),
 				title_lead_shown = function(): boolean
 					return on("project_icon") and lane().project ~= nil and not SessionRow.groups_by(organize(), "project")
@@ -789,7 +792,7 @@ function M.Lanes(props: LanesProps): Node
 				if not (el and at) then
 					return
 				end
-				local menu_w = (ui.theme.get("zeron.menu.width") :: number?) or 232
+				local menu_w = (ui.theme.get("zeronium.menu.width") :: number?) or 232
 				local x, y, w, h = el.x or 0, el.y or 0, el.width or 0, el.height or 0
 				at(x + w - menu_w, y + h + 4)
 			end,
@@ -799,7 +802,7 @@ function M.Lanes(props: LanesProps): Node
 		id = props.id,
 		class = "panel-home-fold",
 		w_full = true,
-		gap = "$zeron.list.gap",
+		gap = "$zeronium.list.gap",
 		SessionRow.Section {
 			title = props.label :: any,
 			open = props.open,

@@ -1,4 +1,4 @@
-use zeron_harness::{Harness, OpencodeHarness};
+use zeronium_harness::{Harness, OpencodeHarness};
 
 #[tokio::main]
 async fn main() {

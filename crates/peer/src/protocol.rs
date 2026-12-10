@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use zeron_proto::PreviewService;
+use zeronium_proto::PreviewService;
 
 use crate::routes::PeerRoute;
 

@@ -9,7 +9,7 @@ mod types;
 
 use std::sync::Arc;
 
-use zeron_client as zc;
+use zeronium_client as zc;
 
 pub use session::*;
 pub use types::*;
@@ -664,6 +664,11 @@ pub fn project_color_index(space_path: String) -> u32 {
 #[uniffi::export]
 pub fn project_color_count() -> u32 {
     zc::workspace::PROJECT_COLOR_COUNT
+}
+
+#[uniffi::export]
+pub fn project_truchet_tile(seed: String, hue: Option<String>) -> TruchetTile {
+    zeronium_proto::truchet_tile(&seed, hue.as_deref()).into()
 }
 
 #[uniffi::export]

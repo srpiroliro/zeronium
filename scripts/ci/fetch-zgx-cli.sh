@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Fetch prebuilt zgx CLI from https://ci-cache.zeron.sh/tools/, falling back to
+# Fetch prebuilt zgx CLI from https://ci-cache.zeronium.sh/tools/, falling back to
 # building from the rev pinned in apps/zgx/Cargo.toml (and uploading to R2 when
 # CI_CACHE_WRITE_TOKEN is set on main).
 

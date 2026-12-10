@@ -7,8 +7,8 @@ use std::time::Duration;
 use futures::StreamExt;
 use tokio::sync::{mpsc, oneshot};
 
-use zeron_harness::{AcpHarness, CancellationToken, Harness, RunControls, SteerMessage};
-use zeron_proto::{
+use zeronium_harness::{AcpHarness, CancellationToken, Harness, RunControls, SteerMessage};
+use zeronium_proto::{
     AgentEvent, DoneStatus, RunRequest, SandboxLevel, UserInputAnswer, UserInputQuestion,
 };
 
@@ -17,7 +17,7 @@ const QUIET_MS: u64 = 1200;
 fn init_env() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        unsafe { std::env::set_var("ZERON_ACP_QUIET_SETTLE_MS", QUIET_MS.to_string()) };
+        unsafe { std::env::set_var("ZERONIUM_ACP_QUIET_SETTLE_MS", QUIET_MS.to_string()) };
     });
 }
 
@@ -48,7 +48,7 @@ fn request(prompt: &str) -> RunRequest {
         access: Default::default(),
         plan: false,
         code_mode: false,
-        zeron_mcp_only: false,
+        zeronium_mcp_only: false,
         attachments: Vec::new(),
         worktree: None,
         resume: None,
@@ -87,7 +87,7 @@ fn controls() -> (RunControls, mpsc::Sender<SteerMessage>, CancellationToken) {
 async fn collect_until_done(
     stream: &mut futures::stream::BoxStream<
         'static,
-        Result<AgentEvent, zeron_harness::HarnessError>,
+        Result<AgentEvent, zeronium_harness::HarnessError>,
     >,
 ) -> Vec<AgentEvent> {
     tokio::time::timeout(Duration::from_secs(15), async {

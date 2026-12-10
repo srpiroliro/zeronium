@@ -1,11 +1,11 @@
 //! Direct P2P mesh coordinator inside `zeron-engine`.
 //!
-//! Bridges `zeron_peer::PeerNode` (mTLS QUIC + TLS/TCP fallback, multi-route failover,
+//! Bridges `zeronium_peer::PeerNode` (mTLS QUIC + TLS/TCP fallback, multi-route failover,
 //! pairing) with every engine subsystem:
-//! - `StreamKind::Rpc`      -> `zeron_rpc::serve_peer_rpc_stream` (direct RPC forwarding)
+//! - `StreamKind::Rpc`      -> `zeronium_rpc::serve_peer_rpc_stream` (direct RPC forwarding)
 //! - `StreamKind::Registry` -> pairwise HLC `RegistryDoc` CRDT sync (`WorkspaceHost`)
 //! - `StreamKind::Doc`      -> bidirectional Loro `SessionDoc` VV delta sync (`DocHost`)
-//! - `StreamKind::Terminal` -> direct `zeron_term_link::link::serve` PTY streams (`Terminals`)
+//! - `StreamKind::Terminal` -> direct `zeronium_term_link::link::serve` PTY streams (`Terminals`)
 //! - `StreamKind::Preview`  -> direct companion HTTP/WS preview tunnels (`PreviewService`)
 //! - `StreamKind::Blob`     -> direct large tool-output sidecar fetches (`DocHost`)
 
@@ -18,9 +18,9 @@ use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 
-use zeron_peer::stream::{FrameReader, read_frame, write_frame};
-use zeron_peer::{PeerEvent, PeerNode, PeerStream, StreamKind};
-use zeron_rpc::RpcService;
+use zeronium_peer::stream::{FrameReader, read_frame, write_frame};
+use zeronium_peer::{PeerEvent, PeerNode, PeerStream, StreamKind};
+use zeronium_rpc::RpcService;
 
 use crate::doc_host::DocHost;
 use crate::terminals::Terminals;
@@ -43,14 +43,14 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 #[serde(tag = "t", rename_all = "camelCase")]
 enum RegistrySyncMsg {
     Digest { clocks: HashMap<String, String> },
-    Ops { ops: Vec<zeron_doc::RowOp> },
+    Ops { ops: Vec<zeronium_doc::RowOp> },
 }
 
-fn row_op_key(op: &zeron_doc::RowOp) -> String {
+fn row_op_key(op: &zeronium_doc::RowOp) -> String {
     format!("{}\0{}", op.kind, op.id)
 }
 
-fn row_op_max_clock(op: &zeron_doc::RowOp) -> String {
+fn row_op_max_clock(op: &zeronium_doc::RowOp) -> String {
     let mut best = op.hlc.as_str();
     if let Some(clocks) = &op.clocks {
         for c in clocks.values() {
@@ -72,7 +72,7 @@ fn merge_peer_clock(known: &mut HashMap<String, String>, key: String, clock: Str
     }
 }
 
-fn record_ops_in_known(known: &mut HashMap<String, String>, ops: &[zeron_doc::RowOp]) {
+fn record_ops_in_known(known: &mut HashMap<String, String>, ops: &[zeronium_doc::RowOp]) {
     for op in ops {
         merge_peer_clock(known, row_op_key(op), row_op_max_clock(op));
     }
@@ -82,7 +82,7 @@ struct PeerMeshInner {
     node: PeerNode,
     workspace: WorkspaceHost,
     doc_host: DocHost,
-    previews: zeron_preview::PreviewService,
+    previews: zeronium_preview::PreviewService,
     terminals: Terminals,
     rpc_service: Arc<dyn RpcService>,
     stop: CancellationToken,
@@ -101,7 +101,7 @@ impl PeerMesh {
         node: PeerNode,
         workspace: WorkspaceHost,
         doc_host: DocHost,
-        previews: zeron_preview::PreviewService,
+        previews: zeronium_preview::PreviewService,
         terminals: Terminals,
         rpc_service: Arc<dyn RpcService>,
     ) -> Self {
@@ -162,8 +162,8 @@ impl PeerMesh {
             let node_wake = node.clone();
             let stop = mesh.inner.stop.child_token();
             tokio::spawn(async move {
-                let mut wake = zeron_sync::wake::subscribe();
-                let mut online = zeron_sync::wake::subscribe_online();
+                let mut wake = zeronium_sync::wake::subscribe();
+                let mut online = zeronium_sync::wake::subscribe_online();
                 loop {
                     tokio::select! {
                         _ = stop.cancelled() => break,
@@ -304,7 +304,7 @@ impl PeerMesh {
             StreamKind::Rpc => {
                 let rpc = self.inner.rpc_service.clone();
                 tokio::spawn(async move {
-                    zeron_rpc::serve_peer_rpc_stream(rpc, peer_id, stream).await;
+                    zeronium_rpc::serve_peer_rpc_stream(rpc, peer_id, stream).await;
                 });
             }
             StreamKind::Registry => {
@@ -316,7 +316,7 @@ impl PeerMesh {
             StreamKind::Terminal => {
                 let terminals = self.inner.terminals.clone();
                 tokio::spawn(async move {
-                    zeron_term_link::link::serve(terminals, tag, stream).await;
+                    zeronium_term_link::link::serve(terminals, tag, stream).await;
                 });
             }
             StreamKind::Preview => {

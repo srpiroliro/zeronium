@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Restore or save ~/Library/Caches/zgx-ghostty in Cloudflare R2 (ci-cache.zeron.sh/blobs)
+# Restore or save ~/Library/Caches/zgx-ghostty in Cloudflare R2 (ci-cache.zeronium.sh/blobs)
 # so this ~485 MB cache never counts against GitHub's 10 GB Actions cache limit.
 
 mode="${1:-}"

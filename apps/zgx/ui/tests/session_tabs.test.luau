@@ -342,7 +342,7 @@ local function split(app: any, chats: { string })
 	app:frames(30)
 end
 
-local function letter(app: any, tab: string, at: number): string?
+local function tile_label(app: any, tab: string, at: number): string?
 	local line = (app:tree(`#session-tab-{tab}-tile-{at}`) :: string):match("[^\n]+") or ""
 	return line:match('"(.-)"')
 end
@@ -424,12 +424,12 @@ test("the pane focused comes to the front of the stack, the one before it behind
 	split(app, { "a1", "b1" })
 	open(app, "Fix the build")
 	app:frames(40)
-	expect(letter(app, "a1", 1)).to_be("A")
-	expect(letter(app, "a1", 2)).to_be("B")
+	expect(tile_label(app, "a1", 1)).to_be("Atlas")
+	expect(tile_label(app, "a1", 2)).to_be("Borealis")
 	open(app, "Ship the release")
 	app:frames(40)
-	expect(letter(app, "a1", 1)).to_be("B")
-	expect(letter(app, "a1", 2)).to_be("A")
+	expect(tile_label(app, "a1", 1)).to_be("Borealis")
+	expect(tile_label(app, "a1", 2)).to_be("Atlas")
 	expect(app:error()).to_be_nil()
 end)
 

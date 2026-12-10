@@ -6,13 +6,13 @@ use std::{
 };
 
 use serde_json::{Value as Json, json};
-use zeron_update::{Channel, InstallKind, UpdateBlocker, UpdateStatus, Updater};
+use zeronium_update::{Channel, InstallKind, UpdateBlocker, UpdateStatus, Updater};
 use zgx_desktop::{WindowContext, WindowFactory};
 use zgx_script::{ScriptHost, Shared, Value};
 
 use crate::engine::{self, rpc::Watch};
 
-pub const APP_VERSION: &str = env!("ZERON_APP_VERSION");
+pub const APP_VERSION: &str = env!("ZERONIUM_APP_VERSION");
 
 #[derive(Default)]
 struct About {
@@ -36,7 +36,7 @@ fn tokio() -> &'static tokio::runtime::Runtime {
     RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
-            .thread_name("zeron-update")
+            .thread_name("zeronium-update")
             .enable_all()
             .build()
             .expect("the update runtime")
@@ -74,7 +74,7 @@ struct Desktop {
 
 impl Desktop {
     fn start() -> Option<Rc<Self>> {
-        // Zeronium disables upstream zeron.sh auto-updates so builds are never overwritten (DIV-005).
+        // Zeronium disables upstream auto-updates so builds are never overwritten (DIV-005).
         None
     }
 
@@ -87,7 +87,7 @@ impl Desktop {
         let status = status.as_ref()?;
         let latest = status.update_available.then(|| status.latest_version.clone()).flatten()?;
         if let InstallKind::MacApp { bundle } = &self.install
-            && let Some(on_disk) = zeron_update::bundle_app_version(bundle)
+            && let Some(on_disk) = zeronium_update::bundle_app_version(bundle)
             && already_there(&on_disk, &latest, APP_VERSION)
         {
             return None;
@@ -128,7 +128,7 @@ impl Desktop {
         let me = self.clone();
         engine::get().spawn(async move {
             let staged = on_tokio(async move {
-                zeron_update::desktop::stage_offer(&edge, &data_dir, &install)
+                zeronium_update::desktop::stage_offer(&edge, &data_dir, &install)
                     .await
                     .map_err(|err| format!("{err:#}"))
             })
@@ -136,11 +136,11 @@ impl Desktop {
             .unwrap_or_else(|| Err("the download stopped".into()));
             *me.flow.borrow_mut() = match staged {
                 Ok((version, staged)) => {
-                    eprintln!("zeron-zgx: updates: {version} staged at {}", staged.display());
+                    eprintln!("zeronium-zgx: updates: {version} staged at {}", staged.display());
                     Flow::Ready { version, staged }
                 }
                 Err(message) => {
-                    eprintln!("zeron-zgx: updates: the download failed: {message}");
+                    eprintln!("zeronium-zgx: updates: the download failed: {message}");
                     Flow::Failed { version, message }
                 }
             };
@@ -172,22 +172,22 @@ impl Desktop {
         let Flow::Ready { version, staged } = self.flow.borrow().clone() else { return };
         match self.install.apply_desktop(&staged, false) {
             Ok(()) => {
-                eprintln!("zeron-zgx: updates: installed {version} on quit");
+                eprintln!("zeronium-zgx: updates: installed {version} on quit");
                 *self.flow.borrow_mut() = Flow::Installed;
             }
-            Err(error) => eprintln!("zeron-zgx: updates: installing {version} on quit failed: {error:#}"),
+            Err(error) => eprintln!("zeronium-zgx: updates: installing {version} on quit failed: {error:#}"),
         }
     }
 
     fn fields(&self, fields: &mut Vec<(&'static str, Value)>) {
         let status = self.status.borrow();
         let status = status.as_ref();
-        let channel = zeron_update::channel::read(&self.data_dir).channel;
+        let channel = zeronium_update::channel::read(&self.data_dir).channel;
         fields.push(("self_updating", Value::Bool(self.self_updating())));
         fields.push(("channels", Value::Bool(self.install.follows_channels())));
         fields.push(("channel", Value::from(channel.as_str())));
         if matches!(self.install, InstallKind::MacApp { .. }) {
-            fields.push(("beta_minimum", Value::from(zeron_update::channel::BETA_MINIMUM_MACOS)));
+            fields.push(("beta_minimum", Value::from(zeronium_update::channel::BETA_MINIMUM_MACOS)));
         }
         if let Some(note) = self.note.borrow().as_deref() {
             fields.push(("channel_note", Value::from(note)));
@@ -250,7 +250,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                 desktop.status_heard(status);
                 return Ok(Value::record([("latest", Value::from(latest.as_str())), ("available", Value::Bool(available))]));
             }
-            let manifest = on_tokio(async { zeron_update::fetch_latest_on(zeron_cli::DEFAULT_EDGE_URL, Channel::Stable).await })
+            let manifest = on_tokio(async { zeronium_update::fetch_latest_on(zeronium_cli::DEFAULT_EDGE_URL, Channel::Stable).await })
                 .await
                 .ok_or("failed")?
                 .map_err(|err| feed_outcome(&format!("{err:#}")))?;
@@ -267,12 +267,12 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             let desktop = a.desktop.borrow().clone();
             if let Some(desktop) = desktop {
                 if let Some(why) = desktop.status.borrow().as_ref().and_then(|s| s.held.clone()) {
-                    eprintln!("zeron-zgx: updates: held: {why}");
+                    eprintln!("zeronium-zgx: updates: held: {why}");
                     return Err("held".to_string());
                 }
                 let moved_on = moved_on_to(&a.status.borrow(), APP_VERSION);
                 if let (Some(version), InstallKind::MacApp { bundle }) = (moved_on, &desktop.install) {
-                    zeron_update::relaunch_after_exit(std::path::Path::new("/usr/bin/open"), bundle);
+                    zeronium_update::relaunch_after_exit(std::path::Path::new("/usr/bin/open"), bundle);
                     if let Some(windows) = a.windows.borrow().as_ref() {
                         windows.quit();
                     }
@@ -280,7 +280,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                 }
                 if matches!(*desktop.flow.borrow(), Flow::Ready { .. }) {
                     let version = desktop.install_for_restart().map_err(|message| {
-                        eprintln!("zeron-zgx: updates: install failed: {message}");
+                        eprintln!("zeronium-zgx: updates: install failed: {message}");
                         publish();
                         "failed".to_string()
                     })?;
@@ -291,7 +291,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                         let done = stopped.clone();
                         engine.spawn(async move {
                             if let Err(error) = engine::get().stop().await {
-                                eprintln!("zeron-zgx: updates: the engine didn't stop: {error}");
+                                eprintln!("zeronium-zgx: updates: the engine didn't stop: {error}");
                             }
                             done.set(true);
                         });
@@ -322,7 +322,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     host.action("about.channel", move |beta| {
         let Some(desktop) = a.desktop.borrow().clone() else { return };
         *desktop.note.borrow_mut() = None;
-        match zeron_update::desktop::choose_channel(&desktop.data_dir, beta.truthy()) {
+        match zeronium_update::desktop::choose_channel(&desktop.data_dir, beta.truthy()) {
             Ok(_) => {
                 if matches!(*desktop.flow.borrow(), Flow::Ready { .. } | Flow::Failed { .. }) {
                     *desktop.flow.borrow_mut() = Flow::Idle;
@@ -384,13 +384,13 @@ fn start(about: &Rc<About>) {
 }
 
 fn already_there(on_disk: &str, offered: &str, open: &str) -> bool {
-    on_disk != open && !zeron_update::version_newer(offered, on_disk)
+    on_disk != open && !zeronium_update::version_newer(offered, on_disk)
 }
 
 fn moved_on_to(status: &Json, app_version: &str) -> Option<String> {
     let update = &status["update"];
     let target = update["targetVersion"].as_str()?;
-    (update["state"].as_str() == Some("updated") && zeron_update::version_newer(target, app_version))
+    (update["state"].as_str() == Some("updated") && zeronium_update::version_newer(target, app_version))
         .then(|| target.to_owned())
 }
 
@@ -406,7 +406,7 @@ impl About {
         let theirs = self.status.borrow()["latestVersion"].as_str().map(String::from);
         let ours = self.checked.borrow().as_ref().map(|(v, _)| v.clone());
         match (theirs, ours) {
-            (Some(a), Some(b)) => Some(if zeron_update::version_newer(&b, &a) { b } else { a }),
+            (Some(a), Some(b)) => Some(if zeronium_update::version_newer(&b, &a) { b } else { a }),
             (a, b) => a.or(b),
         }
     }
@@ -416,7 +416,7 @@ impl About {
             return desktop.available().is_some();
         }
         match (self.latest(), self.engine_version()) {
-            (Some(latest), Some(current)) => zeron_update::version_newer(&latest, &current),
+            (Some(latest), Some(current)) => zeronium_update::version_newer(&latest, &current),
             _ => self.status.borrow()["updateAvailable"].as_bool().unwrap_or(false),
         }
     }

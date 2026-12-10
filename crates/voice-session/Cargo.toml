@@ -1,14 +1,14 @@
 [package]
-name = "zeron-voice-session"
+name = "zeronium-voice-session"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
-zeron-proto.workspace = true
-zeron-orb.workspace = true
-zeron-rpc.workspace = true
+zeronium-proto.workspace = true
+zeronium-orb.workspace = true
+zeronium-rpc.workspace = true
 async-trait.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

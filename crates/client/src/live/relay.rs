@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
-use zeron_proto::CheckoutChangeRequestStatus;
-use zeron_rpc::{LinkCache, LinkCacheConfig, PeerLiveness, RpcError, methods};
+use zeronium_proto::CheckoutChangeRequestStatus;
+use zeronium_rpc::{LinkCache, LinkCacheConfig, PeerLiveness, RpcError, methods};
 
 use super::{Bearer, b64};
 use crate::client::ClientInner;
@@ -58,13 +58,13 @@ impl Relay {
     pub(crate) async fn voice_transport(
         &self,
         device_id: &str,
-    ) -> Result<Arc<zeron_voice_session::RpcTransport>> {
+    ) -> Result<Arc<zeronium_voice_session::RpcTransport>> {
         let client = self
             .links
             .client(device_id)
             .await
             .map_err(|e| map_rpc(device_id, methods::VOICE_CAPABILITIES_V2, e))?;
-        Ok(Arc::new(zeron_voice_session::RpcTransport {
+        Ok(Arc::new(zeronium_voice_session::RpcTransport {
             client,
             host: device_id.into(),
         }))
@@ -107,7 +107,7 @@ impl Relay {
         }
     }
 
-    pub(crate) fn from_peer_node(node: zeron_peer::PeerNode) -> Self {
+    pub(crate) fn from_peer_node(node: zeronium_peer::PeerNode) -> Self {
         let links = {
             let _runtime = crate::runtime::handle().enter();
             LinkCache::from_peer_node(node)
@@ -170,7 +170,7 @@ impl Relay {
         device_id: &str,
         method: &str,
         params: Value,
-    ) -> Result<zeron_rpc::RpcSubscription> {
+    ) -> Result<zeronium_rpc::RpcSubscription> {
         let client = self
             .links
             .client(device_id)

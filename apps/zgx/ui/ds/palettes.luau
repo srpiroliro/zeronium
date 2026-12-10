@@ -26,7 +26,7 @@ export type Slots = { dark: Palette?, light: Palette? }
 
 export type Fix = { role: string, from: string, to: string, min: number }
 
-local OWN = { ["zeron-dark"] = true, ["zeron-light"] = true }
+local OWN = { ["zeronium-dark"] = true, ["zeronium-light"] = true }
 
 local library: State<any>? = nil
 function M.library(): State<any>
@@ -218,7 +218,7 @@ function M.tokens(p: Palette): ({ [string]: any }?, { Fix })
 
 	local tint = a(bg, pick(0.8, 0.72))
 	local out: { [string]: any } = {
-		["zeron.window"] = bg,
+		["zeronium.window"] = bg,
 		background = tint,
 		["glass.tint"] = tint,
 		["popover.bg"] = pick(M.mix(raised, card, 0.25), card),
@@ -236,111 +236,111 @@ function M.tokens(p: Palette): ({ [string]: any }?, { Fix })
 		hover = a(text, 0.05),
 		pressed = a(text, pick(0.09, 0.08)),
 		["selection.item"] = a(text, pick(0.1, 0.07)),
-		["zeron.edge"] = a(text, pick(0.05, 0.18)),
-		["zeron.well.edge"] = a(text, pick(0.09, 0.07)),
+		["zeronium.edge"] = a(text, pick(0.05, 0.18)),
+		["zeronium.well.edge"] = a(text, pick(0.09, 0.07)),
 		accent = fill.accent,
 		["accent.hover"] = M.mix(fill.accent, pick(WHITE, BLACK), pick(0.12, 0.1)),
 		["accent.text"] = M.on(fill.accent),
-		["zeron.accent.active"] = M.mix(fill.accent, BLACK, 0.15),
-		["zeron.accents.default"] = fill.accent,
+		["zeronium.accent.active"] = M.mix(fill.accent, BLACK, 0.15),
+		["zeronium.accents.default"] = fill.accent,
 		selection = pick("alpha({accent}, 0.35)", "alpha({accent}, 0.24)"),
 		["focus.ring"] = "alpha({accent}, 0.6)",
 		danger = fill.danger,
 		warning = fill.warning,
 		success = fill.success,
 		info = fill.info,
-		["zeron.selected.bg"] = pick(a(text, 0.11), a(card, 0.92)),
-		["zeron.selected.ring"] = a(text, pick(0.08, 0.2)),
-		["zeron.selected.flat.bg"] = a(text, pick(0.14, 0.07)),
-		["zeron.segmented.thumb"] = pick(a(text, 0.14), a(card, 0.55)),
-		["zeron.menu.tint"] = a(shell, pick(0.65, 0.45)),
-		["zeron.menu.solid"] = menu,
-		["zeron.menu.selected"] = a(text, pick(0.09, 0.06)),
-		["zeron.composer.tint"] = pick(a(shell, 0.35), a(card, 0.55)),
-		["zeron.composer.solid"] = pick(M.mix(card, raised, 0.18), card),
-		["zeron.composer.edge"] = a(text, pick(0.09, 0.12)),
-		["zeron.island.tint"] = a(menu, pick(0.75, 0.45)),
-		["zeron.panel.tint"] = a(bg, 0.4),
-		["zeron.field.glass"] = pick(a(text, 0.06), a(card, 0.35)),
-		["zeron.field.glass_hover"] = pick(a(text, 0.1), a(card, 0.8)),
-		["zeron.sidebar.tint"] = a(text, 0.05),
-		["zeron.tab.selected"] = a(text, 0.1),
-		["zeron.tab.hover"] = a(text, 0.06),
-		["zeron.settings.tint"] = a(text, 0.045),
-		["zeron.settings.note"] = a(text, 0.035),
-		["zeron.settings.comment"] = a(text, 0.05),
-		["zeron.bar.ink"] = muted,
-		["zeron.bar.hover"] = a(text, pick(0.11, 0.06)),
-		["zeron.bar.pressed"] = a(text, pick(0.16, 0.1)),
+		["zeronium.selected.bg"] = pick(a(text, 0.11), a(card, 0.92)),
+		["zeronium.selected.ring"] = a(text, pick(0.08, 0.2)),
+		["zeronium.selected.flat.bg"] = a(text, pick(0.14, 0.07)),
+		["zeronium.segmented.thumb"] = pick(a(text, 0.14), a(card, 0.55)),
+		["zeronium.menu.tint"] = a(shell, pick(0.65, 0.45)),
+		["zeronium.menu.solid"] = menu,
+		["zeronium.menu.selected"] = a(text, pick(0.09, 0.06)),
+		["zeronium.composer.tint"] = pick(a(shell, 0.35), a(card, 0.55)),
+		["zeronium.composer.solid"] = pick(M.mix(card, raised, 0.18), card),
+		["zeronium.composer.edge"] = a(text, pick(0.09, 0.12)),
+		["zeronium.island.tint"] = a(menu, pick(0.75, 0.45)),
+		["zeronium.panel.tint"] = a(bg, 0.4),
+		["zeronium.field.glass"] = pick(a(text, 0.06), a(card, 0.35)),
+		["zeronium.field.glass_hover"] = pick(a(text, 0.1), a(card, 0.8)),
+		["zeronium.sidebar.tint"] = a(text, 0.05),
+		["zeronium.tab.selected"] = a(text, 0.1),
+		["zeronium.tab.hover"] = a(text, 0.06),
+		["zeronium.settings.tint"] = a(text, 0.045),
+		["zeronium.settings.note"] = a(text, 0.035),
+		["zeronium.settings.comment"] = a(text, 0.05),
+		["zeronium.bar.ink"] = muted,
+		["zeronium.bar.hover"] = a(text, pick(0.11, 0.06)),
+		["zeronium.bar.pressed"] = a(text, pick(0.16, 0.1)),
 		["caption.pressed"] = a(text, pick(0.08, 0.04)),
-		["zeron.primary.bg"] = text,
-		["zeron.primary.hover"] = M.mix(text, pick(WHITE, BLACK), 0.15),
-		["zeron.primary.active"] = M.mix(text, pick(BLACK, WHITE), 0.12),
-		["zeron.primary.text"] = bg,
-		["zeron.secondary.bg"] = a(text, pick(0.08, 0.05)),
-		["zeron.secondary.hover"] = a(text, pick(0.12, 0.08)),
-		["zeron.secondary.active"] = a(text, pick(0.16, 0.11)),
-		["zeron.destructive.bg"] = fill.danger,
-		["zeron.destructive.hover"] = M.mix(fill.danger, pick(WHITE, BLACK), 0.1),
-		["zeron.destructive.active"] = M.mix(fill.danger, BLACK, 0.15),
-		["zeron.destructive.text"] = M.on(fill.danger),
-		["zeron.switch.track"] = a(text, pick(0.14, 0.09)),
-		["zeron.field.edge"] = a(text, pick(0.08, 0.12)),
-		["zeron.field.edge_hover"] = a(text, pick(0.15, 0.22)),
-		["zeron.check.edge"] = a(text, 0.22),
-		["zeron.lightbox.scrim"] = pick(a(M.mix(shell, BLACK, 0.4), 0.88), a(bg, 0.92)),
-		["zeron.diff.added"] = ink.success,
-		["zeron.diff.removed"] = ink.danger,
-		["zeron.git.modified"] = ink.warning,
-		["zeron.git.added"] = ink.success,
-		["zeron.git.untracked"] = ink.success,
-		["zeron.git.renamed"] = ink.accent,
-		["zeron.git.deleted"] = ink.danger,
-		["zeron.git.conflict"] = ink.danger,
-		["zeron.pr.open"] = ink.success,
-		["zeron.pr.merged"] = ink.accent,
-		["zeron.pr.closed"] = ink.danger,
-		["zeron.pr.draft"] = faint,
-		["zeron.review.approved"] = ink.success,
-		["zeron.review.changes"] = ink.danger,
-		["zeron.review.pending"] = ink.warning,
-		["zeron.checks.passing"] = ink.success,
-		["zeron.checks.failing"] = ink.danger,
-		["zeron.checks.running"] = ink.warning,
-		["zeron.syntax.text"] = text,
-		["zeron.syntax.quote"] = muted,
-		["zeron.syntax.meta"] = muted,
-		["zeron.syntax.inserted"] = ink.success,
-		["zeron.syntax.deleted"] = ink.danger,
+		["zeronium.primary.bg"] = text,
+		["zeronium.primary.hover"] = M.mix(text, pick(WHITE, BLACK), 0.15),
+		["zeronium.primary.active"] = M.mix(text, pick(BLACK, WHITE), 0.12),
+		["zeronium.primary.text"] = bg,
+		["zeronium.secondary.bg"] = a(text, pick(0.08, 0.05)),
+		["zeronium.secondary.hover"] = a(text, pick(0.12, 0.08)),
+		["zeronium.secondary.active"] = a(text, pick(0.16, 0.11)),
+		["zeronium.destructive.bg"] = fill.danger,
+		["zeronium.destructive.hover"] = M.mix(fill.danger, pick(WHITE, BLACK), 0.1),
+		["zeronium.destructive.active"] = M.mix(fill.danger, BLACK, 0.15),
+		["zeronium.destructive.text"] = M.on(fill.danger),
+		["zeronium.switch.track"] = a(text, pick(0.14, 0.09)),
+		["zeronium.field.edge"] = a(text, pick(0.08, 0.12)),
+		["zeronium.field.edge_hover"] = a(text, pick(0.15, 0.22)),
+		["zeronium.check.edge"] = a(text, 0.22),
+		["zeronium.lightbox.scrim"] = pick(a(M.mix(shell, BLACK, 0.4), 0.88), a(bg, 0.92)),
+		["zeronium.diff.added"] = ink.success,
+		["zeronium.diff.removed"] = ink.danger,
+		["zeronium.git.modified"] = ink.warning,
+		["zeronium.git.added"] = ink.success,
+		["zeronium.git.untracked"] = ink.success,
+		["zeronium.git.renamed"] = ink.accent,
+		["zeronium.git.deleted"] = ink.danger,
+		["zeronium.git.conflict"] = ink.danger,
+		["zeronium.pr.open"] = ink.success,
+		["zeronium.pr.merged"] = ink.accent,
+		["zeronium.pr.closed"] = ink.danger,
+		["zeronium.pr.draft"] = faint,
+		["zeronium.review.approved"] = ink.success,
+		["zeronium.review.changes"] = ink.danger,
+		["zeronium.review.pending"] = ink.warning,
+		["zeronium.checks.passing"] = ink.success,
+		["zeronium.checks.failing"] = ink.danger,
+		["zeronium.checks.running"] = ink.warning,
+		["zeronium.syntax.text"] = text,
+		["zeronium.syntax.quote"] = muted,
+		["zeronium.syntax.meta"] = muted,
+		["zeronium.syntax.inserted"] = ink.success,
+		["zeronium.syntax.deleted"] = ink.danger,
 	}
 	if not dark then
-		out["zeron.field.bg"] = a(card, 0.6)
-		out["zeron.field.hover"] = a(card, 0.8)
-		out["zeron.check.bg"] = a(card, 0.8)
+		out["zeronium.field.bg"] = a(card, 0.6)
+		out["zeronium.field.hover"] = a(card, 0.8)
+		out["zeronium.check.bg"] = a(card, 0.8)
 	end
 	for tone, c in fill do
-		out[`zeron.tone.{tone}.ink`] = ink[tone]
-		out[`zeron.tone.{tone}.wash`] = a(c, pick(0.14, 0.1))
-		out[`zeron.tone.{tone}.edge`] = a(c, pick(0.3, 0.26))
+		out[`zeronium.tone.{tone}.ink`] = ink[tone]
+		out[`zeronium.tone.{tone}.wash`] = a(c, pick(0.14, 0.1))
+		out[`zeronium.tone.{tone}.edge`] = a(c, pick(0.3, 0.26))
 	end
 	for state, tone in STATUS do
-		out[`zeron.status.{state}`] = ink[tone]
-		out[`zeron.status.dot.{state}`] = ink[tone]
+		out[`zeronium.status.{state}`] = ink[tone]
+		out[`zeronium.status.dot.{state}`] = ink[tone]
 	end
 	for i, names in SYNTAX do
 		local color = p.syntax[i]
 		if color and #names > 0 then
 			local min = if QUIET[i] then 3 else 4.5
-			local legible = ensure(`zeron.syntax.{names[1]}`, color, code, min)
+			local legible = ensure(`zeronium.syntax.{names[1]}`, color, code, min)
 			for _, name in names do
-				out[`zeron.syntax.{name}`] = legible
+				out[`zeronium.syntax.{name}`] = legible
 			end
 		end
 	end
 	for name, i in SERIES do
 		local color = ansi[if dark then i + 8 else i]
 		if color then
-			out[`zeron.visual.series.{name}`] = ensure(`zeron.visual.series.{name}`, color, { bg }, 3)
+			out[`zeronium.visual.series.{name}`] = ensure(`zeronium.visual.series.{name}`, color, { bg }, 3)
 		end
 	end
 	terminal(out, p, dark, surfaces, card, text, fill.accent, ensure)
@@ -383,7 +383,7 @@ function M.wear(slots: Slots?): { dark: string, light: string }
 	for _, kind: any in { "dark", "light" } do
 		local p = if slots then (slots :: any)[kind] :: Palette? else nil
 		if slots and p == nil then
-			p = M.find(`zeron-{kind}`)
+			p = M.find(`zeronium-{kind}`)
 		end
 		local said = signature(p)
 		if worn[kind] ~= said then
@@ -397,7 +397,7 @@ function M.wear(slots: Slots?): { dark: string, light: string }
 			ui.theme.register {
 				name = (M.scheme :: any)[kind],
 				type = kind,
-				extends = `zeron-{kind}`,
+				extends = `zeronium-{kind}`,
 				tokens = tokens,
 			}
 		end

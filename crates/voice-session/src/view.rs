@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
-use zeron_orb::OrbState;
-use zeron_proto::voice::*;
+use zeronium_orb::OrbState;
+use zeronium_proto::voice::*;
 
 pub fn orb_state(phase: VoicePhase, snapshot: Option<&VoiceSnapshot>) -> OrbState {
     if matches!(

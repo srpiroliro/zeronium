@@ -8368,7 +8368,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "zeron"
+name = "zeronium"
 version = "0.3.29"
 dependencies = [
  "anyhow",
@@ -8386,18 +8386,18 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "windows-sys 0.61.2",
- "zeron-cli",
- "zeron-engine",
- "zeron-mcp",
- "zeron-notify",
- "zeron-proto",
- "zeron-rpc",
- "zeron-sync",
- "zeron-update",
+ "zeronium-cli",
+ "zeronium-engine",
+ "zeronium-mcp",
+ "zeronium-notify",
+ "zeronium-proto",
+ "zeronium-rpc",
+ "zeronium-sync",
+ "zeronium-update",
 ]
 
 [[package]]
-name = "zeron-audio"
+name = "zeronium-audio"
 version = "0.3.29"
 dependencies = [
  "base64 0.22.1",
@@ -8405,11 +8405,11 @@ dependencies = [
  "crossbeam-queue",
  "thiserror 2.0.20",
  "webrtc-audio-processing",
- "zeron-proto",
+ "zeronium-proto",
 ]
 
 [[package]]
-name = "zeron-cli"
+name = "zeronium-cli"
 version = "0.3.29"
 dependencies = [
  "anyhow",
@@ -8420,12 +8420,12 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "windows-sys 0.61.2",
- "zeron-launch",
- "zeron-update",
+ "zeronium-launch",
+ "zeronium-update",
 ]
 
 [[package]]
-name = "zeron-client"
+name = "zeronium-client"
 version = "0.3.29"
 dependencies = [
  "anyhow",
@@ -8445,19 +8445,19 @@ dependencies = [
  "tokio-util",
  "tracing",
  "uuid",
- "zeron-doc",
- "zeron-peer",
- "zeron-preview",
- "zeron-proto",
- "zeron-rpc",
- "zeron-sync",
- "zeron-term-link",
- "zeron-visual",
- "zeron-voice-session",
+ "zeronium-doc",
+ "zeronium-peer",
+ "zeronium-preview",
+ "zeronium-proto",
+ "zeronium-rpc",
+ "zeronium-sync",
+ "zeronium-term-link",
+ "zeronium-visual",
+ "zeronium-voice-session",
 ]
 
 [[package]]
-name = "zeron-doc"
+name = "zeronium-doc"
 version = "0.3.29"
 dependencies = [
  "chrono",
@@ -8468,11 +8468,11 @@ dependencies = [
  "similar",
  "thiserror 2.0.20",
  "tracing",
- "zeron-proto",
+ "zeronium-proto",
 ]
 
 [[package]]
-name = "zeron-engine"
+name = "zeronium-engine"
 version = "0.3.29"
 dependencies = [
  "alacritty_terminal",
@@ -8516,27 +8516,27 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "windows-sys 0.61.2",
- "zeron-client",
- "zeron-doc",
- "zeron-harness",
- "zeron-launch",
- "zeron-mcp",
- "zeron-notify",
- "zeron-peer",
- "zeron-plugin-guard",
- "zeron-preview",
- "zeron-proto",
- "zeron-rpc",
- "zeron-sync",
- "zeron-term-link",
- "zeron-theme",
- "zeron-update",
- "zeron-visual",
+ "zeronium-client",
+ "zeronium-doc",
+ "zeronium-harness",
+ "zeronium-launch",
+ "zeronium-mcp",
+ "zeronium-notify",
+ "zeronium-peer",
+ "zeronium-plugin-guard",
+ "zeronium-preview",
+ "zeronium-proto",
+ "zeronium-rpc",
+ "zeronium-sync",
+ "zeronium-term-link",
+ "zeronium-theme",
+ "zeronium-update",
+ "zeronium-visual",
  "zip",
 ]
 
 [[package]]
-name = "zeron-harness"
+name = "zeronium-harness"
 version = "0.3.29"
 dependencies = [
  "anyhow",
@@ -8565,14 +8565,14 @@ dependencies = [
  "tracing",
  "uuid",
  "windows-sys 0.61.2",
- "zeron-doc",
- "zeron-proto",
- "zeron-voice-media",
+ "zeronium-doc",
+ "zeronium-proto",
+ "zeronium-voice-media",
  "zip",
 ]
 
 [[package]]
-name = "zeron-launch"
+name = "zeronium-launch"
 version = "0.3.29"
 dependencies = [
  "libc",
@@ -8581,14 +8581,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "zeron-markdown"
+name = "zeronium-markdown"
 version = "0.3.29"
 dependencies = [
  "pulldown-cmark",
 ]
 
 [[package]]
-name = "zeron-mcp"
+name = "zeronium-mcp"
 version = "0.3.29"
 dependencies = [
  "anyhow",
@@ -8607,15 +8607,15 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
- "zeron-doc",
- "zeron-proto",
- "zeron-rpc",
- "zeron-theme",
- "zeron-visual",
+ "zeronium-doc",
+ "zeronium-proto",
+ "zeronium-rpc",
+ "zeronium-theme",
+ "zeronium-visual",
 ]
 
 [[package]]
-name = "zeron-mobile"
+name = "zeronium-mobile"
 version = "0.3.29"
 dependencies = [
  "async-trait",
@@ -8627,29 +8627,29 @@ dependencies = [
  "tokio-util",
  "uniffi",
  "zatex",
- "zeron-client",
- "zeron-doc",
- "zeron-markdown",
- "zeron-orb",
- "zeron-proto",
- "zeron-syntax",
- "zeron-term",
- "zeron-text",
- "zeron-veil",
- "zeron-visual",
- "zeron-visual-gpu",
- "zeron-voice-session",
+ "zeronium-client",
+ "zeronium-doc",
+ "zeronium-markdown",
+ "zeronium-orb",
+ "zeronium-proto",
+ "zeronium-syntax",
+ "zeronium-term",
+ "zeronium-text",
+ "zeronium-veil",
+ "zeronium-visual",
+ "zeronium-visual-gpu",
+ "zeronium-voice-session",
 ]
 
 [[package]]
-name = "zeron-mobile-bindgen"
+name = "zeronium-mobile-bindgen"
 version = "0.3.29"
 dependencies = [
  "uniffi",
 ]
 
 [[package]]
-name = "zeron-notify"
+name = "zeronium-notify"
 version = "0.3.29"
 dependencies = [
  "objc",
@@ -8658,11 +8658,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "zeron-orb"
+name = "zeronium-orb"
 version = "0.3.29"
 
 [[package]]
-name = "zeron-peer"
+name = "zeronium-peer"
 version = "0.3.29"
 dependencies = [
  "anyhow",
@@ -8690,11 +8690,11 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "x509-parser 0.18.1",
- "zeron-proto",
+ "zeronium-proto",
 ]
 
 [[package]]
-name = "zeron-plugin-guard"
+name = "zeronium-plugin-guard"
 version = "0.3.29"
 dependencies = [
  "serde_json",
@@ -8702,7 +8702,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "zeron-preview"
+name = "zeronium-preview"
 version = "0.3.29"
 dependencies = [
  "anyhow",
@@ -8727,17 +8727,17 @@ dependencies = [
  "uuid",
  "webrtc",
  "windows-sys 0.61.2",
- "zeron-peer",
- "zeron-preview-label",
- "zeron-proto",
+ "zeronium-peer",
+ "zeronium-preview-label",
+ "zeronium-proto",
 ]
 
 [[package]]
-name = "zeron-preview-label"
+name = "zeronium-preview-label"
 version = "0.3.29"
 
 [[package]]
-name = "zeron-proto"
+name = "zeronium-proto"
 version = "0.3.29"
 dependencies = [
  "chrono",
@@ -8748,7 +8748,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "zeron-rpc"
+name = "zeronium-rpc"
 version = "0.3.29"
 dependencies = [
  "anyhow",
@@ -8763,14 +8763,14 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "uuid",
- "zeron-doc",
- "zeron-peer",
- "zeron-proto",
- "zeron-sync",
+ "zeronium-doc",
+ "zeronium-peer",
+ "zeronium-proto",
+ "zeronium-sync",
 ]
 
 [[package]]
-name = "zeron-sync"
+name = "zeronium-sync"
 version = "0.3.29"
 dependencies = [
  "base64 0.22.1",
@@ -8791,12 +8791,12 @@ dependencies = [
  "tokio-util",
  "tracing",
  "uuid",
- "zeron-doc",
- "zeron-proto",
+ "zeronium-doc",
+ "zeronium-proto",
 ]
 
 [[package]]
-name = "zeron-syntax"
+name = "zeronium-syntax"
 version = "0.3.29"
 dependencies = [
  "thiserror 2.0.20",
@@ -8831,14 +8831,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "zeron-term"
+name = "zeronium-term"
 version = "0.3.29"
 dependencies = [
  "alacritty_terminal",
 ]
 
 [[package]]
-name = "zeron-term-link"
+name = "zeronium-term-link"
 version = "0.3.29"
 dependencies = [
  "anyhow",
@@ -8849,13 +8849,13 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
- "zeron-preview",
- "zeron-proto",
- "zeron-rpc",
+ "zeronium-preview",
+ "zeronium-proto",
+ "zeronium-rpc",
 ]
 
 [[package]]
-name = "zeron-text"
+name = "zeronium-text"
 version = "0.3.29"
 dependencies = [
  "core-foundation 0.10.1",
@@ -8872,7 +8872,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "zeron-theme"
+name = "zeronium-theme"
 version = "0.3.29"
 dependencies = [
  "anyhow",
@@ -8887,7 +8887,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "zeron-update"
+name = "zeronium-update"
 version = "0.3.29"
 dependencies = [
  "anyhow",
@@ -8904,11 +8904,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "zeron-veil"
+name = "zeronium-veil"
 version = "0.3.29"
 
 [[package]]
-name = "zeron-visual"
+name = "zeronium-visual"
 version = "0.3.29"
 dependencies = [
  "base64 0.22.1",
@@ -8920,18 +8920,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "zeron-visual-gpu"
+name = "zeronium-visual-gpu"
 version = "0.3.29"
 dependencies = [
  "image",
  "pollster",
  "tracing",
  "wgpu",
- "zeron-visual",
+ "zeronium-visual",
 ]
 
 [[package]]
-name = "zeron-voice"
+name = "zeronium-voice"
 version = "0.3.29"
 dependencies = [
  "anyhow",
@@ -8949,7 +8949,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "zeron-voice-media"
+name = "zeronium-voice-media"
 version = "0.3.29"
 dependencies = [
  "async-trait",
@@ -8959,12 +8959,12 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
- "zeron-proto",
- "zeron-voice-session",
+ "zeronium-proto",
+ "zeronium-voice-session",
 ]
 
 [[package]]
-name = "zeron-voice-session"
+name = "zeronium-voice-session"
 version = "0.3.29"
 dependencies = [
  "async-trait",
@@ -8974,9 +8974,9 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
- "zeron-orb",
- "zeron-proto",
- "zeron-rpc",
+ "zeronium-orb",
+ "zeronium-proto",
+ "zeronium-rpc",
 ]
 
 [[package]]

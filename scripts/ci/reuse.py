@@ -21,7 +21,7 @@ SUITE_INPUTS: dict[str, list[str]] = {
     "core": [".github/workflows/ui-tests.yml", "scripts/ci/test-core.sh"] + LINUX_SETUP + NEXTEST,
     "cursor": [".github/workflows/cursor-compatibility.yml", "scripts/*cursor-sdk*", "crates/harness/src/cursor/**"],
     "installer": [".github/workflows/linux-installer.yml", "scripts/package-linux.sh",
-                  "scripts/test-linux-desktop-entry.sh", "dist/zeron.desktop", "dist/zeron.png",
+                  "scripts/test-linux-desktop-entry.sh", "dist/zeronium.desktop", "dist/zeronium.png",
                   "scripts/ci/apt-install.sh"],
     "voice": [".github/workflows/voice-tests.yml", "dist/voice/**", "scripts/package-voice-runtime.py",
               "scripts/codex-voice-remote-smoke.py", "scripts/tests/*voice*"] + LINUX_SETUP + NEXTEST,
@@ -34,16 +34,16 @@ SUITE_INPUTS: dict[str, list[str]] = {
 }
 
 SUITE_PACKAGES: dict[str, list[str]] = {
-    "core": ["zeron-harness", "zeron-engine", "zeron-peer", "zeron-sync", "zeron-update", "zeron-doc", "zeron-preview",
-             "zeron-mcp", "zeron-proto", "zeron-rpc", "zeron-orb", "zeron-voice-session", "zeron-voice-media",
-             "zeron-cli", "zeron-launch", "zeron-notify"],
-    "voice": ["zeron-audio", "zeron-voice-media"],
-    "windows": ["zeron-harness", "zeron", "zeron-update", "zeron-proto", "zeron-engine", "zeron-voice-media"],
-    "macos": ["zeron-update", "zeron-preview", "zeron-text", "zeron"],
-    "ios": ["zeron-mobile", "zeron-text", "zeron-markdown", "zeron-client"],
-    "zgx": ["zeron-engine", "zatex", "zeron-theme", "zeron-preview-label", "zeron-cli", "zeron-launch",
-            "zeron-notify", "zeron-proto", "zeron-update", "zeron-visual", "zeron-plugin-guard",
-            "zeron-visual-gpu"],
+    "core": ["zeronium-harness", "zeronium-engine", "zeronium-peer", "zeronium-sync", "zeronium-update", "zeronium-doc", "zeronium-preview",
+             "zeronium-mcp", "zeronium-proto", "zeronium-rpc", "zeronium-orb", "zeronium-voice-session", "zeronium-voice-media",
+             "zeronium-cli", "zeronium-launch", "zeronium-notify"],
+    "voice": ["zeronium-audio", "zeronium-voice-media"],
+    "windows": ["zeronium-harness", "zeronium", "zeronium-update", "zeronium-proto", "zeronium-engine", "zeronium-voice-media"],
+    "macos": ["zeronium-update", "zeronium-preview", "zeronium-text", "zeronium"],
+    "ios": ["zeronium-mobile", "zeronium-text", "zeronium-markdown", "zeronium-client"],
+    "zgx": ["zeronium-engine", "zatex", "zeronium-theme", "zeronium-preview-label", "zeronium-cli", "zeronium-launch",
+            "zeronium-notify", "zeronium-proto", "zeronium-update", "zeronium-visual", "zeronium-plugin-guard",
+            "zeronium-visual-gpu"],
 }
 
 RELATIVE_PATH = re.compile(r'"/?((?:\.\./)+[^"\\\n{}./][^"\\\n{}]*)"')
@@ -226,7 +226,7 @@ def covered(path: str, inputs: dict[str, tuple[list[str], set[str]]]) -> bool:
     return False
 
 
-BUILD_PATHS = ["crates/**", "apps/zeron/**", "apps/zgx/**", "Cargo.toml", "Cargo.lock", ".cargo/**", "rust-toolchain.toml"]
+BUILD_PATHS = ["crates/**", "apps/zeronium/**", "apps/zgx/**", "Cargo.toml", "Cargo.lock", ".cargo/**", "rust-toolchain.toml"]
 
 
 def passed_jobs(api, repo: str, key: str, trusted_refs: set[str]) -> set[str]:

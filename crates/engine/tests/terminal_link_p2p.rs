@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use tokio_util::sync::CancellationToken;
-use zeron_engine::Terminals;
-use zeron_engine::terminals::link::{self, Outgoing};
-use zeron_preview::peer::Peers;
-use zeron_proto::TerminalEvent;
+use zeronium_engine::Terminals;
+use zeronium_engine::terminals::link::{self, Outgoing};
+use zeronium_preview::peer::Peers;
+use zeronium_proto::TerminalEvent;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn keystroke_echo_over_a_webrtc_link_is_transport_bound() {

@@ -8,7 +8,7 @@ local recipe = ui.variants {
 		items = "center",
 		justify = "center",
 		p = 0,
-		rounded = "$zeron.icon_button.radius",
+		rounded = "$zeronium.icon_button.radius",
 		bg = "#00000000",
 		cursor = "pointer",
 		hover = { bg = "$hover", color = "$text.primary" },
@@ -17,34 +17,34 @@ local recipe = ui.variants {
 	},
 	variants = {
 		size = {
-			sm = { w = "$zeron.icon_button.sm", h = "$zeron.icon_button.sm" },
-			md = { w = "$zeron.icon_button.md", h = "$zeron.icon_button.md" },
-			lg = { w = "$zeron.icon_button.lg", h = "$zeron.icon_button.lg" },
+			sm = { w = "$zeronium.icon_button.sm", h = "$zeronium.icon_button.sm" },
+			md = { w = "$zeronium.icon_button.md", h = "$zeronium.icon_button.md" },
+			lg = { w = "$zeronium.icon_button.lg", h = "$zeronium.icon_button.lg" },
 		},
 		tone = {
 			normal = { color = "$text.secondary" },
 			quiet = { color = "$text.tertiary" },
 			danger = {
 				color = "$text.tertiary",
-				hover = { bg = "$zeron.menu.danger", color = "$danger" },
-				active = { bg = "$zeron.menu.danger", color = "$danger" },
+				hover = { bg = "$zeronium.menu.danger", color = "$danger" },
+				active = { bg = "$zeronium.menu.danger", color = "$danger" },
 			},
 			bar = {
-				color = "$zeron.bar.ink",
-				hover = { bg = "$zeron.bar.hover", color = "$zeron.bar.ink" },
-				active = { bg = "$zeron.bar.pressed", color = "$zeron.bar.ink" },
+				color = "$zeronium.bar.ink",
+				hover = { bg = "$zeronium.bar.hover", color = "$zeronium.bar.ink" },
+				active = { bg = "$zeronium.bar.pressed", color = "$zeronium.bar.ink" },
 			},
 		},
 		lit = { [true] = {}, [false] = {} },
 	},
 	compound = {
 		{ lit = true, bg = "$hover", color = "$text.primary" },
-		{ lit = true, tone = "bar", bg = "$zeron.bar.hover", color = "$zeron.bar.ink" },
+		{ lit = true, tone = "bar", bg = "$zeronium.bar.hover", color = "$zeronium.bar.ink" },
 	},
 	defaults = { size = "md", tone = "normal", lit = false },
 }
 
-local GLYPH = { sm = "$zeron.icon_button.glyph.sm", md = "$zeron.icon_button.glyph.md", lg = "$zeron.icon_button.glyph.lg" }
+local GLYPH = { sm = "$zeronium.icon_button.glyph.sm", md = "$zeronium.icon_button.glyph.md", lg = "$zeronium.icon_button.glyph.lg" }
 
 export type Size = "sm" | "md" | "lg"
 export type Tone = "normal" | "quiet" | "danger" | "bar"

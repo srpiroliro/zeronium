@@ -232,7 +232,7 @@ mod tests {
 
     #[test]
     fn qr_svg_encodes_pairing_uri() {
-        let svg = render_qr_svg("zeron://pair?v=1&d=dev-1&fp=aa11bb22&k=abc&s=xyz&r=192.168.1.10:27656")
+        let svg = render_qr_svg("zeronium://pair?v=1&d=dev-1&fp=aa11bb22&k=abc&s=xyz&r=192.168.1.10:27656")
             .expect("render QR SVG");
         assert!(svg.starts_with("<?xml") || svg.starts_with("<svg"), "unexpected svg: {}", &svg[..svg.len().min(80)]);
         assert!(svg.contains("<path") || svg.contains("<rect"));

@@ -212,7 +212,7 @@ local function head(): Node
 				relative = true,
 				overflow = "hidden",
 				rounded = "$radius.xl",
-				bg = "$zeron.secondary.bg",
+				bg = "$zeronium.secondary.bg",
 				placed_picture(PREVIEW),
 			},
 			tile = ds.Tile {
@@ -221,6 +221,10 @@ local function head(): Node
 					return name:get()
 				end,
 				hue = shown_hue,
+				seed = function(): string?
+					local id = editing:get()
+					return if id then look.seed(id) else nil
+				end,
 				emoji = function(): string?
 					return if kind:get() == "emoji" then emoji:get() else nil
 				end,
@@ -500,7 +504,7 @@ local function image_panel(): Node
 		end,
 		border = 1,
 		border_color = function(): string
-			return if dropping:get() then "$accent" else "$zeron.well.edge"
+			return if dropping:get() then "$accent" else "$zeronium.well.edge"
 		end,
 		items = "center",
 		justify = "center",

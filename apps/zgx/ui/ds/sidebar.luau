@@ -51,7 +51,7 @@ export type Session = {
 	project: string?,
 }
 export type PullRequest = { number: number, state: ("open" | "merged" | "closed" | "draft")?, title: string? }
-export type Project = { id: string, name: string, hue: string?, src: string?, emoji: string?, icon: string?, empty: boolean?, unused: boolean?, sessions: { Session } }
+export type Project = { id: string, name: string, hue: string?, seed: string?, src: string?, emoji: string?, icon: string?, empty: boolean?, unused: boolean?, sessions: { Session } }
 export type User = { id: string?, name: string, avatar: string? }
 export type Organize = string
 export type Details = {
@@ -166,7 +166,7 @@ local function pressing(sessions: { Session }): status.Kind?
 end
 
 local function list_gap(): number
-	return (ui.theme.get("zeron.list.gap") :: number?) or 2
+	return (ui.theme.get("zeronium.list.gap") :: number?) or 2
 end
 local function words_inset(): number
 	return (ui.theme.get("space.2") :: number?) or 8
@@ -180,7 +180,7 @@ local CLOSE, CLOSE_AFTER = 240, GO
 local OPEN = 260
 local FLY = 200
 local DWELL, WARM = 550, 400
-local QUIET = { bg = "$zeron.secondary.bg", ink = "$text.secondary" }
+local QUIET = { bg = "$zeronium.secondary.bg", ink = "$text.secondary" }
 local UNIT: { [string]: number } = { m = 60, h = 3600, d = 86400, w = 604800 }
 local SHELF_FIRST, SHELF_MORE = 10, 25
 local EMPTIES = "::empty_projects"
@@ -411,7 +411,7 @@ local function folds(
 	return props
 end
 
-local function group_tile(hue: string | { bg: string, ink: string } | () -> string?, inside: Node, sessions: Sessions, hidden: () -> boolean, src: (string | () -> string?)?, emoji: (() -> string?)?, project: string?): Node
+local function group_tile(hue: string | { bg: string, ink: string } | () -> string?, inside: Node?, sessions: Sessions, hidden: () -> boolean, src: (string | () -> string?)?, emoji: (() -> string?)?, project: string?, seed: (string | () -> string?)?, label: (string | () -> string?)?): Node
 	local function badge(kind: status.Kind): Node
 		return ui.div {
 			absolute = true,
@@ -426,7 +426,7 @@ local function group_tile(hue: string | { bg: string, ink: string } | () -> stri
 			relative = true,
 			w = 18,
 			h = 18,
-			Tile { hue = if type(hue) == "string" or type(hue) == "function" then hue :: any else nil, inside = inside, size = 18, src = src, emoji = emoji, project = project },
+			Tile { label = label, hue = if type(hue) == "string" or type(hue) == "function" then hue :: any else nil, inside = inside, size = 18, src = src, emoji = emoji, seed = seed, project = project },
 			if most then ui.show(hidden, badge(most)) else nil,
 		}
 	end
@@ -434,7 +434,7 @@ local function group_tile(hue: string | { bg: string, ink: string } | () -> stri
 		relative = true,
 		w = 18,
 		h = 18,
-		Tile { hue = if type(hue) == "string" or type(hue) == "function" then hue :: any else nil, inside = inside, size = 18, src = src, emoji = emoji, project = project },
+		Tile { label = label, hue = if type(hue) == "string" or type(hue) == "function" then hue :: any else nil, inside = inside, size = 18, src = src, emoji = emoji, seed = seed, project = project },
 		ui.presence(function(): status.Kind?
 			return if hidden() then pressing(listed(sessions)) else nil
 		end, badge),
@@ -753,7 +753,7 @@ return ui.component(function(props: Props): Node
 		local stored = all.archived[id]
 		return all.project_of[id] or (if stored and stored.project then all.by_project[stored.project] else nil)
 	end
-	local function look(p: Project): (() -> string?, () -> string?, () -> string?)
+	local function look(p: Project): (() -> string?, () -> string?, () -> string?, () -> string?)
 		local function now(): Project
 			return index:get().by_project[p.id] or p
 		end
@@ -763,6 +763,8 @@ return ui.component(function(props: Props): Node
 			return now().src
 		end, function(): string?
 			return now().emoji
+		end, function(): string?
+			return now().seed or now().id
 		end
 	end
 	local places: State<Places> = props.places or ui.use_state({ pinned = index:peek().pinned_ids, sections = {} } :: Places)
@@ -958,7 +960,7 @@ return ui.component(function(props: Props): Node
 				cursor = "pointer",
 				bg = function()
 					if is_selected and is_selected() then
-						return "$zeron.menu.selected"
+						return "$zeronium.menu.selected"
 					end
 					return if hovered:get() then "$hover" else "#00000000"
 				end,
@@ -1258,7 +1260,7 @@ return ui.component(function(props: Props): Node
 		title = ui.row {
 			grow = 1,
 			min_w = 0,
-			gap = "$zeron.space.tight",
+			gap = "$zeronium.space.tight",
 			items = "center",
 			ui.show(function(): boolean
 				return tiled() ~= nil
@@ -1271,8 +1273,8 @@ return ui.component(function(props: Props): Node
 					if p.icon then
 						return Tile { inside = Icon { name = p.icon, size = 10 }, size = 16 }
 					end
-					local hue, src, emoji = look(p)
-					return Tile { label = p.name, hue = hue, src = src, emoji = emoji, size = 16, project = p.id }
+					local hue, src, emoji, seed = look(p)
+					return Tile { label = p.name, hue = hue, src = src, emoji = emoji, seed = seed, size = 16, project = p.id }
 				end, { shrink = 0, y = OPTICAL })
 			end),
 			title,
@@ -1321,7 +1323,7 @@ return ui.component(function(props: Props): Node
 			lead = if in_flyout then agent(s, strong, cur) else session_glyph(s, strong, cur),
 			words = ui.column {
 				w_full = true,
-				gap = "$zeron.space.hair",
+				gap = "$zeronium.space.hair",
 				line(
 					title,
 					if s.pr then ui.show(details.pr, pr_badge(s.pr)) else nil,
@@ -1483,7 +1485,7 @@ return ui.component(function(props: Props): Node
 			placement = { side = "right", align = "start", offset = PAD + 4 },
 			w = WIDE - PAD * 2 + 8 + 2,
 			p = "$space.1",
-			gap = "$zeron.list.gap",
+			gap = "$zeronium.list.gap",
 			rounded = "$radius.lg",
 			build = function()
 				local function close()
@@ -1507,7 +1509,7 @@ return ui.component(function(props: Props): Node
 				end
 				return ui.column {
 					w_full = true,
-					gap = "$zeron.list.gap",
+					gap = "$zeronium.list.gap",
 					Menu.Heading { if type(title) == "function" then title() else title },
 					ui.list {
 						w_full = true,
@@ -1685,21 +1687,19 @@ return ui.component(function(props: Props): Node
 							if p.icon then
 								return group_tile(QUIET, Icon { name = p.icon, size = 12 }, live or own, hidden)
 							end
-							local hue, src, emoji = look(p)
+							local hue, src, emoji, seed = look(p)
 							return group_tile(
 								function(): string?
 									return hue() or "gray"
 								end,
-								ui.text {
-									string.upper(string.sub(p.name, 1, 1)),
-									text_size = "$font.size.xs",
-									weight = "$font.weight.semibold",
-								},
+								nil,
 								live or own,
 								hidden,
 								src,
 								emoji,
-								p.id
+								p.id,
+								seed,
+								p.name
 							)
 						end,
 					})
@@ -1883,7 +1883,7 @@ return ui.component(function(props: Props): Node
 		hook = if is_island then "rail.actions" else "sidebar.actions",
 		id = if is_island then nil else "sidebar-actions",
 		w_full = true,
-		gap = "$zeron.list.gap",
+		gap = "$zeronium.list.gap",
 		shrink = 0,
 		row {
 			name = function(): string
@@ -1934,7 +1934,7 @@ return ui.component(function(props: Props): Node
 					return `{p.plugin}/{p.id}`
 				end,
 				w_full = true,
-				gap = "$zeron.list.gap",
+				gap = "$zeronium.list.gap",
 			})
 			else nil,
 	}
@@ -2344,7 +2344,7 @@ return ui.component(function(props: Props): Node
 		end
 		local function room(chain: { Fold }, place: string, key: string)
 			add({ kind = "room", key = `room:{key}`, place = place, chain = chain, base = function(): number
-				return (ui.theme.get("zeron.space.hair") :: number?) or 2
+				return (ui.theme.get("zeronium.space.hair") :: number?) or 2
 			end })
 		end
 		local function drop_row(chain: { Fold }, place: string, text: string)
@@ -3288,7 +3288,7 @@ return ui.component(function(props: Props): Node
 		end)
 		local base_heights = ui.computed(function(): { compact_slot: number?, room_h: number, items: { number }? }
 			local gap_after = list_gap()
-			local room_h = (ui.theme.get("zeron.space.hair") :: number?) or 2
+			local room_h = (ui.theme.get("zeronium.space.hair") :: number?) or 2
 			if compact:get() then
 				return { compact_slot = SLOT + gap_after, room_h = room_h, items = nil }
 			end
@@ -3450,6 +3450,10 @@ fn layer(input:LayerInput)->vec4<f32> {
 						emoji = function(): string?
 							local p = project_at(i)
 							return if p then p.emoji else nil
+						end,
+						seed = function(): string?
+							local p = project_at(i)
+							return if p then (p.seed or p.id) else nil
 						end,
 						project = function(): string?
 							local p = project_at(i)
@@ -3834,7 +3838,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 			name = name,
 			on_click = props.on_user,
 			selected = props.user_open,
-			less = if props.on_settings then SLOT + ((ui.theme.get("zeron.list.gap") :: number?) or 2) else nil,
+			less = if props.on_settings then SLOT + ((ui.theme.get("zeronium.list.gap") :: number?) or 2) else nil,
 			lead = ui.presence(function(): string
 				local u = who()
 				return u.id or u.name
@@ -3863,7 +3867,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 			end
 			local on_settings = props.on_settings
 			foot = ui.row {
-				gap = "$zeron.list.gap",
+				gap = "$zeronium.list.gap",
 				items = "center",
 				you,
 				ToggleButton {
@@ -3950,7 +3954,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 			local function tile(key: string): Node
 				if key == "pinned" then
 					return ui.column {
-						gap = "$zeron.island.gap",
+						gap = "$zeronium.island.gap",
 						items = "center",
 						pin_icon(sessions(key)),
 						ui.div { h = im.group - im.gap * 2, shrink = 0 },
@@ -4029,7 +4033,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 						end,
 						animate = motion.layout({ duration = motion.BASE, ease = motion.EASE }),
 						w_full = true,
-						gap = "$zeron.island.gap",
+						gap = "$zeronium.island.gap",
 						items = "center",
 					}),
 				},
@@ -4037,7 +4041,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 		end
 		return ui.column {
 			w = island.thickness(),
-			p = "$zeron.island.pad",
+			p = "$zeronium.island.pad",
 			gap = im.group - ROOM,
 			items = "center",
 			opacity = ui.tween(ui.computed(function(): number
@@ -4102,7 +4106,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 			anchor = view_trigger,
 			label = locale.t("ds.sidebar.view.options"),
 			placement = if props.card then { side = "bottom", align = "start", offset = 4 } else { side = "right", align = "start", offset = PAD + 4 },
-			w = "$zeron.menu.width",
+			w = "$zeronium.menu.width",
 			p = 0,
 			gap = 0,
 			rounded = "$radius.lg",
@@ -4157,8 +4161,8 @@ fn layer(input:LayerInput)->vec4<f32> {
 					end
 					local function grip(lit: () -> boolean): Node
 						return ui.div {
-							w = "$zeron.menu.glyph.box",
-							h = "$zeron.menu.glyph.box",
+							w = "$zeronium.menu.glyph.box",
+							h = "$zeronium.menu.glyph.box",
 							shrink = 0,
 							items = "center",
 							justify = "center",
@@ -4168,7 +4172,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 							cursor = function(): string
 								return if held() then "grabbing" else "grab"
 							end,
-							Icon { name = "grip", size = (ui.theme.get("zeron.menu.glyph.size") :: number?) or 16 },
+							Icon { name = "grip", size = (ui.theme.get("zeronium.menu.glyph.size") :: number?) or 16 },
 						}
 					end
 					return Menu.Row {
@@ -4195,14 +4199,14 @@ fn layer(input:LayerInput)->vec4<f32> {
 						end,
 						drag_preview = function()
 							local inset = (ui.theme.get("space.1") :: number?) or 4
-							local menu_w = (ui.theme.get("zeron.menu.width") :: number?) or 232
+							local menu_w = (ui.theme.get("zeronium.menu.width") :: number?) or 232
 							local card: { [any]: any } = {
 								w = menu_w - inset * 2,
-								h = "$zeron.menu.row",
+								h = "$zeronium.menu.row",
 								px = "$space.2",
 								gap = "$space.2",
 								items = "center",
-								rounded = "$zeron.menu.row_radius",
+								rounded = "$zeronium.menu.row_radius",
 								color = "$text.primary",
 								grip(function(): boolean
 									return true
@@ -4273,7 +4277,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 								return level
 							end,
 							w_full = true,
-							gap = "$zeron.list.gap",
+							gap = "$zeronium.list.gap",
 							animate = motion.layout({ duration = motion.BASE, ease = motion.EASE }),
 						}
 					)
@@ -4504,7 +4508,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 			})
 		end
 		if #feet > 0 then
-			table.insert(body, ui.column { w_full = true, shrink = 0, gap = "$zeron.list.gap", table.unpack(feet) })
+			table.insert(body, ui.column { w_full = true, shrink = 0, gap = "$zeronium.list.gap", table.unpack(feet) })
 		end
 		local function edge_handle(gap: number, top_y: any, bottom_y: number): Node
 			return ui.div {
@@ -4570,10 +4574,10 @@ fn layer(input:LayerInput)->vec4<f32> {
 					top = top_prop,
 					bottom = 5,
 					overflow = "hidden",
-					rounded = "$zeron.inset.radius",
-					bg = "$zeron.inset.bg",
+					rounded = "$zeronium.inset.radius",
+					bg = "$zeronium.inset.bg",
 					border = 1,
-					border_color = "$zeron.inset.edge",
+					border_color = "$zeronium.inset.edge",
 					ui.column(body),
 				}
 				else ui.column(body),
@@ -4594,7 +4598,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 					if props.card then
 						return ui.raw(TitleBar.controls_end() - 10 + 8 - 5, "past the title bar's controls, by its group gap")
 					end
-					local button = (ui.theme.get("zeron.icon_button.md") :: number?) or 24
+					local button = (ui.theme.get("zeronium.icon_button.md") :: number?) or 24
 					return room() - PAD - button
 				end,
 				top = if props.top
@@ -4625,7 +4629,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 		if not props.card then
 			return root
 		end
-		local gap = (ui.theme.get("zeron.inset.gap") :: number?) or 4
+		local gap = (ui.theme.get("zeronium.inset.gap") :: number?) or 4
 		local card_top = top_prop
 		return ui.div {
 			relative = true,

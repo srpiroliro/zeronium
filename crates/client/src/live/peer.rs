@@ -1,10 +1,10 @@
 //! Direct P2P transport layer for `zeron-client` (mobile / remote client core).
 //!
 //! Speaks the exact same wire protocols as `zeron-engine`'s `PeerMesh`:
-//! - `StreamKind::Rpc`      -> `zeron_rpc::LinkCache::from_peer_node`
+//! - `StreamKind::Rpc`      -> `zeronium_rpc::LinkCache::from_peer_node`
 //! - `StreamKind::Registry` -> pairwise HLC `RegistryDoc` sync (`RegistrySyncMsg`)
 //! - `StreamKind::Doc`      -> bidirectional Loro `SessionDoc` VV delta sync
-//! - `StreamKind::Terminal` -> `zeron_term_link::remote::Direct` over direct QUIC/TLS
+//! - `StreamKind::Terminal` -> `zeronium_term_link::remote::Direct` over direct QUIC/TLS
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,11 +15,11 @@ use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{Notify, watch};
 use tokio_util::sync::CancellationToken;
-use zeron_doc::SessionDoc;
-use zeron_peer::stream::{FrameReader, read_frame, write_frame};
-use zeron_peer::{PeerEvent, PeerNode, PeerNodeConfig, PeerStream, StreamKind};
-use zeron_preview::mux::BoxIo;
-use zeron_term_link::remote::Direct;
+use zeronium_doc::SessionDoc;
+use zeronium_peer::stream::{FrameReader, read_frame, write_frame};
+use zeronium_peer::{PeerEvent, PeerNode, PeerNodeConfig, PeerStream, StreamKind};
+use zeronium_preview::mux::BoxIo;
+use zeronium_term_link::remote::Direct;
 
 use crate::client::ClientInner;
 use crate::live::room::Persister;
@@ -37,14 +37,14 @@ const BLOB_STATUS_ERR: u8 = 0x01;
 #[serde(tag = "t", rename_all = "camelCase")]
 enum RegistrySyncMsg {
     Digest { clocks: HashMap<String, String> },
-    Ops { ops: Vec<zeron_doc::RowOp> },
+    Ops { ops: Vec<zeronium_doc::RowOp> },
 }
 
-fn row_op_key(op: &zeron_doc::RowOp) -> String {
+fn row_op_key(op: &zeronium_doc::RowOp) -> String {
     format!("{}\0{}", op.kind, op.id)
 }
 
-fn row_op_max_clock(op: &zeron_doc::RowOp) -> String {
+fn row_op_max_clock(op: &zeronium_doc::RowOp) -> String {
     let mut best = op.hlc.as_str();
     if let Some(clocks) = &op.clocks {
         for c in clocks.values() {
@@ -66,13 +66,13 @@ fn merge_peer_clock(known: &mut HashMap<String, String>, key: String, clock: Str
     }
 }
 
-fn record_ops_in_known(known: &mut HashMap<String, String>, ops: &[zeron_doc::RowOp]) {
+fn record_ops_in_known(known: &mut HashMap<String, String>, ops: &[zeronium_doc::RowOp]) {
     for op in ops {
         merge_peer_clock(known, row_op_key(op), row_op_max_clock(op));
     }
 }
 
-/// Adapts `PeerNode` to `zeron_term_link::remote::Direct` so mobile terminals open
+/// Adapts `PeerNode` to `zeronium_term_link::remote::Direct` so mobile terminals open
 /// `StreamKind::Terminal` directly over mTLS QUIC / TLS-TCP without any signaling server.
 pub(crate) struct DirectPeerTerminal {
     node: PeerNode,
@@ -122,7 +122,7 @@ pub(crate) struct ClientPeerMesh {
     registry_changed: watch::Sender<u64>,
     terminal_changed: Arc<Notify>,
     online_peers: Mutex<HashMap<String, i64>>,
-    remote_previews: Mutex<HashMap<String, Vec<zeron_proto::PreviewService>>>,
+    remote_previews: Mutex<HashMap<String, Vec<zeronium_proto::PreviewService>>>,
     registry_streams: Mutex<HashMap<String, (u64, CancellationToken)>>,
     doc_streams: Mutex<HashMap<(String, String), (u64, CancellationToken)>>,
     registered_docs: Mutex<HashMap<String, RegisteredDoc>>,
@@ -232,7 +232,7 @@ impl ClientPeerMesh {
         }
     }
 
-    pub(crate) fn remote_previews(&self) -> HashMap<String, Vec<zeron_proto::PreviewService>> {
+    pub(crate) fn remote_previews(&self) -> HashMap<String, Vec<zeronium_proto::PreviewService>> {
         lock(&self.remote_previews).clone()
     }
 

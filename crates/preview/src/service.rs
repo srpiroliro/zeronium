@@ -146,7 +146,7 @@ struct Inner {
     callback_tunnels: CallbackTunnels,
     signaling_wake: Arc<tokio::sync::Notify>,
     peers: std::sync::OnceLock<Peers>,
-    peer_node: Arc<std::sync::OnceLock<zeron_peer::PeerNode>>,
+    peer_node: Arc<std::sync::OnceLock<zeronium_peer::PeerNode>>,
     peer_changes: Arc<tokio::sync::Notify>,
     streams: StreamServices,
     scan_wake: Arc<tokio::sync::Notify>,
@@ -217,8 +217,8 @@ fn candidates(
         listeners
             .into_iter()
             .filter(|l| {
-                l.zeron_owned
-                    && l.address.port() != zeron_proto::PREVIEW_PROXY_PORT
+                l.zeronium_owned
+                    && l.address.port() != zeronium_proto::PREVIEW_PROXY_PORT
                     && !reserved_ports.contains(&l.address.port())
                     && l.pid != std::process::id()
                     && !l.is_authentication_command()
@@ -265,7 +265,7 @@ impl PreviewService {
             streams: StreamServices::default(),
         })))
     }
-    pub fn attach_peer_node(&self, node: zeron_peer::PeerNode) {
+    pub fn attach_peer_node(&self, node: zeronium_peer::PeerNode) {
         if self.0.peer_node.set(node.clone()).is_err() {
             return;
         }
@@ -302,15 +302,15 @@ impl PreviewService {
                 tokio::select! {
                     _ = stop_ev.cancelled() => break,
                     ev = events.recv() => match ev {
-                        Ok(zeron_peer::PeerEvent::PreviewCatalog { device_id, services }) => {
+                        Ok(zeronium_peer::PeerEvent::PreviewCatalog { device_id, services }) => {
                             if let Err(err) = catalog_ev.set_remote(&device_id, services) {
                                 tracing::debug!(peer = %device_id, error = %err, "ignored invalid peer preview catalog");
                             }
                         }
-                        Ok(zeron_peer::PeerEvent::PeerOffline { device_id, .. }) => {
+                        Ok(zeronium_peer::PeerEvent::PeerOffline { device_id, .. }) => {
                             catalog_ev.remove_remote(&device_id);
                         }
-                        Ok(zeron_peer::PeerEvent::PeerOnline { .. } | zeron_peer::PeerEvent::RouteSwitched { .. }) => {
+                        Ok(zeronium_peer::PeerEvent::PeerOnline { .. } | zeronium_peer::PeerEvent::RouteSwitched { .. }) => {
                             changes_ev.notify_waiters();
                         }
                         Ok(_) => {}
@@ -327,7 +327,7 @@ impl PreviewService {
         &self,
         peer_device: &str,
         service: &str,
-        mut stream: zeron_peer::PeerStream,
+        mut stream: zeronium_peer::PeerStream,
     ) {
         let connector = LocalConnector(
             self.0.catalog.clone(),
@@ -393,9 +393,9 @@ impl PreviewService {
     ) -> anyhow::Result<BoxIo> {
         if let Some(node) = self.0.peer_node.get() {
             let (kind, tag) = if let Some(term_id) = service.strip_prefix("terminal/") {
-                (zeron_peer::StreamKind::Terminal, term_id)
+                (zeronium_peer::StreamKind::Terminal, term_id)
             } else {
-                (zeron_peer::StreamKind::Preview, service)
+                (zeronium_peer::StreamKind::Preview, service)
             };
             return Ok(Box::new(node.open_stream(device, kind, tag).await?));
         }
@@ -427,7 +427,7 @@ impl PreviewService {
                 let (node, device, service) = (node.clone(), device.clone(), service.clone());
                 Box::pin(async move {
                     Ok(Box::new(
-                        node.open_stream(&device, zeron_peer::StreamKind::Preview, &service)
+                        node.open_stream(&device, zeronium_peer::StreamKind::Preview, &service)
                             .await?,
                     ) as BoxIo)
                 })
@@ -516,7 +516,7 @@ impl PreviewService {
                     Err(error) => {
                         tracing::warn!(%error, "local previews could not start; retrying");
                         proxy_catalog.set_proxy_status(
-                            zeron_proto::PREVIEW_PROXY_PORT,
+                            zeronium_proto::PREVIEW_PROXY_PORT,
                             Some(format!("Local previews could not start: {error}")),
                         )
                     }
@@ -683,10 +683,10 @@ async fn serve_proxy(
     router: proxy::Router,
     stop: &CancellationToken,
 ) -> anyhow::Result<(u16, Vec<tokio::task::JoinHandle<()>>)> {
-    match proxy::serve(router.clone(), zeron_proto::PREVIEW_PROXY_PORT, stop.child_token()).await {
+    match proxy::serve(router.clone(), zeronium_proto::PREVIEW_PROXY_PORT, stop.child_token()).await {
         Err(error) if address_in_use(&error) => {
             tracing::info!(
-                port = zeron_proto::PREVIEW_PROXY_PORT,
+                port = zeronium_proto::PREVIEW_PROXY_PORT,
                 "the preview proxy's port is taken; listening on another"
             );
             proxy::serve(router, 0, stop.child_token()).await
@@ -712,7 +712,7 @@ mod tests {
             args: vec!["node".into()],
             started_at: 1_000,
             address: ([127, 0, 0, 1], port).into(),
-            zeron_owned: true,
+            zeronium_owned: true,
             origin: Some("chat:chat".into()),
             chat_id: Some("chat".into()),
             signing_in: false,
@@ -825,7 +825,7 @@ mod tests {
                 "import socket,sys,time\ns=socket.socket()\ns.bind(('127.0.0.1',0))\ns.listen()\nprint(s.getsockname()[1],flush=True)\ntime.sleep(60)",
             ])
             .current_dir(folder.path())
-            .env(zeron_proto::ORIGIN_ENV, zeron_proto::chat_origin(&chat))
+            .env(zeronium_proto::ORIGIN_ENV, zeronium_proto::chat_origin(&chat))
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
@@ -880,7 +880,7 @@ mod tests {
                     "import socket,sys\ns=socket.socket()\ns.bind(('127.0.0.1',0))\ns.listen()\nprint(s.getsockname()[1],flush=True)\nsys.stdin.read()",
                 )
                 .current_dir(folder.path())
-                .env(zeron_proto::ORIGIN_ENV, zeron_proto::chat_origin(&chat))
+                .env(zeronium_proto::ORIGIN_ENV, zeronium_proto::chat_origin(&chat))
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
                 .spawn()

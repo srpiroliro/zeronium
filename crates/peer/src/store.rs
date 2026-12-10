@@ -94,7 +94,7 @@ impl PairingBundle {
             .collect::<Vec<_>>()
             .join(",");
         let uri = format!(
-            "zeron://pair?v=1&d={}&k={}&s={}&n={}&r={}&e={}",
+            "zeronium://pair?v=1&d={}&k={}&s={}&n={}&r={}&e={}",
             pct_encode(&device_id),
             pct_encode(&public_key_b64),
             pct_encode(&secret),
@@ -117,9 +117,9 @@ impl PairingBundle {
     pub fn parse_uri(raw: &str) -> anyhow::Result<Self> {
         let trimmed = raw.trim();
         let query = trimmed
-            .strip_prefix("zeron://pair?")
-            .or_else(|| trimmed.strip_prefix("zeronium://pair?"))
-            .ok_or_else(|| anyhow::anyhow!("pairing URI must start with `zeron://pair?`"))?;
+            .strip_prefix("zeronium://pair?")
+            .or_else(|| trimmed.strip_prefix("zeron://pair?"))
+            .ok_or_else(|| anyhow::anyhow!("pairing URI must start with `zeronium://pair?`"))?;
 
         let mut device_id = None;
         let mut public_key_b64 = None;

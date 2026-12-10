@@ -116,7 +116,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
 
 async fn call(method: &str, params: Json) -> Result<Json, String> {
     engine::get().call(method, params).await.map_err(|error| {
-        eprintln!("zeron-zgx: cloud: {method} failed: {error}");
+        eprintln!("zeronium-zgx: cloud: {method} failed: {error}");
         if error.to_ascii_lowercase().contains("unknown method") {
             "outdated".to_string()
         } else if error.contains("github_not_connected") {
@@ -137,7 +137,7 @@ async fn on_machine(method: &str, chat: Option<String>, machine: Option<String>)
 }
 
 fn wake_failure(error: &str) -> String {
-    eprintln!("zeron-zgx: cloud: a machine's action failed: {error}");
+    eprintln!("zeronium-zgx: cloud: a machine's action failed: {error}");
     if error.contains("disk_too_small") {
         return "disk_too_small".into();
     }

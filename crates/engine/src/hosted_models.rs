@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use zeron_proto::{HarnessId, Model, ModelOption, ModelOptionChoice, ReasoningLevel};
+use zeronium_proto::{HarnessId, Model, ModelOption, ModelOptionChoice, ReasoningLevel};
 
 pub const SCHEMA: u32 = 1;
 #[cfg(test)]
@@ -319,7 +319,7 @@ fn now() -> u64 {
 pub fn list_url(edge: &str) -> Option<String> {
     let url = reqwest::Url::parse(edge.trim()).ok()?;
     let host = url.host_str()?;
-    let ours = host == "zeron.sh" || host.ends_with(".zeron.sh");
+    let ours = host == "zeronium.sh" || host.ends_with(".zeronium.sh");
     (url.scheme() == "https" && ours && url.port().is_none() && url.username().is_empty())
         .then(|| format!("https://{host}{PATH}"))
 }
@@ -341,7 +341,7 @@ pub struct HostedModels {
 
 impl HostedModels {
     pub fn for_engine(data_dir: &Path) -> Arc<Self> {
-        // Zeronium does not poll upstream edge.zeron.sh/models/v1.json (DIV-002 / DIV-005).
+        // Zeronium does not poll upstream edge/models/v1.json (DIV-002 / DIV-005).
         Self::new(data_dir, None, false)
     }
 
@@ -382,7 +382,7 @@ impl HostedModels {
                 .https_only(!insecure_for_tests)
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(TIMEOUT)
-                .user_agent(concat!("zeron-engine/", env!("CARGO_PKG_VERSION")))
+                .user_agent(concat!("zeronium-engine/", env!("CARGO_PKG_VERSION")))
                 .build()
                 .ok()
         });

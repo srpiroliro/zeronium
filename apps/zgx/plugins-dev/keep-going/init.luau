@@ -1,10 +1,10 @@
-local zeron = require("./zeron")("keep-going")
+local zeronium = require("./zeronium")("keep-going")
 
-zeron.service():on("continued", function(e)
+zeronium.service():on("continued", function(e)
 	local title = e.chat
-	local session = zeron.sessions()[e.chat]
+	local session = zeronium.sessions()[e.chat]
 	if session and session.title then
 		title = session.title
 	end
-	zeron.toast(`Sent "continue" to {title}.`)
+	zeronium.toast(`Sent "continue" to {title}.`)
 end)

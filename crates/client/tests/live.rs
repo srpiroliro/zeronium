@@ -6,17 +6,17 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use loro::{ExportMode, LoroDoc};
 use support::mock_edge::MockEdge;
-use zeron_client::events::NullListener;
-use zeron_client::{
+use zeronium_client::events::NullListener;
+use zeronium_client::{
     ChatIndicator, Client, ClientConfig, ConnectivityState, Credentials, MessageRole, SendOutcome,
     SendRequest,
 };
-use zeron_doc::{
+use zeronium_doc::{
     MessagePart, RegistryDoc, SessionCommandPayload, SessionCommandStatus, SessionDoc,
     SessionMessageEntry,
 };
-use zeron_proto::{Chat, ChatConfig, Device, HarnessId, SandboxLevel, Space};
-use zeron_sync::RegistryClient;
+use zeronium_proto::{Chat, ChatConfig, Device, HarnessId, SandboxLevel, Space};
+use zeronium_sync::RegistryClient;
 
 const HOST: &str = "dev-mac";
 const CHAT: &str = "chat-live";
@@ -39,7 +39,7 @@ fn host_rows(now: chrono::DateTime<Utc>) -> (Device, Space, Chat) {
         created_at: Some(now),
         version: Some(env!("CARGO_PKG_VERSION").into()),
         cursor_sdk_version: None,
-        capabilities: zeron_client::rpc::capability::ALL_QUEUE
+        capabilities: zeronium_client::rpc::capability::ALL_QUEUE
             .iter()
             .map(|c| (*c).to_owned())
             .collect(),
@@ -65,7 +65,7 @@ fn host_rows(now: chrono::DateTime<Utc>) -> (Device, Space, Chat) {
         cwd: Some("/Users/dev/live".into()),
         branch: Some("main".into()),
         checkout_id: None,
-        source_context: Some(zeron_proto::ConversationSourceContext {
+        source_context: Some(zeronium_proto::ConversationSourceContext {
             checkout_id: "co-live".into(),
             repo_root: "/Users/dev/live".into(),
             cwd: "/Users/dev/live".into(),
@@ -117,12 +117,12 @@ impl HostRegistry {
             .await
             .unwrap();
         client.nudge();
-        client.set_presence(zeron_client_now());
+        client.set_presence(zeronium_client_now());
         Self { doc, client }
     }
 }
 
-fn zeron_client_now() -> i64 {
+fn zeronium_client_now() -> i64 {
     Utc::now().timestamp_millis()
 }
 
@@ -254,7 +254,7 @@ fn host_answers(edge: &MockEdge, host_doc: &LoroDoc) -> Option<String> {
     session
         .set_command_status(&command_id, SessionCommandStatus::Applied, None)
         .unwrap();
-    let now = zeron_client_now();
+    let now = zeronium_client_now();
     let entry = |id: &str, role, device: &str, text: &str| SessionMessageEntry {
         id: id.into(),
         role,
@@ -264,7 +264,7 @@ fn host_answers(edge: &MockEdge, host_doc: &LoroDoc) -> Option<String> {
         }],
         created_at: now,
         device_id: device.into(),
-        status: Some(zeron_doc::MessageStatus::Complete),
+        status: Some(zeronium_doc::MessageStatus::Complete),
         continuation_of: None,
         duration_ms: None,
     };
@@ -327,7 +327,7 @@ async fn session_send_round_trips_through_the_chat_room() {
     );
     assert_eq!(
         session.composer().send_state,
-        Some(zeron_client::SendState::Sending)
+        Some(zeronium_client::SendState::Sending)
     );
     assert_ne!(
         client.workspace().session(CHAT).unwrap().indicator,
@@ -417,7 +417,7 @@ async fn sends_survive_a_room_outage_and_deliver_on_rejoin() {
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert!(edge.rows(CHAT).is_empty(), "room refused");
     assert_eq!(session.snapshot().pending.len(), 1, "durable echo stays");
-    let store = zeron_sync::DocsStore::open(dir.path()).unwrap();
+    let store = zeronium_sync::DocsStore::open(dir.path()).unwrap();
     assert!(
         store
             .sync_job_version(CHAT, "viewer-delivery")
@@ -527,21 +527,21 @@ struct HostService {
     spaces: Mutex<Vec<String>>,
 }
 
-const HOST_IMAGE: &str = "/Users/dev/.zeron/uploads/host.png";
+const HOST_IMAGE: &str = "/Users/dev/.zeronium/uploads/host.png";
 
 fn host_image() -> Vec<u8> {
     (0..100_000u32).map(|i| (i * 7 % 251) as u8).collect()
 }
 
 #[async_trait::async_trait]
-impl zeron_rpc::RpcService for HostService {
+impl zeronium_rpc::RpcService for HostService {
     async fn handle(
         &self,
         method: &str,
         params: serde_json::Value,
-    ) -> Result<zeron_rpc::RpcReply, zeron_rpc::RpcError> {
+    ) -> Result<zeronium_rpc::RpcReply, zeronium_rpc::RpcError> {
         use serde_json::json;
-        use zeron_rpc::{RpcReply, methods as m};
+        use zeronium_rpc::{RpcReply, methods as m};
         let value = match method {
             m::LIST_HARNESSES => json!([
                 {"id": "claude-code", "name": "Claude Code", "supportsSteering": true,
@@ -582,7 +582,7 @@ impl zeron_rpc::RpcService for HostService {
                     .lock()
                     .unwrap()
                     .push((id.clone(), name.clone(), unb64(&data)));
-                json!({ "path": format!("/Users/dev/.zeron/uploads/{}-{name}", &id[..8]) })
+                json!({ "path": format!("/Users/dev/.zeronium/uploads/{}-{name}", &id[..8]) })
             }
             m::READ_ATTACHMENT_CHUNK => {
                 let offset = params["offset"].as_u64().unwrap_or(0) as usize;
@@ -612,7 +612,7 @@ impl zeron_rpc::RpcService for HostService {
                 );
                 return Ok(RpcReply::Stream(Box::pin(stream)));
             }
-            other => return Err(zeron_rpc::RpcError::UnknownMethod(other.to_owned())),
+            other => return Err(zeronium_rpc::RpcError::UnknownMethod(other.to_owned())),
         };
         Ok(RpcReply::Value(value))
     }
@@ -623,11 +623,11 @@ async fn host_rpcs_ride_the_device_relay() {
     let edge = MockEdge::start().await;
     let _host = HostRegistry::start(&edge).await;
     let service = Arc::new(HostService::default());
-    let _relay = zeron_rpc::HostRelay::spawn(
-        zeron_rpc::HostRelayConfig::new(
+    let _relay = zeronium_rpc::HostRelay::spawn(
+        zeronium_rpc::HostRelayConfig::new(
             edge.edge_url(),
             HOST,
-            Arc::new(zeron_rpc::StaticToken("t".into())),
+            Arc::new(zeronium_rpc::StaticToken("t".into())),
         ),
         service.clone(),
         Arc::new(|_| true),
@@ -645,7 +645,7 @@ async fn host_rpcs_ride_the_device_relay() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    let harnesses = zeron_client::runtime::run({
+    let harnesses = zeronium_client::runtime::run({
         let client = client.clone();
         async move { Ok(client.list_harnesses(HOST).await) }
     })
@@ -659,7 +659,7 @@ async fn host_rpcs_ride_the_device_relay() {
 
     let c = client.clone();
     let models =
-        zeron_client::runtime::run(async move { Ok(c.list_models(HOST, "claude-code").await) })
+        zeronium_client::runtime::run(async move { Ok(c.list_models(HOST, "claude-code").await) })
             .await
             .unwrap();
     assert_eq!(models.len(), 1, "[1m] variant folded: {models:?}");
@@ -667,13 +667,13 @@ async fn host_rpcs_ride_the_device_relay() {
 
     let c = client.clone();
     let refs =
-        zeron_client::runtime::run(async move { c.list_refs(HOST, "/Users/dev/live").await })
+        zeronium_client::runtime::run(async move { c.list_refs(HOST, "/Users/dev/live").await })
             .await
             .unwrap();
     assert_eq!(refs[1].worktree_path.as_deref(), Some("/wt/live"));
 
     let c = client.clone();
-    let folders = zeron_client::runtime::run(async move { c.list_folders(HOST, None).await })
+    let folders = zeronium_client::runtime::run(async move { c.list_folders(HOST, None).await })
         .await
         .unwrap();
     assert!(folders.entries[0].is_repo);
@@ -683,7 +683,7 @@ async fn host_rpcs_ride_the_device_relay() {
     let seen = progress.clone();
     let c = client.clone();
     let upload = data.clone();
-    let path = zeron_client::runtime::run(async move {
+    let path = zeronium_client::runtime::run(async move {
         c.upload_attachment(
             HOST,
             "photo 1.png",
@@ -702,7 +702,7 @@ async fn host_rpcs_ride_the_device_relay() {
 
     let c = client.clone();
     let image =
-        zeron_client::runtime::run(async move { c.read_attachment(HOST, HOST_IMAGE).await })
+        zeronium_client::runtime::run(async move { c.read_attachment(HOST, HOST_IMAGE).await })
             .await
             .unwrap();
     assert_eq!(*image, host_image());
@@ -734,7 +734,7 @@ async fn host_rpcs_ride_the_device_relay() {
     session
         .send(SendRequest {
             text: "look at this".into(),
-            attachments: vec![zeron_client::OutgoingAttachment {
+            attachments: vec![zeronium_client::OutgoingAttachment {
                 name: "shot.png".into(),
                 mime_type: "image/png".into(),
                 data: vec![1, 2, 3, 4, 5],
@@ -746,7 +746,7 @@ async fn host_rpcs_ride_the_device_relay() {
     let pending = session.snapshot().pending[0].clone();
     assert_eq!(pending.visible_text, "look at this");
     let reference = pending.images[0].clone();
-    let (upload_id, name) = zeron_client::attachments::parse_pending_ref(&reference).unwrap();
+    let (upload_id, name) = zeronium_client::attachments::parse_pending_ref(&reference).unwrap();
     let (upload_id, name) = (upload_id.to_owned(), name.to_owned());
     let start = Instant::now();
     loop {
@@ -768,7 +768,7 @@ async fn host_rpcs_ride_the_device_relay() {
 
     let c = client.clone();
     let space_id =
-        zeron_client::runtime::run(
+        zeronium_client::runtime::run(
             async move { c.create_project(HOST, "/Users/dev/new", true).await },
         )
         .await
@@ -813,18 +813,18 @@ async fn a_pr_watch_waits_for_its_hosts_presence_instead_of_dialing() {
     tokio::time::sleep(Duration::from_secs(4)).await;
     assert_eq!(edge.relay_client_dials(HOST), 0, "dialed a host with no presence");
 
-    let relay = zeron_rpc::HostRelay::spawn(
-        zeron_rpc::HostRelayConfig::new(
+    let relay = zeronium_rpc::HostRelay::spawn(
+        zeronium_rpc::HostRelayConfig::new(
             edge.edge_url(),
             HOST,
-            Arc::new(zeron_rpc::StaticToken("t".into())),
+            Arc::new(zeronium_rpc::StaticToken("t".into())),
         ),
         Arc::new(HostService::default()),
         Arc::new(|_| true),
     );
     until("the host's relay", 10, || edge.relay_host_connected(HOST)).await;
     let beat = Instant::now();
-    host.set_presence(zeron_client_now());
+    host.set_presence(zeronium_client_now());
     until("the PR status", 10, || pr(&client) == Some(7)).await;
     assert!(
         beat.elapsed() < Duration::from_secs(3),
@@ -833,7 +833,7 @@ async fn a_pr_watch_waits_for_its_hosts_presence_instead_of_dialing() {
     );
 
     drop(relay);
-    host.set_presence(zeron_client_now() - 60_000);
+    host.set_presence(zeronium_client_now() - 60_000);
     until("the host to read offline", 10, || {
         client.workspace().device(HOST).is_some_and(|d| !d.online)
     })
@@ -913,8 +913,8 @@ async fn phone_born_sessions_reach_the_host_before_their_first_command() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let chat_id = client
-        .create_session(zeron_client::NewSession {
-            target: zeron_client::SessionTarget::Project {
+        .create_session(zeronium_client::NewSession {
+            target: zeronium_client::SessionTarget::Project {
                 space_id: SPACE.into(),
             },
             config: None,
@@ -964,7 +964,7 @@ async fn acked_command_recovers_failed_host_wake_without_opening_the_chat() {
     session
         .send(SendRequest::text("wake the cold host"))
         .unwrap();
-    let store = zeron_sync::DocsStore::open(dir.path()).unwrap();
+    let store = zeronium_sync::DocsStore::open(dir.path()).unwrap();
     let start = Instant::now();
     while edge.rows(CHAT).is_empty() || store.has_pending_chat_updates(CHAT).unwrap() {
         assert!(start.elapsed() < Duration::from_secs(10));
@@ -1018,7 +1018,7 @@ async fn a_refused_host_wake_settles_instead_of_retrying_forever() {
     session
         .send(SendRequest::text("to a foreign host"))
         .unwrap();
-    let store = zeron_sync::DocsStore::open(dir.path()).unwrap();
+    let store = zeronium_sync::DocsStore::open(dir.path()).unwrap();
     let start = Instant::now();
     while edge.rows(CHAT).is_empty()
         || store.has_pending_chat_updates(CHAT).unwrap()
@@ -1066,8 +1066,8 @@ async fn immediate_exit_after_first_send_recovers_new_chat_on_each_host_platform
         let client = phone(&edge, dir.path());
         await_chat(&client, CHAT).await;
         let chat = client
-            .create_session(zeron_client::NewSession {
-                target: zeron_client::SessionTarget::Project {
+            .create_session(zeronium_client::NewSession {
+                target: zeronium_client::SessionTarget::Project {
                     space_id: SPACE.into(),
                 },
                 config: Some(ChatConfig {
@@ -1091,9 +1091,9 @@ async fn immediate_exit_after_first_send_recovers_new_chat_on_each_host_platform
         else {
             panic!()
         };
-        let store = zeron_sync::DocsStore::open(dir.path()).unwrap();
+        let store = zeronium_sync::DocsStore::open(dir.path()).unwrap();
         let bytes = store
-            .load_snapshot(zeron_doc::REGISTRY_DOC_ID)
+            .load_snapshot(zeronium_doc::REGISTRY_DOC_ID)
             .unwrap()
             .unwrap();
         let saved = RegistryDoc::from_bytes(&bytes, "ios-live").unwrap();
@@ -1112,7 +1112,7 @@ async fn immediate_exit_after_first_send_recovers_new_chat_on_each_host_platform
             restarted.workspace().session(&chat).is_some(),
             "{platform}: new registry row was not durable"
         );
-        let store = zeron_sync::DocsStore::open(dir.path()).unwrap();
+        let store = zeronium_sync::DocsStore::open(dir.path()).unwrap();
         let start = Instant::now();
         while edge.rows(&chat).is_empty()
             || edge.nudges(&chat) == 0
@@ -1184,7 +1184,7 @@ async fn stalled_wakes_yield_delivery_capacity_to_later_chats() {
         .unwrap()
         .send(SendRequest::text("healthy destination"))
         .unwrap();
-    let store = zeron_sync::DocsStore::open(dir.path()).unwrap();
+    let store = zeronium_sync::DocsStore::open(dir.path()).unwrap();
     let start = Instant::now();
     while edge.nudges("z-healthy") == 0
         || store

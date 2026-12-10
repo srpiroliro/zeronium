@@ -6629,7 +6629,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e13084392c5e4bc371903e2935a5eaeed24905a7511356b883835e18a78f6879"
 
 [[package]]
-name = "zeron-cli"
+name = "zeronium-cli"
 version = "0.3.29"
 dependencies = [
  "anyhow",
@@ -6639,12 +6639,12 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "windows-sys 0.61.2",
- "zeron-launch",
- "zeron-update",
+ "zeronium-launch",
+ "zeronium-update",
 ]
 
 [[package]]
-name = "zeron-launch"
+name = "zeronium-launch"
 version = "0.3.29"
 dependencies = [
  "libc",
@@ -6652,7 +6652,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "zeron-notify"
+name = "zeronium-notify"
 version = "0.3.29"
 dependencies = [
  "objc",
@@ -6661,18 +6661,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "zeron-plugin-guard"
+name = "zeronium-plugin-guard"
 version = "0.3.29"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
-name = "zeron-preview-label"
+name = "zeronium-preview-label"
 version = "0.3.29"
 
 [[package]]
-name = "zeron-proto"
+name = "zeronium-proto"
 version = "0.3.29"
 dependencies = [
  "chrono",
@@ -6683,7 +6683,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "zeron-theme"
+name = "zeronium-theme"
 version = "0.3.29"
 dependencies = [
  "anyhow",
@@ -6697,7 +6697,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "zeron-update"
+name = "zeronium-update"
 version = "0.3.29"
 dependencies = [
  "anyhow",
@@ -6714,7 +6714,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "zeron-visual"
+name = "zeronium-visual"
 version = "0.3.29"
 dependencies = [
  "base64 0.22.1",
@@ -6726,17 +6726,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "zeron-visual-gpu"
+name = "zeronium-visual-gpu"
 version = "0.3.29"
 dependencies = [
  "pollster",
  "tracing",
  "wgpu",
- "zeron-visual",
+ "zeronium-visual",
 ]
 
 [[package]]
-name = "zeron-voice"
+name = "zeronium-voice"
 version = "0.3.29"
 dependencies = [
  "anyhow",
@@ -6752,7 +6752,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "zeron-zgx"
+name = "zeronium-zgx"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
@@ -6792,18 +6792,18 @@ dependencies = [
  "usvg",
  "windows-sys 0.61.2",
  "zatex",
- "zeron-cli",
- "zeron-launch",
- "zeron-notify",
- "zeron-plugin-guard",
- "zeron-preview-label",
- "zeron-proto",
- "zeron-theme",
- "zeron-update",
- "zeron-visual",
- "zeron-visual-gpu",
- "zeron-voice",
- "zeron-zgx-pixels",
+ "zeronium-cli",
+ "zeronium-launch",
+ "zeronium-notify",
+ "zeronium-plugin-guard",
+ "zeronium-preview-label",
+ "zeronium-proto",
+ "zeronium-theme",
+ "zeronium-update",
+ "zeronium-visual",
+ "zeronium-visual-gpu",
+ "zeronium-voice",
+ "zeronium-zgx-pixels",
  "zgx",
  "zgx-desktop",
  "zgx-gpu",
@@ -6812,7 +6812,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "zeron-zgx-pixels"
+name = "zeronium-zgx-pixels"
 version = "0.0.0"
 
 [[package]]

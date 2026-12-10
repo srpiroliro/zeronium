@@ -6,7 +6,7 @@ local default = require("@app/screens/shell/project_default")
 
 local M = {}
 
-export type Look = { hue: string, emoji: string?, src: string? }
+export type Look = { hue: string, seed: string, emoji: string?, src: string? }
 
 M.HUES = { "violet", "indigo", "blue", "sky", "cyan", "teal", "emerald", "lime", "amber", "orange", "rose", "pink" }
 
@@ -21,6 +21,11 @@ end)
 function M.hue(id: string): string
 	local p = by_id:get()[id]
 	return if p then default.hue(p) else default.hue_of(id)
+end
+
+function M.seed(id: string): string
+	local p = by_id:get()[id]
+	return if p then default.key(p) else id
 end
 
 local files = ui.state("project_look_files", {} :: { [string]: string | false })
@@ -159,12 +164,13 @@ end
 function M.of(p: sessions.Project): Look
 	local icon = p.icon
 	local hue = (icon and icon.hue) or default.hue(p)
+	local seed = default.key(p)
 	if icon and icon.image then
-		return { hue = hue, src = M.file(icon.image) }
+		return { hue = hue, seed = seed, src = M.file(icon.image) }
 	elseif icon and icon.emoji then
-		return { hue = hue, emoji = icon.emoji }
+		return { hue = hue, seed = seed, emoji = icon.emoji }
 	end
-	return { hue = hue, src = M.artwork(p) }
+	return { hue = hue, seed = seed, src = M.artwork(p) }
 end
 
 function M.by_id(id: string?): Look?

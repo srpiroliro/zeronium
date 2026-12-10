@@ -176,7 +176,7 @@ fn settings_devices_direct_peer_pairing_and_route_management_flow() {
                 log.borrow_mut().push(("peers.create_pairing".into(), arg.to_json()));
                 async {
                     Ok(Value::from_json(
-                        r##"{"uri":"zeron://pair?v=1&fp=aa11bb22cc33dd44&tok=secret123&r=192.168.1.10:27656","qrSvg":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><rect width=\"10\" height=\"10\" fill=\"#ffffff\"/><rect x=\"2\" y=\"2\" width=\"6\" height=\"6\" fill=\"#111111\"/></svg>","expiresAtMs":1800000000000}"##,
+                        r##"{"uri":"zeronium://pair?v=1&fp=aa11bb22cc33dd44&tok=secret123&r=192.168.1.10:27656","qrSvg":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><rect width=\"10\" height=\"10\" fill=\"#ffffff\"/><rect x=\"2\" y=\"2\" width=\"6\" height=\"6\" fill=\"#111111\"/></svg>","expiresAtMs":1800000000000}"##,
                     )
                     .unwrap())
                 }
@@ -267,7 +267,7 @@ fn settings_devices_direct_peer_pairing_and_route_management_flow() {
     assert_eq!(app.error(), None, "creating pairing URI errored");
     let tree = app.tree();
     assert!(
-        tree.contains("zeron://pair?v=1&fp=aa11bb22cc33dd44&tok=secret123"),
+        tree.contains("zeronium://pair?v=1&fp=aa11bb22cc33dd44&tok=secret123"),
         "generated pairing URI not displayed:\n{tree}"
     );
     assert!(
@@ -282,7 +282,7 @@ fn settings_devices_direct_peer_pairing_and_route_management_flow() {
     // 2. Enter a remote pairing URI and click "Pair & Connect".
     app.type_text(
         r#"role:textbox "Pairing URI""#,
-        "zeron://pair?v=1&fp=9988776655443322&tok=remote99&r=192.168.1.42:27656",
+        "zeronium://pair?v=1&fp=9988776655443322&tok=remote99&r=192.168.1.42:27656",
     );
     app.frames(10);
     app.click(r#"role:button "Pair & Connect""#);
@@ -295,7 +295,7 @@ fn settings_devices_direct_peer_pairing_and_route_management_flow() {
     assert!(tree.contains("fp 9988776655"), "paired fingerprint missing:\n{tree}");
     assert!(
         calls.borrow().iter().any(|(name, arg)| {
-            name == "peers.redeem_pairing" && arg.contains("zeron://pair?v=1&fp=9988776655443322")
+            name == "peers.redeem_pairing" && arg.contains("zeronium://pair?v=1&fp=9988776655443322")
         }),
         "expected peers.redeem_pairing call with typed URI: {:?}",
         calls.borrow()
