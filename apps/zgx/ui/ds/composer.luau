@@ -60,6 +60,7 @@ export type Fixed = {
 	worktree: boolean,
 	project: string?,
 	hue: string?,
+	seed: string?,
 	src: string?,
 	emoji: string?,
 	cloud: boolean?,
@@ -322,6 +323,9 @@ local function choice_mark(current: () -> Choice, ink: string?): Node
 				end,
 				hue = function(): string?
 					return current().hue
+				end,
+				seed = function(): string?
+					return (current() :: any).seed
 				end,
 				src = function(): string?
 					return current().src

@@ -221,6 +221,10 @@ local function head(): Node
 					return name:get()
 				end,
 				hue = shown_hue,
+				seed = function(): string?
+					local id = editing:get()
+					return if id then look.seed(id) else nil
+				end,
 				emoji = function(): string?
 					return if kind:get() == "emoji" then emoji:get() else nil
 				end,

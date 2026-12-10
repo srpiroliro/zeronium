@@ -155,8 +155,8 @@ local Row = ui.component(function(props: { now: State<any> }): Node
 				end),
 			}
 		end
-		local l = route.look(p.id) or { hue = route.hue(p.id) }
-		return Tile { label = p.name, hue = l.hue, src = l.src, emoji = l.emoji, size = 28, project = p.id }
+		local l = route.look(p.id) or { hue = route.hue(p.id), seed = route.seed(p.id) }
+		return Tile { label = p.name, hue = l.hue, seed = l.seed, src = l.src, emoji = l.emoji, size = 28, project = p.id }
 	end)
 	local function lit(): boolean
 		return over:get()

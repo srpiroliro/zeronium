@@ -22,6 +22,7 @@ struct ProjectOption: Equatable {
     let groupKey: String
     let groupName: String
     let colorIndex: Int
+    let tile: TruchetTile
     var isCloud = false
     var githubRepo: String?
 }
@@ -280,11 +281,11 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
     private func refreshChips() {
         var chips: [ComposerChip] = []
         if let p = project, runsOnCloud {
-            chips.append(ComposerChip(id: "project", title: p.groupName, symbol: nil, icon: ProjectTile.image(name: p.groupName, colorIndex: p.colorIndex)))
+            chips.append(ComposerChip(id: "project", title: p.groupName, symbol: nil, icon: ProjectTile.image(tile: p.tile)))
             chips.append(ComposerChip(id: "host", title: "Cloud", symbol: "cloud"))
             chips.append(ComposerChip(id: "branch", title: draft.branch.map { "From \($0)" } ?? "Default branch", symbol: nil, icon: BranchIcon.sized()))
         } else if let p = project {
-            chips.append(ComposerChip(id: "project", title: p.groupName, symbol: nil, icon: ProjectTile.image(name: p.groupName, colorIndex: p.colorIndex)))
+            chips.append(ComposerChip(id: "project", title: p.groupName, symbol: nil, icon: ProjectTile.image(tile: p.tile)))
             chips.append(ComposerChip(id: "host", title: p.deviceName, symbol: "desktopcomputer"))
             if p.git {
                 chips.append(ComposerChip(id: "branch", title: draft.worktree ? "New worktree" : (draft.branch ?? "Current branch"), symbol: nil, icon: BranchIcon.sized()))
@@ -325,7 +326,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
             let first = members[0]
             var hosts: [String] = []
             for m in members where !hosts.contains(m.deviceName) { hosts.append(m.deviceName) }
-            return UIAction(title: first.groupName, subtitle: hosts.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }.joined(separator: ", "), image: ProjectTile.image(name: first.groupName, colorIndex: first.colorIndex, side: 18), state: first.groupKey == picked ? .on : .off) { [weak self] _ in
+            return UIAction(title: first.groupName, subtitle: hosts.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }.joined(separator: ", "), image: ProjectTile.image(tile: first.tile, side: 18), state: first.groupKey == picked ? .on : .off) { [weak self] _ in
                 self?.pickProject(members)
             }
         })]

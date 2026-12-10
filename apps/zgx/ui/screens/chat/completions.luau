@@ -83,8 +83,8 @@ function M.bind(b: Bind): { [string]: any }
 					detail = if c.project then names[c.project] else nil,
 					tile = if c.project and names[c.project]
 						then (function(): any
-							local l: any = route.look(c.project) or { hue = route.hue(c.project) }
-							return { label = names[c.project], hue = l.hue, src = l.src, emoji = l.emoji, project = c.project }
+							local l: any = route.look(c.project) or { hue = route.hue(c.project), seed = route.seed(c.project) }
+							return { label = names[c.project], hue = l.hue, seed = l.seed, src = l.src, emoji = l.emoji, project = c.project }
 						end)()
 						else nil,
 					icon = "side-chat",

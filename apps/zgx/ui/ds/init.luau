@@ -73,6 +73,7 @@ return {
 	AccountRow = require("@self/account_row"),
 	Avatar = require("@self/avatar"),
 	Tile = require("@self/tile"),
+	Truchet = require("@self/truchet"),
 	TitleBar = require("@self/title_bar"),
 	IconButton = require("@self/icon_button").IconButton,
 	ToggleButton = require("@self/toggle_button"),

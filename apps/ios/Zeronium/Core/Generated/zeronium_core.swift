@@ -9536,13 +9536,15 @@ public struct ProjectRef: Equatable, Hashable {
     public var id: String
     public var name: String
     public var colorIndex: UInt32
+    public var tile: TruchetTile
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, name: String, colorIndex: UInt32) {
+    public init(id: String, name: String, colorIndex: UInt32, tile: TruchetTile) {
         self.id = id
         self.name = name
         self.colorIndex = colorIndex
+        self.tile = tile
     }
 
     
@@ -9563,7 +9565,8 @@ public struct FfiConverterTypeProjectRef: FfiConverterRustBuffer {
             try ProjectRef(
                 id: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
-                colorIndex: FfiConverterUInt32.read(from: &buf)
+                colorIndex: FfiConverterUInt32.read(from: &buf), 
+                tile: FfiConverterTypeTruchetTile.read(from: &buf)
         )
     }
 
@@ -9571,6 +9574,7 @@ public struct FfiConverterTypeProjectRef: FfiConverterRustBuffer {
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterUInt32.write(value.colorIndex, into: &buf)
+        FfiConverterTypeTruchetTile.write(value.tile, into: &buf)
     }
 }
 
@@ -9595,6 +9599,7 @@ public struct ProjectView: Equatable, Hashable {
     public var name: String
     public var path: String
     public var colorIndex: UInt32
+    public var tile: TruchetTile
     public var deviceId: String
     public var deviceName: String?
     public var deviceOnline: Bool
@@ -9610,11 +9615,12 @@ public struct ProjectView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, name: String, path: String, colorIndex: UInt32, deviceId: String, deviceName: String?, deviceOnline: Bool, isCloud: Bool, githubRepo: String?, gitDetected: Bool, createdAtMs: Int64, groupKey: String, groupName: String, indicator: ChatIndicator, unseenCount: UInt32, sessions: [SessionRow]) {
+    public init(id: String, name: String, path: String, colorIndex: UInt32, tile: TruchetTile, deviceId: String, deviceName: String?, deviceOnline: Bool, isCloud: Bool, githubRepo: String?, gitDetected: Bool, createdAtMs: Int64, groupKey: String, groupName: String, indicator: ChatIndicator, unseenCount: UInt32, sessions: [SessionRow]) {
         self.id = id
         self.name = name
         self.path = path
         self.colorIndex = colorIndex
+        self.tile = tile
         self.deviceId = deviceId
         self.deviceName = deviceName
         self.deviceOnline = deviceOnline
@@ -9649,6 +9655,7 @@ public struct FfiConverterTypeProjectView: FfiConverterRustBuffer {
                 name: FfiConverterString.read(from: &buf), 
                 path: FfiConverterString.read(from: &buf), 
                 colorIndex: FfiConverterUInt32.read(from: &buf), 
+                tile: FfiConverterTypeTruchetTile.read(from: &buf), 
                 deviceId: FfiConverterString.read(from: &buf), 
                 deviceName: FfiConverterOptionString.read(from: &buf), 
                 deviceOnline: FfiConverterBool.read(from: &buf), 
@@ -9669,6 +9676,7 @@ public struct FfiConverterTypeProjectView: FfiConverterRustBuffer {
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterString.write(value.path, into: &buf)
         FfiConverterUInt32.write(value.colorIndex, into: &buf)
+        FfiConverterTypeTruchetTile.write(value.tile, into: &buf)
         FfiConverterString.write(value.deviceId, into: &buf)
         FfiConverterOptionString.write(value.deviceName, into: &buf)
         FfiConverterBool.write(value.deviceOnline, into: &buf)
@@ -11711,6 +11719,68 @@ public func FfiConverterTypeTranscriptStatus_lift(_ buf: RustBuffer) throws -> T
 #endif
 public func FfiConverterTypeTranscriptStatus_lower(_ value: TranscriptStatus) -> RustBuffer {
     return FfiConverterTypeTranscriptStatus.lower(value)
+}
+
+
+public struct TruchetTile: Equatable, Hashable {
+    public var mask: UInt16
+    public var bg: UInt32
+    public var primary: UInt32
+    public var secondary: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(mask: UInt16, bg: UInt32, primary: UInt32, secondary: UInt32) {
+        self.mask = mask
+        self.bg = bg
+        self.primary = primary
+        self.secondary = secondary
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TruchetTile: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTruchetTile: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TruchetTile {
+        return
+            try TruchetTile(
+                mask: FfiConverterUInt16.read(from: &buf), 
+                bg: FfiConverterUInt32.read(from: &buf), 
+                primary: FfiConverterUInt32.read(from: &buf), 
+                secondary: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TruchetTile, into buf: inout [UInt8]) {
+        FfiConverterUInt16.write(value.mask, into: &buf)
+        FfiConverterUInt32.write(value.bg, into: &buf)
+        FfiConverterUInt32.write(value.primary, into: &buf)
+        FfiConverterUInt32.write(value.secondary, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTruchetTile_lift(_ buf: RustBuffer) throws -> TruchetTile {
+    return try FfiConverterTypeTruchetTile.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTruchetTile_lower(_ value: TruchetTile) -> RustBuffer {
+    return FfiConverterTypeTruchetTile.lower(value)
 }
 
 
@@ -19554,6 +19624,15 @@ public func projectColorIndex(spacePath: String) -> UInt32  {
     )
 })
 }
+public func projectTruchetTile(seed: String, hue: String?) -> TruchetTile  {
+    return try!  FfiConverterTypeTruchetTile_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeronium_mobile_fn_func_project_truchet_tile(
+        FfiConverterString.lower(seed),
+        FfiConverterOptionString.lower(hue),uniffiCallStatus
+    )
+})
+}
 public func reasoningLabel(level: String) -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
         uniffiCallStatus in
@@ -19726,6 +19805,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeronium_mobile_checksum_func_project_color_index() != 25960) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeronium_mobile_checksum_func_project_truchet_tile() != 18203) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeronium_mobile_checksum_func_reasoning_label() != 6109) {

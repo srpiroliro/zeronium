@@ -323,7 +323,7 @@ private fun ProjectChip(
     ContextChip(
         project?.groupName ?: "No project",
         leading = {
-            if (project != null) ProjectTile(project.groupName, project.colorIndex.toInt(), 18.dp)
+            if (project != null) ProjectTile(project.tile, 18.dp)
             else ZIcon(ZIcons.Home, null, Modifier.size(16.dp))
         },
         onClick = { open = true },
@@ -372,7 +372,7 @@ private fun ProjectSheet(
                         selected = first.groupKey == picked?.groupKey,
                         index = i,
                         count = groups.size,
-                        leading = { ProjectTile(first.groupName, first.colorIndex.toInt(), 40.dp) },
+                        leading = { ProjectTile(first.tile, 40.dp) },
                         title = first.groupName,
                         supporting = hosts.joinToString(", "),
                         mono = false,

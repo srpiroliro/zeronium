@@ -199,6 +199,10 @@ local function pane_tile(id: string, place: number): Node
 				local p = now()
 				return if p then look.of(p).hue else nil
 			end,
+			seed = function(): string?
+				local p = now()
+				return if p then look.of(p).seed else nil
+			end,
 			src = function(): string?
 				local p = now()
 				return if p then look.of(p).src else nil

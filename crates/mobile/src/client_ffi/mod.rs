@@ -599,6 +599,11 @@ pub fn project_color_count() -> u32 {
 }
 
 #[uniffi::export]
+pub fn project_truchet_tile(seed: String, hue: Option<String>) -> TruchetTile {
+    zeronium_proto::truchet_tile(&seed, hue.as_deref()).into()
+}
+
+#[uniffi::export]
 pub fn parse_user_message(content: String) -> ParsedUserMessage {
     zc::attachments::parse_user_message(&content).into()
 }

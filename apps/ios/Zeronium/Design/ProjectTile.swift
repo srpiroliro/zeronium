@@ -1,31 +1,73 @@
 import UIKit
 
 enum ProjectTile {
-    static func letter(_ name: String) -> String {
-        String(name.trimmingCharacters(in: .whitespaces).first ?? "?").uppercased()
+    private struct CacheKey: Hashable {
+        let tile: TruchetTile
+        let sidePx: Int
+        let scalePx: Int
     }
 
-    static func image(name: String, colorIndex: Int, side: CGFloat = 14) -> UIImage {
-        let tone = Palette.projectDots[colorIndex % Palette.projectDots.count]
-        let asset = UIImageAsset()
+    private static var cache: [CacheKey: UIImage] = [:]
+    private static let cacheCap = 256
+
+    static func image(tile: TruchetTile, side: CGFloat = 14) -> UIImage {
         let scale = UITraitCollection.current.displayScale > 0 ? UITraitCollection.current.displayScale : 3
+        let key = CacheKey(
+            tile: tile,
+            sidePx: Int((side * 10).rounded()),
+            scalePx: Int((scale * 10).rounded())
+        )
+        if let hit = cache[key] {
+            return hit
+        }
         let format = UIGraphicsImageRendererFormat()
         format.scale = scale
-        for style in [UIUserInterfaceStyle.light, .dark] {
-            let traits = UITraitCollection { $0.userInterfaceStyle = style; $0.displayScale = scale }
-            let t = tone.resolvedColor(with: traits)
-            let img = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { _ in
-                let k = side / 13
-                t.withAlphaComponent(0.08).setFill()
-                UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: side, height: side), cornerRadius: 3 * k).fill()
-                let font = Fonts.ui(.monoMedium, 9 * k)
-                let s = NSAttributedString(string: letter(name), attributes: [.font: font, .foregroundColor: t.withAlphaComponent(0.85)])
-                let size = s.size()
-                s.draw(at: CGPoint(x: (side - size.width) / 2, y: side / 2 - (font.ascender - font.capHeight / 2)))
-            }.withRenderingMode(.alwaysOriginal)
-            asset.register(img, with: traits)
+        let radius = max(3, side * 0.24)
+        let img = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { ctx in
+            let rect = CGRect(x: 0, y: 0, width: side, height: side)
+            let clip = UIBezierPath(roundedRect: rect, cornerRadius: radius)
+            clip.addClip()
+
+            UIColor(hex: tile.bg).setFill()
+            ctx.fill(rect)
+
+            let primary = UIColor(hex: tile.primary)
+            let secondary = UIColor(hex: tile.secondary)
+            let cell = side / 3
+            let r = cell / 2
+            let strokeWidth = cell * 0.28
+
+            for cy in 0..<3 {
+                for cx in 0..<3 {
+                    let idx = cy * 3 + cx
+                    let flip = ((tile.mask >> idx) & 1) != 0
+                    let left = CGFloat(cx) * cell
+                    let top = CGFloat(cy) * cell
+                    let right = left + cell
+                    let bottom = top + cell
+                    let path = UIBezierPath()
+                    if flip {
+                        path.addArc(withCenter: CGPoint(x: right, y: top), radius: r, startAngle: .pi / 2, endAngle: .pi, clockwise: true)
+                        path.move(to: CGPoint(x: left, y: bottom - r))
+                        path.addArc(withCenter: CGPoint(x: left, y: bottom), radius: r, startAngle: 1.5 * .pi, endAngle: 2 * .pi, clockwise: true)
+                    } else {
+                        path.addArc(withCenter: CGPoint(x: left, y: top), radius: r, startAngle: 0, endAngle: .pi / 2, clockwise: true)
+                        path.move(to: CGPoint(x: right - r, y: bottom))
+                        path.addArc(withCenter: CGPoint(x: right, y: bottom), radius: r, startAngle: .pi, endAngle: 1.5 * .pi, clockwise: true)
+                    }
+                    path.lineWidth = strokeWidth
+                    path.lineCapStyle = .butt
+                    ((cx + cy) & 1 == 0 ? primary : secondary).setStroke()
+                    path.stroke()
+                }
+            }
+        }.withRenderingMode(.alwaysOriginal)
+
+        if cache.count >= cacheCap {
+            cache.removeAll(keepingCapacity: true)
         }
-        return asset.image(with: UITraitCollection { $0.userInterfaceStyle = UITraitCollection.current.userInterfaceStyle; $0.displayScale = scale })
+        cache[key] = img
+        return img
     }
 }
 

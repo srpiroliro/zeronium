@@ -2720,7 +2720,7 @@
             "pink": "Pink"
           },
           "default_artwork": "Its repository's own logo, found in the project.",
-          "default_initial": "Its initial, on the color you choose.",
+          "default_initial": "A generated Truchet pattern, in the color you choose.",
           "drop": "Drop an image here",
           "drop_release": "Drop to use this image",
           "choose": "Choose an image",

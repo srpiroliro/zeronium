@@ -396,6 +396,9 @@ local function project_row(_p: Row, _i: number, p: State<Row>): Node
 			hue = function(): string?
 				return look.of(p:get()).hue
 			end,
+			seed = function(): string?
+				return look.of(p:get()).seed
+			end,
 			src = function(): string?
 				return look.of(p:get()).src
 			end,

@@ -1050,6 +1050,7 @@ local function Composer(): Node
 			worktree = path ~= nil and s.cwd ~= nil and s.cwd ~= path,
 			project = project,
 			hue = if project and s.project then (if look then look.hue else route.hue(s.project)) else nil,
+			seed = if project and s.project then (if look then look.seed else route.seed(s.project)) else nil,
 			src = if look then look.src else nil,
 			emoji = if look then look.emoji else nil,
 		}

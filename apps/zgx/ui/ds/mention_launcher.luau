@@ -194,7 +194,7 @@ end
 local function tile(item: any): Node
 	local t = item.tile
 	if t then
-		return Tile { label = t.label, hue = t.hue, src = t.src, emoji = t.emoji, project = t.project, size = 18 }
+		return Tile { label = t.label, hue = t.hue, seed = t.seed, src = t.src, emoji = t.emoji, project = t.project, size = 18 }
 	end
 	local lead: Node
 	if item.file or item.dir or item.file_icon then

@@ -19,6 +19,7 @@ struct SessionRowVM: Hashable {
     var projectName: String
     var hasProject: Bool
     var colorIndex: Int
+    var projectTile: TruchetTile = TruchetTile(mask: 0, bg: 0x38383b, primary: 0xaaaab0, secondary: 0xc5c5ca)
     var harness: String?
     var branch: String?
     var pr: PR?
@@ -108,7 +109,7 @@ final class SessionCell: UICollectionViewListCell {
         title.textColor = vm.unseen || vm.status != .idle ? Palette.text : Palette.text.withAlphaComponent(0.88)
         let metaFont = Fonts.ui(.sans, TypeScale.size(13.5))
         let tileSide = (14 * TypeScale.factor).rounded()
-        let tile = NSTextAttachment(image: ProjectTile.image(name: vm.hasProject ? vm.projectName : "Home", colorIndex: vm.colorIndex, side: tileSide))
+        let tile = NSTextAttachment(image: ProjectTile.image(tile: vm.projectTile, side: tileSide))
         tile.bounds = CGRect(x: 0, y: (metaFont.xHeight - tileSide) / 2, width: tileSide, height: tileSide)
         let metaText = NSMutableAttributedString(attachment: tile)
         if let waitingOn = vm.waitingOn {

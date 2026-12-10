@@ -523,6 +523,8 @@ final class AppModel {
         }
     }
 
+    private static let homeTile = projectTruchetTile(seed: "home", hue: "gray")
+
     static func vm(_ r: SessionRow) -> SessionRowVM {
         SessionRowVM(
             id: r.id,
@@ -530,6 +532,7 @@ final class AppModel {
             projectName: r.project?.name ?? r.deviceName ?? "No project",
             hasProject: r.project != nil,
             colorIndex: Int(r.project?.colorIndex ?? projectColorIndex(spacePath: "home")),
+            projectTile: r.project?.tile ?? homeTile,
             harness: r.harness,
             branch: r.branch,
             pr: r.pullRequest.map { pr in
@@ -728,7 +731,7 @@ final class AppModel {
     }
 
     @MainActor var projectOptions: [ProjectOption] {
-        rawProjects.filter { !$0.isCloud || isDemo || cloud.available }.map { ProjectOption(id: $0.id, name: $0.name, path: $0.path, device: $0.deviceId, deviceName: $0.deviceName ?? deviceName($0.deviceId), online: $0.deviceOnline, git: $0.gitDetected, groupKey: $0.groupKey, groupName: $0.groupName, colorIndex: Int($0.colorIndex), isCloud: $0.isCloud, githubRepo: $0.githubRepo) }
+        rawProjects.filter { !$0.isCloud || isDemo || cloud.available }.map { ProjectOption(id: $0.id, name: $0.name, path: $0.path, device: $0.deviceId, deviceName: $0.deviceName ?? deviceName($0.deviceId), online: $0.deviceOnline, git: $0.gitDetected, groupKey: $0.groupKey, groupName: $0.groupName, colorIndex: Int($0.colorIndex), tile: $0.tile, isCloud: $0.isCloud, githubRepo: $0.githubRepo) }
     }
 
     var hostOptions: [HostOption] {

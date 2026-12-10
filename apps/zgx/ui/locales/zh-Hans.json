@@ -2720,7 +2720,7 @@
             "pink": "粉色"
           },
           "default_artwork": "使用项目中找到的仓库标志。",
-          "default_initial": "首字母，配上你选的颜色。",
+          "default_initial": "自动生成的 Truchet 几何图案，配上你选的颜色。",
           "drop": "将图片拖到此处",
           "drop_release": "松开以使用此图片",
           "choose": "选择图片",

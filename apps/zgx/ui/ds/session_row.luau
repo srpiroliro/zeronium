@@ -513,12 +513,12 @@ function M.Section(props: SectionProps): Node
 	return ui.row(row)
 end
 
-function M.tile(inside: Node, badge: (() -> status.Kind?)?, hue: string?, src: string?, emoji: string?, project: string?): Node
+function M.tile(inside: Node?, badge: (() -> status.Kind?)?, hue: string?, src: string?, emoji: string?, project: string?, seed: (string | () -> string?)?, label: (string | () -> string?)?): Node
 	return ui.div {
 		relative = true,
 		w = 18,
 		h = 18,
-		Tile { hue = hue, inside = inside, size = 18, src = src, emoji = emoji, project = project },
+		Tile { label = label, hue = hue, inside = inside, size = 18, src = src, emoji = emoji, seed = seed, project = project },
 		if badge
 			then ui.presence(badge, function(kind: status.Kind): Node
 				return ui.div { absolute = true, right = -3, top = -3, status.StatusDot { kind = kind, size = 8 } }

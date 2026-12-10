@@ -355,8 +355,8 @@ local groups = ui.computed(function(): Groups
 		out.of[p.id] = first.id
 		if not seen[first.id] then
 			seen[first.id] = true
-			local l = route.look(first.id) or { hue = route.hue(first.id) }
-			table.insert(out.list, { id = first.id, name = first.name, hue = l.hue, src = l.src, emoji = l.emoji, sessions = {} })
+			local l = route.look(first.id) or { hue = route.hue(first.id), seed = route.seed(first.id) }
+			table.insert(out.list, { id = first.id, name = first.name, hue = l.hue, seed = l.seed, src = l.src, emoji = l.emoji, sessions = {} })
 		end
 	end
 	table.insert(out.list, { id = NO_PROJECT, name = locale.s("shell.sidebar.chats"), icon = "side-chat", sessions = {} })

@@ -7,7 +7,8 @@ use zeronium_doc::WorkspaceState;
 use zeronium_proto::view::{attention_rank, display_status, project_key, representative_space};
 use zeronium_proto::{
     ChangeRequestState, ChangeRequestSummary, Chat, ChatIndicator, CheckoutChangeRequestStatus,
-    Device, Session, SidebarPreferences, SleepState, Space, WaitingKind,
+    Device, Session, SidebarPreferences, SleepState, Space, TruchetTile, WaitingKind,
+    project_truchet_tile,
 };
 
 use crate::catalog;
@@ -37,6 +38,7 @@ pub struct ProjectRef {
     pub id: String,
     pub name: String,
     pub color_index: u32,
+    pub tile: TruchetTile,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -102,6 +104,7 @@ pub struct ProjectView {
     pub name: String,
     pub path: String,
     pub color_index: u32,
+    pub tile: TruchetTile,
     pub device_id: String,
     pub device_name: Option<String>,
     pub device_online: bool,
@@ -447,10 +450,14 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
         .space_id
         .as_deref()
         .and_then(|id| rc.spaces.get(id))
-        .map(|space| ProjectRef {
-            id: space.id.clone(),
-            name: space.display_name().to_owned(),
-            color_index: project_color_index(&representative_space(rc.all_spaces, space).path),
+        .map(|space| {
+            let rep = representative_space(rc.all_spaces, space);
+            ProjectRef {
+                id: space.id.clone(),
+                name: space.display_name().to_owned(),
+                color_index: project_color_index(&rep.path),
+                tile: project_truchet_tile(space, rep),
+            }
         });
     let device = rc.devices.get(chat.device_id.as_str());
     let config = chat.config.as_ref();
@@ -653,6 +660,7 @@ pub(crate) fn derive(
                 name: space.display_name().to_owned(),
                 path: space.path.clone(),
                 color_index: project_color_index(&representative.path),
+                tile: project_truchet_tile(space, representative),
                 device_id: space.device_id.clone(),
                 device_name: if is_cloud_device(&space.device_id) {
                     Some(CLOUD_NAME.to_owned())
@@ -792,6 +800,7 @@ fn snapshot_hash(s: &WorkspaceSnapshot) -> u64 {
         project.name.hash(&mut h);
         project.path.hash(&mut h);
         project.color_index.hash(&mut h);
+        project.tile.hash(&mut h);
         project.group_key.hash(&mut h);
         project.group_name.hash(&mut h);
         project.device_name.hash(&mut h);
@@ -985,5 +994,75 @@ mod tests {
         let row = snapshot.session("parent").unwrap();
         assert_eq!(row.indicator, ChatIndicator::Waiting);
         assert!(row.waiting_on.is_empty() && row.waiting_since_ms.is_some());
+    }
+
+    #[test]
+    fn project_truchet_tiles_match_across_clones_and_follow_icon_hue() {
+        let now = Utc::now();
+        let make_space = |id: &str, device: &str, repo: Option<&str>, hue: Option<&str>, secs: i64| Space {
+            id: id.to_owned(),
+            device_id: device.to_owned(),
+            path: format!("/code/{id}"),
+            name: Some("Zeronium".to_owned()),
+            git_detected: repo.is_some(),
+            git_checked_at: None,
+            checkout_id: None,
+            repository_id: repo.map(str::to_owned),
+            github_repo: None,
+            icon: hue.map(|h| zeronium_proto::SpaceIcon { emoji: None, image: None, hue: Some(h.to_owned()) }),
+            created_at: now + chrono::Duration::seconds(secs),
+        };
+        let make_chat = |id: &str, space: &str, device: &str| -> Chat {
+            serde_json::from_value(serde_json::json!({
+                "id": id,
+                "deviceId": device,
+                "title": id,
+                "archived": false,
+                "cwd": format!("/code/{space}"),
+                "branch": "main",
+                "spaceId": space,
+                "createdAt": now,
+                "lastMessageAt": now,
+            }))
+            .unwrap()
+        };
+        let mut state = WorkspaceState {
+            chats: vec![make_chat("c1", "mac-space", "mac"), make_chat("c2", "linux-space", "linux")],
+            devices: Vec::new(),
+            sessions: Vec::new(),
+            spaces: vec![
+                make_space("mac-space", "mac", Some("commit:abc"), None, 0),
+                make_space("linux-space", "linux", Some("commit:abc"), None, 10),
+            ],
+        };
+        let derive = |st: &WorkspaceState| {
+            super::derive(
+                st,
+                None,
+                &DeriveContext {
+                    self_device_id: "phone",
+                    now,
+                    presence: &HashMap::new(),
+                    change_requests: &[],
+                    send_states: &HashMap::new(),
+                    synced: true,
+                    previous: None,
+                },
+            )
+        };
+        let snap1 = derive(&state);
+        let p_mac = snap1.project("mac-space").unwrap();
+        let p_linux = snap1.project("linux-space").unwrap();
+        assert_eq!(p_mac.tile, p_linux.tile);
+        assert_eq!(snap1.session("c1").unwrap().project.as_ref().unwrap().tile, p_mac.tile);
+        assert_eq!(snap1.session("c2").unwrap().project.as_ref().unwrap().tile, p_linux.tile);
+
+        // Changing the representative's synced icon hue recolors both clones and updates content_hash.
+        state.spaces[0].icon = Some(zeronium_proto::SpaceIcon { emoji: None, image: None, hue: Some("amber".to_owned()) });
+        let snap2 = derive(&state);
+        assert_ne!(snap1.content_hash, snap2.content_hash);
+        assert_eq!(snap2.project("mac-space").unwrap().tile.mask, p_mac.tile.mask);
+        assert_eq!(snap2.project("mac-space").unwrap().tile.bg, 0x523302);
+        assert_eq!(snap2.project("linux-space").unwrap().tile, snap2.project("mac-space").unwrap().tile);
     }
 }

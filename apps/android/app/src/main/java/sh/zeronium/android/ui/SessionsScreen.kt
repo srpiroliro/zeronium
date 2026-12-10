@@ -581,7 +581,7 @@ private fun Subline(row: SessionRow) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         val project = row.project
         if (project != null) {
-            ProjectTile(project.name, project.colorIndex.toInt(), 16.dp)
+            ProjectTile(project.tile, 16.dp)
             Spacer(Modifier.width(6.dp))
         }
         if (waiting != null) {

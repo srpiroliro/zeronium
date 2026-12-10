@@ -23,6 +23,7 @@ export type Item = {
 	svg_seed: string?,
 	icon: Icon.Name?,
 	hue: string?,
+	seed: string?,
 	project: string?,
 	src: string?,
 	emoji: string?,
@@ -133,7 +134,7 @@ local function tile(item: Item): Node
 		return Avatar { seed = item.label, size = 18, label = locale.t("ds.provider_card.account") }
 	end
 	if item.hue or item.src or item.emoji then
-		return Tile { label = item.label, hue = item.hue, src = item.src, emoji = item.emoji, size = 18, project = item.project }
+		return Tile { label = item.label, hue = item.hue, seed = item.seed, src = item.src, emoji = item.emoji, size = 18, project = item.project }
 	end
 	if item.icon then
 		return Menu.glyph(item.icon)

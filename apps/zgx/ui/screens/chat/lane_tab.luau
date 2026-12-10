@@ -135,6 +135,10 @@ function M.tile(tab: any): Node
 				local p = project_of(tab, picked)
 				return if p then look.of(p).hue else nil
 			end,
+			seed = function(): string?
+				local p = project_of(tab, picked)
+				return if p then look.of(p).seed else nil
+			end,
 			src = function(): string?
 				local p = project_of(tab, picked)
 				return if p then look.of(p).src else nil

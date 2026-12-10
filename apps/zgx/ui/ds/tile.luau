@@ -5,10 +5,12 @@ export type Props = {
 	inside: Node?,
 	src: (string | () -> string?)?,
 	emoji: (string | () -> string?)?,
+	seed: (string | () -> string?)?,
 	project: (string | () -> string?)?,
 }
 
 local control = require("@self/control")
+local truchet = require("@self/truchet")
 
 local function corner(size: number): string
 	return if size >= 56 then "$radius.xl" elseif size >= 32 then "$radius.md" else "$radius.sm"
@@ -125,15 +127,66 @@ local function tile(props: Props): Node
 			},
 		}
 	end
+	local function pattern(): Node
+		local key_src = props.seed or props.project
+		local function cur_seed(): string
+			return read(key_src) or control.text(props.label) or ""
+		end
+		local function cur_hue(): string?
+			return read(props.hue)
+		end
+		local dynamic = type(key_src) == "function" or type(props.hue) == "function"
+		local ref = if dynamic then ui.ref() else nil
+		local function sync(el: Element?)
+			local s = cur_seed()
+			local h = cur_hue()
+			if el then
+				truchet.apply(el, s, h)
+			end
+		end
+		if dynamic and ref then
+			ui.effect(function()
+				sync(ref:get())
+			end)
+		end
+		local name_label: (string | () -> string?)? = nil
+		if props.label ~= nil then
+			if type(props.label) == "function" or control.is_message(props.label) then
+				name_label = function(): string?
+					return control.text(props.label)
+				end
+			else
+				name_label = control.text(props.label)
+			end
+		end
+		return ui.div {
+			w = size,
+			h = size,
+			shrink = 0,
+			rounded = radius,
+			overflow = "hidden",
+			bg = "$zeronium.secondary.bg",
+			bg_shader = truchet.shader,
+			shader_params = truchet.params(cur_seed(), cur_hue()),
+			label = name_label,
+			ref = ref,
+			on_mount = if dynamic
+				then function(el: Element)
+					sync(el)
+				end
+				else nil,
+		}
+	end
+	local use_truchet = props.inside == nil and (props.seed ~= nil or props.project ~= nil)
 	local src, glyph = props.src, props.emoji
 	if type(src) == "function" or type(glyph) == "function" then
 		return ui.switch(function(): string
 			local s, e = read(src), read(glyph)
-			return if s and s ~= "" then "artwork" elseif e and e ~= "" then "emoji" else "hued"
+			return if s and s ~= "" then "artwork" elseif e and e ~= "" then "emoji" else "default"
 		end, {
 			artwork = if src then artwork() else ui.div {},
 			emoji = if glyph then emoji() else ui.div {},
-			hued = hued(),
+			default = if use_truchet then pattern() else hued(),
 		})
 	end
 	if src and src ~= "" then
@@ -142,7 +195,7 @@ local function tile(props: Props): Node
 	if glyph and glyph ~= "" then
 		return emoji()
 	end
-	return hued()
+	return if use_truchet then pattern() else hued()
 end
 
 return function(props: Props): Node

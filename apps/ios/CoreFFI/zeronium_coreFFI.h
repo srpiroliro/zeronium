@@ -1729,6 +1729,11 @@ uint32_t uniffi_zeronium_mobile_fn_func_project_color_count(RustCallStatus *_Non
 uint32_t uniffi_zeronium_mobile_fn_func_project_color_index(RustBuffer space_path, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERONIUM_MOBILE_FN_FUNC_PROJECT_TRUCHET_TILE
+#define UNIFFI_FFIDEF_UNIFFI_ZERONIUM_MOBILE_FN_FUNC_PROJECT_TRUCHET_TILE
+RustBuffer uniffi_zeronium_mobile_fn_func_project_truchet_tile(RustBuffer seed, RustBuffer hue, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERONIUM_MOBILE_FN_FUNC_REASONING_LABEL
 #define UNIFFI_FFIDEF_UNIFFI_ZERONIUM_MOBILE_FN_FUNC_REASONING_LABEL
 RustBuffer uniffi_zeronium_mobile_fn_func_reasoning_label(RustBuffer level, RustCallStatus *_Nonnull out_status
@@ -2145,6 +2150,12 @@ uint16_t uniffi_zeronium_mobile_checksum_func_project_color_count(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERONIUM_MOBILE_CHECKSUM_FUNC_PROJECT_COLOR_INDEX
 #define UNIFFI_FFIDEF_UNIFFI_ZERONIUM_MOBILE_CHECKSUM_FUNC_PROJECT_COLOR_INDEX
 uint16_t uniffi_zeronium_mobile_checksum_func_project_color_index(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERONIUM_MOBILE_CHECKSUM_FUNC_PROJECT_TRUCHET_TILE
+#define UNIFFI_FFIDEF_UNIFFI_ZERONIUM_MOBILE_CHECKSUM_FUNC_PROJECT_TRUCHET_TILE
+uint16_t uniffi_zeronium_mobile_checksum_func_project_truchet_tile(void
     
 );
 #endif

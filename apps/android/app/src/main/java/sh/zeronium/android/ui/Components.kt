@@ -1,5 +1,6 @@
 package sh.zeronium.android.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,25 +17,26 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LoadingIndicator
-import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import sh.zeronium.android.design.LocalDarkTheme
 import sh.zeronium.android.design.ProjectColors
 import uniffi.zeronium_core.ChatIndicator
 import uniffi.zeronium_core.SessionRow
+import uniffi.zeronium_core.TruchetTile
 import uniffi.zeronium_core.projectColorIndex
 
 fun segmentShape(index: Int, count: Int, outer: Dp = 24.dp, inner: Dp = 6.dp): Shape {
@@ -70,36 +72,45 @@ fun SegmentedGroup(
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun ProjectTile(name: String?, colorIndex: Int, size: Dp = 40.dp, modifier: Modifier = Modifier) {
-    val tone = ProjectColors.color(colorIndex, LocalDarkTheme.current)
-    val shape = when {
-        name == null -> CircleShape
-        size < 28.dp -> RoundedCornerShape(size * 0.28f)
-        else -> MaterialShapes.Cookie9Sided.toShape()
-    }
-    Box(
-        modifier.size(size).clip(shape).background(tone.copy(alpha = 0.16f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (name != null) {
-            val fontSize = (size.value * if (size < 28.dp) 0.62f else 0.42f).sp
-            Text(
-                name.trim().take(1).uppercase(),
-                color = tone,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = fontSize,
-                style = androidx.compose.ui.text.TextStyle(
-                    lineHeight = fontSize,
-                    lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(
-                        androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center,
-                        androidx.compose.ui.text.style.LineHeightStyle.Trim.Both,
-                    ),
-                ),
-            )
-        } else {
+fun ProjectTile(tile: TruchetTile?, size: Dp = 40.dp, modifier: Modifier = Modifier) {
+    if (tile == null) {
+        val tone = ProjectColors.color(0, LocalDarkTheme.current)
+        Box(
+            modifier.size(size).clip(CircleShape).background(tone.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center,
+        ) {
             sh.zeronium.android.design.ZIcon(sh.zeronium.android.design.ZIcons.Home, null, Modifier.size(size * 0.5f), tint = tone)
+        }
+        return
+    }
+    val mask = tile.mask.toInt()
+    val bg = Color(tile.bg.toLong() or 0xFF000000L)
+    val primary = Color(tile.primary.toLong() or 0xFF000000L)
+    val secondary = Color(tile.secondary.toLong() or 0xFF000000L)
+    Canvas(modifier.size(size).clip(RoundedCornerShape(size * 0.26f))) {
+        drawRect(bg)
+        val cell = this.size.minDimension / 3f
+        val r = cell / 2f
+        val stroke = Stroke(width = cell * 0.28f, cap = StrokeCap.Butt)
+        val arcSize = Size(cell, cell)
+        for (cy in 0 until 3) {
+            for (cx in 0 until 3) {
+                val idx = cy * 3 + cx
+                val flip = ((mask ushr idx) and 1) != 0
+                val left = cx * cell
+                val top = cy * cell
+                val right = left + cell
+                val bottom = top + cell
+                val color = if (((cx + cy) and 1) == 0) primary else secondary
+                if (flip) {
+                    drawArc(color, startAngle = 90f, sweepAngle = 90f, useCenter = false, topLeft = Offset(right - r, top - r), size = arcSize, style = stroke)
+                    drawArc(color, startAngle = 270f, sweepAngle = 90f, useCenter = false, topLeft = Offset(left - r, bottom - r), size = arcSize, style = stroke)
+                } else {
+                    drawArc(color, startAngle = 0f, sweepAngle = 90f, useCenter = false, topLeft = Offset(left - r, top - r), size = arcSize, style = stroke)
+                    drawArc(color, startAngle = 180f, sweepAngle = 90f, useCenter = false, topLeft = Offset(right - r, bottom - r), size = arcSize, style = stroke)
+                }
+            }
         }
     }
 }

@@ -51,7 +51,7 @@ export type Session = {
 	project: string?,
 }
 export type PullRequest = { number: number, state: ("open" | "merged" | "closed" | "draft")?, title: string? }
-export type Project = { id: string, name: string, hue: string?, src: string?, emoji: string?, icon: string?, empty: boolean?, unused: boolean?, sessions: { Session } }
+export type Project = { id: string, name: string, hue: string?, seed: string?, src: string?, emoji: string?, icon: string?, empty: boolean?, unused: boolean?, sessions: { Session } }
 export type User = { id: string?, name: string, avatar: string? }
 export type Organize = string
 export type Details = {
@@ -411,7 +411,7 @@ local function folds(
 	return props
 end
 
-local function group_tile(hue: string | { bg: string, ink: string } | () -> string?, inside: Node, sessions: Sessions, hidden: () -> boolean, src: (string | () -> string?)?, emoji: (() -> string?)?, project: string?): Node
+local function group_tile(hue: string | { bg: string, ink: string } | () -> string?, inside: Node?, sessions: Sessions, hidden: () -> boolean, src: (string | () -> string?)?, emoji: (() -> string?)?, project: string?, seed: (string | () -> string?)?, label: (string | () -> string?)?): Node
 	local function badge(kind: status.Kind): Node
 		return ui.div {
 			absolute = true,
@@ -426,7 +426,7 @@ local function group_tile(hue: string | { bg: string, ink: string } | () -> stri
 			relative = true,
 			w = 18,
 			h = 18,
-			Tile { hue = if type(hue) == "string" or type(hue) == "function" then hue :: any else nil, inside = inside, size = 18, src = src, emoji = emoji, project = project },
+			Tile { label = label, hue = if type(hue) == "string" or type(hue) == "function" then hue :: any else nil, inside = inside, size = 18, src = src, emoji = emoji, seed = seed, project = project },
 			if most then ui.show(hidden, badge(most)) else nil,
 		}
 	end
@@ -434,7 +434,7 @@ local function group_tile(hue: string | { bg: string, ink: string } | () -> stri
 		relative = true,
 		w = 18,
 		h = 18,
-		Tile { hue = if type(hue) == "string" or type(hue) == "function" then hue :: any else nil, inside = inside, size = 18, src = src, emoji = emoji, project = project },
+		Tile { label = label, hue = if type(hue) == "string" or type(hue) == "function" then hue :: any else nil, inside = inside, size = 18, src = src, emoji = emoji, seed = seed, project = project },
 		ui.presence(function(): status.Kind?
 			return if hidden() then pressing(listed(sessions)) else nil
 		end, badge),
@@ -753,7 +753,7 @@ return ui.component(function(props: Props): Node
 		local stored = all.archived[id]
 		return all.project_of[id] or (if stored and stored.project then all.by_project[stored.project] else nil)
 	end
-	local function look(p: Project): (() -> string?, () -> string?, () -> string?)
+	local function look(p: Project): (() -> string?, () -> string?, () -> string?, () -> string?)
 		local function now(): Project
 			return index:get().by_project[p.id] or p
 		end
@@ -763,6 +763,8 @@ return ui.component(function(props: Props): Node
 			return now().src
 		end, function(): string?
 			return now().emoji
+		end, function(): string?
+			return now().seed or now().id
 		end
 	end
 	local places: State<Places> = props.places or ui.use_state({ pinned = index:peek().pinned_ids, sections = {} } :: Places)
@@ -1271,8 +1273,8 @@ return ui.component(function(props: Props): Node
 					if p.icon then
 						return Tile { inside = Icon { name = p.icon, size = 10 }, size = 16 }
 					end
-					local hue, src, emoji = look(p)
-					return Tile { label = p.name, hue = hue, src = src, emoji = emoji, size = 16, project = p.id }
+					local hue, src, emoji, seed = look(p)
+					return Tile { label = p.name, hue = hue, src = src, emoji = emoji, seed = seed, size = 16, project = p.id }
 				end, { shrink = 0, y = OPTICAL })
 			end),
 			title,
@@ -1685,21 +1687,19 @@ return ui.component(function(props: Props): Node
 							if p.icon then
 								return group_tile(QUIET, Icon { name = p.icon, size = 12 }, live or own, hidden)
 							end
-							local hue, src, emoji = look(p)
+							local hue, src, emoji, seed = look(p)
 							return group_tile(
 								function(): string?
 									return hue() or "gray"
 								end,
-								ui.text {
-									string.upper(string.sub(p.name, 1, 1)),
-									text_size = "$font.size.xs",
-									weight = "$font.weight.semibold",
-								},
+								nil,
 								live or own,
 								hidden,
 								src,
 								emoji,
-								p.id
+								p.id,
+								seed,
+								p.name
 							)
 						end,
 					})
@@ -3450,6 +3450,10 @@ fn layer(input:LayerInput)->vec4<f32> {
 						emoji = function(): string?
 							local p = project_at(i)
 							return if p then p.emoji else nil
+						end,
+						seed = function(): string?
+							local p = project_at(i)
+							return if p then (p.seed or p.id) else nil
 						end,
 						project = function(): string?
 							local p = project_at(i)

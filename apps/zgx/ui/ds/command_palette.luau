@@ -20,6 +20,7 @@ export type Session = {
 	agent: Mark.Name?,
 	project: string?,
 	project_id: string?,
+	seed: string?,
 	hue: string?,
 	src: string?,
 	emoji: string?,
@@ -37,6 +38,7 @@ export type Item = {
 	icon: Icon.Name?,
 	mark: Mark.Name?,
 	hue: string?,
+	seed: string?,
 	src: string?,
 	emoji: string?,
 	project: string?,
@@ -1413,7 +1415,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 				then Mark { name = s.agent, size = 14, bare = true }
 				else ui.div { w = 5, h = 5, rounded = "$radius.full", bg = "$text.disabled" }
 		elseif item.hue or item.src or item.emoji then
-			inner = Tile { label = item.label, hue = item.hue, src = item.src, emoji = item.emoji, size = SLOT, project = item.project }
+			inner = Tile { label = item.label, hue = item.hue, seed = item.seed, src = item.src, emoji = item.emoji, size = SLOT, project = item.project }
 		elseif item.mark then
 			inner = Mark { name = item.mark, size = 14, bare = true }
 		elseif item.icon then
@@ -1588,7 +1590,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 					)
 				end
 				if s.project then
-					part(Tile { label = s.project, hue = s.hue, src = s.src, emoji = s.emoji, size = 12, project = s.project_id }, "project", s.project, s.branch == nil and s.device == nil)
+					part(Tile { label = s.project, hue = s.hue, seed = s.seed, src = s.src, emoji = s.emoji, size = 12, project = s.project_id }, "project", s.project, s.branch == nil and s.device == nil)
 				end
 				if s.branch then
 					part(ui.div { color = "$text.tertiary", Icon { name = "git-branch", size = 11 } }, "branch", s.branch, s.device == nil)
