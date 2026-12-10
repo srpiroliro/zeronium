@@ -22,7 +22,7 @@ use futures::stream::BoxStream;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use zeron_proto::{
+use zeronium_proto::{
     AccessMode, AgentEvent, DoneStatus, HarnessId, Model, ModelOption, ModelOptionChoice,
     ReasoningLevel, RunRequest, SlashCommand, SteeringMode, UserInputAnswer, UserInputQuestion,
 };
@@ -176,7 +176,7 @@ fn grok_spec() -> AcpAgentSpec {
         prompt_complete_extension: true,
         prompt_stall: Some(Duration::from_secs(30)),
         stall_hint: "The agent process is likely wedged — a stale shared leader \
-             process or a hung startup check; zeron launches it with --no-leader \
+             process or a hung startup check; zeronium launches it with --no-leader \
              and --no-auto-update to avoid both.",
         effort_in_model_id: false,
         auth_method: None,
@@ -262,7 +262,7 @@ fn devin_spec() -> AcpAgentSpec {
     }
 }
 
-fn registry_spec(agent: zeron_proto::RegistryAgent, name: &str) -> AcpAgentSpec {
+fn registry_spec(agent: zeronium_proto::RegistryAgent, name: &str) -> AcpAgentSpec {
     AcpAgentSpec {
         id: HarnessId::Registry(agent),
         display_name: Box::leak(name.to_owned().into_boxed_str()),
@@ -1953,7 +1953,7 @@ async fn report_lines(
     let mut lines = crate::lossy_lines::lossy_lines(stream);
     while let Ok(Some(line)) = lines.next_line().await {
         tracing::debug!(
-            target: "zeron_harness::acp",
+            target: "zeronium_harness::acp",
             "sign-in output: {}",
             crate::redact::redact_output(&line)
         );
@@ -2008,12 +2008,12 @@ pub fn prewarm_managed_adapters() {
         handle.spawn(async move {
             match crate::adapter_install::ensure_installed(pin, bin_name, display_name).await {
                 Ok(entry) => tracing::info!(
-                    target: "zeron_harness::adapter_install",
+                    target: "zeronium_harness::adapter_install",
                     adapter = %entry.display(),
                     "prewarmed {display_name} ACP adapter"
                 ),
                 Err(e) => tracing::warn!(
-                    target: "zeron_harness::adapter_install",
+                    target: "zeronium_harness::adapter_install",
                     "prewarm of the {display_name} ACP adapter failed: {e}"
                 ),
             }
@@ -2053,7 +2053,7 @@ pub struct AcpHarness {
 
 struct WarmAgent {
     cwd: String,
-    mcp: Option<zeron_proto::McpServer>,
+    mcp: Option<zeronium_proto::McpServer>,
     env: std::collections::BTreeMap<String, String>,
     access: Option<AccessMode>,
     spawned: Spawned,
@@ -2194,7 +2194,7 @@ impl AcpHarness {
         Self::with_spec(hermes_spec())
     }
 
-    pub fn registry(agent: zeron_proto::RegistryAgent, name: &str) -> Self {
+    pub fn registry(agent: zeronium_proto::RegistryAgent, name: &str) -> Self {
         Self::with_spec(registry_spec(agent, name))
     }
 
@@ -2321,7 +2321,7 @@ impl AcpHarness {
         }
 
         let tmp_dir = std::env::temp_dir().join(format!(
-            "zeron-agy-refresh-{}",
+            "zeronium-agy-refresh-{}",
             uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&tmp_dir)?;
@@ -2346,7 +2346,7 @@ impl AcpHarness {
         );
         env.insert(ANTIGRAVITY_FORCE_FILE_TOKEN_STORAGE_ENV.into(), "1".into());
         env.insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "1".into());
-        env.insert("ZERON_ANTIGRAVITY_THOUGHTS_PROXY".into(), "0".into());
+        env.insert("ZERONIUM_ANTIGRAVITY_THOUGHTS_PROXY".into(), "0".into());
 
         let (_guards, mut child, stderr_tail, sign_in_prompted) = self
             .spawn_agent(None, false, &[], None, &env, false, None)
@@ -2549,7 +2549,7 @@ impl AcpHarness {
                 let mut lines = crate::lossy_lines::lossy_lines(stderr);
                 while let Ok(Some(line)) = lines.next_line().await {
                     tracing::debug!(
-                        target: "zeron_harness::acp",
+                        target: "zeronium_harness::acp",
                         "sign-in stderr: {}",
                         crate::redact::redact_output(&line)
                     );
@@ -2619,7 +2619,7 @@ impl AcpHarness {
         let (exe, args) = self.resolve_program(false).await?;
         let openers = env
             .iter()
-            .find(|(k, _)| k == "ZERON_LOGIN_URL_FILE")
+            .find(|(k, _)| k == "ZERONIUM_LOGIN_URL_FILE")
             .and_then(|(_, file)| login_openers(Path::new(file)));
         let command = |extra: &[String], extra_env: &[(String, String)]| {
             let mut cmd = Command::new(&exe);
@@ -3182,7 +3182,7 @@ impl AcpHarness {
                             .await
                             {
                                 tracing::warn!(
-                                    target: "zeron_harness::adapter_install",
+                                    target: "zeronium_harness::adapter_install",
                                     "background adapter install failed: {e}"
                                 );
                             }
@@ -3293,7 +3293,7 @@ impl AcpHarness {
         cwd: Option<&str>,
         block_on_install: bool,
         extra_args: &[String],
-        _mcp: Option<&zeron_proto::McpServer>,
+        _mcp: Option<&zeronium_proto::McpServer>,
         run_env: &std::collections::BTreeMap<String, String>,
         enable_thoughts_proxy: bool,
         access: Option<AccessMode>,
@@ -3371,7 +3371,7 @@ impl AcpHarness {
             tokio::spawn(async move {
                 let mut lines = crate::lossy_lines::lossy_lines(stderr);
                 while let Ok(Some(line)) = lines.next_line().await {
-                    tracing::debug!(target: "zeron_harness::acp", "stderr: {line}");
+                    tracing::debug!(target: "zeronium_harness::acp", "stderr: {line}");
                     tail.push(&line);
                     if is_sign_in_prompt(harness, &line) {
                         prompted.cancel();
@@ -3611,7 +3611,7 @@ fn split_provider_label(model: &mut Model) {
         .join(" ");
     let provider_name = if known == spelled { written.to_owned() } else { known };
     model.label = name.to_owned();
-    model.provider = Some(zeron_proto::ModelProvider {
+    model.provider = Some(zeronium_proto::ModelProvider {
         id: pid.to_owned(),
         name: provider_name,
     });
@@ -4010,7 +4010,7 @@ impl Harness for AcpHarness {
     async fn skills(
         &self,
         cwd: &std::path::Path,
-    ) -> Result<Option<Vec<zeron_proto::invocation::Skill>>, HarnessError> {
+    ) -> Result<Option<Vec<zeronium_proto::invocation::Skill>>, HarnessError> {
         if self.id() == HarnessId::Fx {
             return crate::skills::discover(self.id(), cwd).await.map(Some);
         }
@@ -4026,7 +4026,7 @@ impl Harness for AcpHarness {
             }
             Err(error) => {
                 tracing::debug!(
-                    target: "zeron_harness::acp",
+                    target: "zeronium_harness::acp",
                     harness = ?self.id(),
                     %error,
                     "command discovery failed during skill scan; returning local skills only"
@@ -4138,7 +4138,7 @@ impl Harness for AcpHarness {
                 Some(w.spawned)
             }
             Some(w) => {
-                tracing::info!(target: "zeron_harness::acp", key, "warm start not used; starting afresh");
+                tracing::info!(target: "zeronium_harness::acp", key, "warm start not used; starting afresh");
                 spawn_retire(w, self.kill_grace);
                 None
             }
@@ -4350,8 +4350,8 @@ fn initialize_params(harness: HarnessId) -> Value {
     json!({
         "protocolVersion": 1,
         "clientInfo": {
-            "name": "zeron",
-            "title": "Zeron",
+            "name": "zeronium",
+            "title": "Zeronium",
             "version": env!("CARGO_PKG_VERSION"),
         },
         "clientCapabilities": capabilities,
@@ -4427,7 +4427,7 @@ fn cancel_params(harness: HarnessId, session_id: &str) -> Value {
 }
 
 #[cfg(test)]
-fn acp_mcp_servers(mcp: Option<&zeron_proto::McpServer>) -> Vec<Value> {
+fn acp_mcp_servers(mcp: Option<&zeronium_proto::McpServer>) -> Vec<Value> {
     acp_session_mcp_servers(mcp, &[], false)
 }
 
@@ -4438,8 +4438,8 @@ fn takes_http_mcp(init: &Value) -> bool {
 }
 
 fn acp_session_mcp_servers(
-    mcp: Option<&zeron_proto::McpServer>,
-    extras: &[zeron_proto::McpServer],
+    mcp: Option<&zeronium_proto::McpServer>,
+    extras: &[zeronium_proto::McpServer],
     http: bool,
 ) -> Vec<Value> {
     let pairs = |map: &std::collections::BTreeMap<String, String>| {
@@ -5015,7 +5015,7 @@ fn handle_server_request(
             Vec::new()
         }
         _ => {
-            tracing::debug!(target: "zeron_harness::acp", "unhandled server request: {method}");
+            tracing::debug!(target: "zeronium_harness::acp", "unhandled server request: {method}");
             client.respond_error(&id, -32601, &format!("unsupported method: {method}"));
             Vec::new()
         }
@@ -5395,7 +5395,7 @@ async fn open_session(
             && resume_suggests_load(harness, e)
         {
             tracing::debug!(
-                target: "zeron_harness::acp",
+                target: "zeronium_harness::acp",
                 "session/resume suggested session/load ({e}); retrying with session/load"
             );
             restored = tokio::time::timeout(
@@ -5420,7 +5420,7 @@ async fn open_session(
             }
             Err(e) => {
                 tracing::debug!(
-                    target: "zeron_harness::acp",
+                    target: "zeronium_harness::acp",
                     "{method} failed (starting fresh): {e}"
                 );
                 fallback = Some((resume.clone(), e));
@@ -5961,13 +5961,13 @@ fn track_open_tools(
         AgentEvent::ToolCall { id, .. }
             if opens_tool
                 && !id.is_empty()
-                && id != zeron_proto::LIVE_PLAN_TOOL_ID
+                && id != zeronium_proto::LIVE_PLAN_TOOL_ID
                 && !closed_tools.contains(id) =>
         {
             open_tools.insert(id.clone());
         }
         AgentEvent::ToolResult { id, .. }
-            if !id.is_empty() && id != zeron_proto::LIVE_PLAN_TOOL_ID =>
+            if !id.is_empty() && id != zeronium_proto::LIVE_PLAN_TOOL_ID =>
         {
             closed_tools.insert(id.clone());
             open_tools.remove(id);
@@ -6176,7 +6176,7 @@ async fn select_session_config(
                         )));
                     }
                     tracing::debug!(
-                        target: "zeron_harness::acp",
+                        target: "zeronium_harness::acp",
                         "session/set_config_option {config_id}={payload} rejected (agent default runs): {e}"
                     );
                 }
@@ -6412,7 +6412,7 @@ async fn run_session(session: Session) {
                     None => e.to_string(),
                 },
             };
-            tracing::warn!(target: "zeron_harness::acp", %error, "agent setup failed");
+            tracing::warn!(target: "zeronium_harness::acp", %error, "agent setup failed");
             let _ = event_tx
                 .send(Ok(AgentEvent::Done {
                     status: DoneStatus::Errored,
@@ -6473,9 +6473,9 @@ async fn run_session(session: Session) {
     };
 
     let mut prompt_seq: u64 = 1;
-    let mut current_prompt_id = prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
+    let mut current_prompt_id = prompt_complete_extension.then(|| format!("zeronium-p{prompt_seq}"));
     let mut completed_prompts: VecDeque<String> = VecDeque::new();
-    let prompt_stall: Option<Duration> = match std::env::var("ZERON_ACP_PROMPT_STALL_MS")
+    let prompt_stall: Option<Duration> = match std::env::var("ZERONIUM_ACP_PROMPT_STALL_MS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
     {
@@ -6681,7 +6681,7 @@ async fn run_session(session: Session) {
             done_current = false;
             last_update_at = tokio::time::Instant::now();
             prompt_seq += 1;
-            current_prompt_id = prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
+            current_prompt_id = prompt_complete_extension.then(|| format!("zeronium-p{prompt_seq}"));
             prompt_stall_deadline = if open_tools.is_empty() && questions.is_empty() {
                 prompt_stall.map(|d| tokio::time::Instant::now() + d)
             } else {
@@ -6838,7 +6838,7 @@ async fn run_session(session: Session) {
                             for ev in events {
                                 let attributable = match &ev {
                                     AgentEvent::ToolCall { id, .. } => {
-                                        if id == zeron_proto::LIVE_PLAN_TOOL_ID {
+                                        if id == zeronium_proto::LIVE_PLAN_TOOL_ID {
                                             true
                                         } else if opens_tool {
                                             let is_new = !carried_over_tools.contains(id)
@@ -6853,7 +6853,7 @@ async fn run_session(session: Session) {
                                         }
                                     }
                                     AgentEvent::ToolResult { id, .. } => {
-                                        id == zeron_proto::LIVE_PLAN_TOOL_ID
+                                        id == zeronium_proto::LIVE_PLAN_TOOL_ID
                                             || current_prompt_tools.contains(id)
                                     }
                                     _ => true,
@@ -7141,7 +7141,7 @@ async fn run_session(session: Session) {
                     last_update_at = tokio::time::Instant::now();
                     prompt_seq += 1;
                     current_prompt_id =
-                        prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
+                        prompt_complete_extension.then(|| format!("zeronium-p{prompt_seq}"));
                     prompt_stall_deadline =
                         prompt_stall.map(|d| tokio::time::Instant::now() + d);
                     current_prompt = PromptInput::join_prepared(
@@ -7199,12 +7199,12 @@ async fn run_session(session: Session) {
                             .and_then(Value::as_str);
                         let tool_belongs_to_current = match update_kind {
                             Some("tool_call") => tool_call_id.is_some_and(|id| {
-                                id == zeron_proto::LIVE_PLAN_TOOL_ID
+                                id == zeronium_proto::LIVE_PLAN_TOOL_ID
                                     || (!carried_over_tools.contains(id)
                                         && !closed_tools.contains(id))
                             }),
                             Some("tool_call_update") => tool_call_id.is_some_and(|id| {
-                                id == zeron_proto::LIVE_PLAN_TOOL_ID
+                                id == zeronium_proto::LIVE_PLAN_TOOL_ID
                                     || current_prompt_tools.contains(id)
                             }),
                             _ => false,
@@ -7283,7 +7283,7 @@ async fn run_session(session: Session) {
                     for ev in events {
                         let attributable = match &ev {
                             AgentEvent::ToolCall { id, .. } => {
-                                if id == zeron_proto::LIVE_PLAN_TOOL_ID {
+                                if id == zeronium_proto::LIVE_PLAN_TOOL_ID {
                                     true
                                 } else if opens_tool {
                                     let is_new = !carried_over_tools.contains(id)
@@ -7297,7 +7297,7 @@ async fn run_session(session: Session) {
                                 }
                             }
                             AgentEvent::ToolResult { id, .. } => {
-                                id == zeron_proto::LIVE_PLAN_TOOL_ID
+                                id == zeronium_proto::LIVE_PLAN_TOOL_ID
                                     || current_prompt_tools.contains(id)
                             }
                             _ => true,
@@ -7557,7 +7557,7 @@ async fn run_session(session: Session) {
                         .to_owned(),
                     Err(e) => {
                         tracing::debug!(
-                            target: "zeron_harness::acp",
+                            target: "zeronium_harness::acp",
                             "_session/steering failed (redelivering): {e}"
                         );
                         "promptRequired".to_owned()
@@ -7648,7 +7648,7 @@ async fn run_session(session: Session) {
                         == Some("noRunningTurn")
                     {
                         tracing::warn!(
-                            target: "zeron_harness::acp",
+                            target: "zeronium_harness::acp",
                             "steering answered noRunningTurn with a prompt \
                              outstanding; arming starved-turn recovery"
                         );
@@ -7718,7 +7718,7 @@ async fn run_session(session: Session) {
                     last_update_at = tokio::time::Instant::now();
                     prompt_seq += 1;
                     current_prompt_id =
-                        prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
+                        prompt_complete_extension.then(|| format!("zeronium-p{prompt_seq}"));
                     prompt_stall_deadline =
                         prompt_stall.map(|d| tokio::time::Instant::now() + d);
                     let mut text = text;
@@ -7806,7 +7806,7 @@ async fn run_session(session: Session) {
                     last_update_at = tokio::time::Instant::now();
                     prompt_seq += 1;
                     current_prompt_id =
-                        prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
+                        prompt_complete_extension.then(|| format!("zeronium-p{prompt_seq}"));
                     prompt_stall_deadline =
                         prompt_stall.map(|d| tokio::time::Instant::now() + d);
                     text.prepare(&mut prompt_instructions, prompt_transform, request.reasoning);
@@ -7830,7 +7830,7 @@ async fn run_session(session: Session) {
             ), if starve_deadline.is_some() && turn.is_some() && !interrupted => {
                 starve_deadline = None;
                 tracing::warn!(
-                    target: "zeron_harness::acp",
+                    target: "zeronium_harness::acp",
                     "prompt response missing past turn-end evidence; settling \
                      the dead turn (and promoting any queued steer)"
                 );
@@ -7932,7 +7932,7 @@ async fn run_session(session: Session) {
                     last_update_at = tokio::time::Instant::now();
                     prompt_seq += 1;
                     current_prompt_id =
-                        prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
+                        prompt_complete_extension.then(|| format!("zeronium-p{prompt_seq}"));
                     prompt_stall_deadline =
                         prompt_stall.map(|d| tokio::time::Instant::now() + d);
                     text.prepare(&mut prompt_instructions, prompt_transform, request.reasoning);
@@ -8117,7 +8117,7 @@ async fn run_session(session: Session) {
                                     .is_none_or(|settled| last_update_at > settled + OWN_TAIL)))
                     {
                         tracing::info!(
-                            target: "zeron_harness::acp",
+                            target: "zeronium_harness::acp",
                             "steer into a self-continuing session; cancelling \
                              the unowned turn before prompting"
                         );
@@ -8166,7 +8166,7 @@ async fn run_session(session: Session) {
                         last_update_at = tokio::time::Instant::now();
                         prompt_seq += 1;
                         current_prompt_id =
-                            prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
+                            prompt_complete_extension.then(|| format!("zeronium-p{prompt_seq}"));
                         prompt_stall_deadline =
                             prompt_stall.map(|d| tokio::time::Instant::now() + d);
                         prompt.prepare(
@@ -8344,7 +8344,7 @@ async fn run_session(session: Session) {
                 stop_deadline = None;
                 if turn.is_some() && stopping {
                     tracing::warn!(
-                        target: "zeron_harness::acp",
+                        target: "zeronium_harness::acp",
                         "{agent_name} did not settle a stopped turn within {}s; retiring the process",
                         stop_timeout.as_secs()
                     );
@@ -8365,7 +8365,7 @@ async fn run_session(session: Session) {
                 preempt_deadline = None;
                 if turn.is_some() && preempt_sent {
                     tracing::warn!(
-                        target: "zeron_harness::acp",
+                        target: "zeronium_harness::acp",
                         "{agent_name} did not settle a steer-preempt cancel within {}s; retiring the process",
                         stop_timeout.as_secs()
                     );
@@ -8424,7 +8424,7 @@ async fn run_session(session: Session) {
                     && antigravity_has_active_background_task(&request.env, &session_id).await
                 {
                     tracing::debug!(
-                        target: "zeron_harness::acp",
+                        target: "zeronium_harness::acp",
                         %session_id,
                         "deferring Antigravity prompt-stall watchdog while a background task is active"
                     );
@@ -8534,7 +8534,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unix_browser_suppression_falls_back_to_zerons_noop_mode() {
+    fn unix_browser_suppression_falls_back_to_zeroniums_noop_mode() {
         let present = std::env::current_exe().unwrap();
         assert_eq!(
             unix_noop_browser(&[Path::new("/missing/true"), &present], None).unwrap(),
@@ -8545,10 +8545,10 @@ mod tests {
             Path::new("/missing/bin/true"),
         ];
         assert_eq!(
-            unix_noop_browser(&missing, Some(Path::new("/opt/My Apps/zeron"))).unwrap(),
-            "'/opt/My Apps/zeron' --noop-browser %s"
+            unix_noop_browser(&missing, Some(Path::new("/opt/My Apps/zeronium"))).unwrap(),
+            "'/opt/My Apps/zeronium' --noop-browser %s"
         );
-        for path in ["/opt/a:b/zeron", "/opt/it's/zeron", "/opt/100%s/zeron"] {
+        for path in ["/opt/a:b/zeronium", "/opt/it's/zeronium", "/opt/100%s/zeronium"] {
             assert!(
                 unix_noop_browser(&missing, Some(Path::new(path))).is_err(),
                 "{path}"
@@ -8614,13 +8614,13 @@ mod tests {
 
     #[test]
     fn windows_browser_suppression_quotes_the_executable_path() {
-        let command = windows_noop_browser(Path::new(r"C:\Program Files\Zeron\zeron.exe"))
+        let command = windows_noop_browser(Path::new(r"C:\Program Files\Zeronium\zeronium.exe"))
             .expect("browser command");
         assert_eq!(
             command,
-            r#""C:\\Program Files\\Zeron\\zeron.exe" --noop-browser %s"#
+            r#""C:\\Program Files\\Zeronium\\zeronium.exe" --noop-browser %s"#
         );
-        for path in [r"C:\semi;colon\zeron.exe", r"C:\percent%s\zeron.exe"] {
+        for path in [r"C:\semi;colon\zeronium.exe", r"C:\percent%s\zeronium.exe"] {
             assert!(windows_noop_browser(Path::new(path)).is_err());
         }
     }
@@ -8884,18 +8884,18 @@ mod tests {
         let enriched = with_antigravity_system_prompt(
             &init_with_append,
             HarnessId::Antigravity,
-            Some("use zeron cli"),
+            Some("use zeronium cli"),
             base.clone(),
         );
         assert_eq!(
             enriched.pointer("/_meta/antigravity/systemPrompt/append"),
-            Some(&json!("use zeron cli"))
+            Some(&json!("use zeronium cli"))
         );
         assert_eq!(
             with_antigravity_system_prompt(
                 &json!({ "agentCapabilities": {} }),
                 HarnessId::Antigravity,
-                Some("use zeron cli"),
+                Some("use zeronium cli"),
                 base.clone(),
             ),
             base
@@ -9140,7 +9140,7 @@ mod tests {
     #[test]
     fn antigravity_unknown_named_home_fails_before_auth_selection() {
         let cwd = tempfile::tempdir().unwrap();
-        let path = PathBuf::from(format!("~zeron-missing-{}", uuid::Uuid::new_v4()));
+        let path = PathBuf::from(format!("~zeronium-missing-{}", uuid::Uuid::new_v4()));
         assert!(
             antigravity_paths::resolve_home(Some(&path), Some(cwd.path()), cwd.path()).is_err()
         );
@@ -9161,7 +9161,7 @@ mod tests {
     #[cfg(any(unix, windows))]
     #[test]
     fn antigravity_launches_the_newest_trusted_install_and_prunes_the_rest() {
-        let Ok(adapters) = std::env::var("ZERON_TEST_AGY_ADAPTERS") else {
+        let Ok(adapters) = std::env::var("ZERONIUM_TEST_AGY_ADAPTERS") else {
             let root = tempfile::tempdir().unwrap();
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
@@ -9169,10 +9169,10 @@ mod tests {
                     "acp::tests::antigravity_launches_the_newest_trusted_install_and_prunes_the_rest",
                     "--nocapture",
                 ])
-                .env("ZERON_ADAPTERS_DIR", root.path())
-                .env("ZERON_TEST_AGY_ADAPTERS", root.path())
+                .env("ZERONIUM_ADAPTERS_DIR", root.path())
+                .env("ZERONIUM_TEST_AGY_ADAPTERS", root.path())
                 .env("PATH", root.path().join("bin"))
-                .env("ZERON_NO_LOGIN_SHELL", "1")
+                .env("ZERONIUM_NO_LOGIN_SHELL", "1")
                 .env_remove("ANTIGRAVITY_ACP_EXECUTABLE")
                 .output()
                 .unwrap();
@@ -9295,7 +9295,7 @@ mod tests {
 
     #[tokio::test]
     async fn antigravity_live_release_is_refused_when_it_misreports_its_version() {
-        if std::env::var_os("ZERON_TEST_AGY_LIVE_SIGNED").is_none() {
+        if std::env::var_os("ZERONIUM_TEST_AGY_LIVE_SIGNED").is_none() {
             return;
         }
         let pin = antigravity_archive().unwrap();
@@ -9492,7 +9492,7 @@ mod tests {
             "agent exited during setup",
             "session store is locked (code -32603)",
             "Invalid params (code -32602)",
-            "MCP server command not found: zeron (code -32603)",
+            "MCP server command not found: zeronium (code -32603)",
             "model not found: grok-9 (code -32603)",
             "Path not found. (code -32603)",
         ] {
@@ -10691,11 +10691,11 @@ mod mcp_injection_tests {
     #[test]
     fn acp_mcp_servers_spell_env_as_name_value_pairs_and_default_empty() {
         assert!(acp_mcp_servers(None).is_empty());
-        let mcp = zeron_proto::McpServer {
-            name: "zeron".into(),
-            command: "/opt/zeron/zeron".into(),
+        let mcp = zeronium_proto::McpServer {
+            name: "zeronium".into(),
+            command: "/opt/zeronium/zeronium".into(),
             args: vec!["mcp".into()],
-            env: [("ZERON_IPC_PORT".to_owned(), "27654".to_owned())]
+            env: [("ZERONIUM_IPC_PORT".to_owned(), "27654".to_owned())]
                 .into_iter()
                 .collect(),
             http: None,
@@ -10704,32 +10704,32 @@ mod mcp_injection_tests {
         assert_eq!(
             servers,
             vec![json!({
-                "name": "zeron",
-                "command": "/opt/zeron/zeron",
+                "name": "zeronium",
+                "command": "/opt/zeronium/zeronium",
                 "args": ["mcp"],
-                "env": [{ "name": "ZERON_IPC_PORT", "value": "27654" }],
+                "env": [{ "name": "ZERONIUM_IPC_PORT", "value": "27654" }],
             })]
         );
     }
     #[test]
-    fn acp_session_mcp_servers_list_plugin_servers_after_zeron() {
-        let zeron = zeron_proto::McpServer {
-            name: "zeron".into(),
-            command: "/opt/zeron/zeron".into(),
+    fn acp_session_mcp_servers_list_plugin_servers_after_zeronium() {
+        let zeronium = zeronium_proto::McpServer {
+            name: "zeronium".into(),
+            command: "/opt/zeronium/zeronium".into(),
             args: vec!["mcp".into()],
             env: Default::default(),
             http: None,
         };
-        let extra = zeron_proto::McpServer {
+        let extra = zeronium_proto::McpServer {
             name: "plugin-focus".into(),
             command: "/data/plugins/.loaded/focus/0123/bin/server".into(),
             args: vec![],
             env: [("FOCUS".to_owned(), "1".to_owned())].into_iter().collect(),
             http: None,
         };
-        let servers = acp_session_mcp_servers(Some(&zeron), std::slice::from_ref(&extra), false);
+        let servers = acp_session_mcp_servers(Some(&zeronium), std::slice::from_ref(&extra), false);
         assert_eq!(servers.len(), 2);
-        assert_eq!(servers[0]["name"], "zeron");
+        assert_eq!(servers[0]["name"], "zeronium");
         assert_eq!(
             servers[1],
             json!({
@@ -10743,25 +10743,25 @@ mod mcp_injection_tests {
     }
 
     #[test]
-    fn zeron_s_server_is_http_only_where_the_agent_takes_it() {
-        let zeron = zeron_proto::McpServer {
-            name: "zeron".into(),
-            command: "/opt/zeron/zeron-engine".into(),
+    fn zeronium_s_server_is_http_only_where_the_agent_takes_it() {
+        let zeronium = zeronium_proto::McpServer {
+            name: "zeronium".into(),
+            command: "/opt/zeronium/zeronium-engine".into(),
             args: vec!["mcp-proxy".into()],
-            env: [("ZERON_MCP_TOKEN".to_owned(), "t".to_owned())].into_iter().collect(),
-            http: Some(zeron_proto::McpHttp {
+            env: [("ZERONIUM_MCP_TOKEN".to_owned(), "t".to_owned())].into_iter().collect(),
+            http: Some(zeronium_proto::McpHttp {
                 url: "http://127.0.0.1:4321/mcp".into(),
                 headers: [("Authorization".to_owned(), "Bearer t".to_owned())]
                     .into_iter()
                     .collect(),
             }),
         };
-        let http = acp_session_mcp_servers(Some(&zeron), &[], true);
+        let http = acp_session_mcp_servers(Some(&zeronium), &[], true);
         assert_eq!(http[0]["type"], "http");
         assert_eq!(http[0]["url"], "http://127.0.0.1:4321/mcp");
         assert_eq!(http[0]["headers"], json!([{ "name": "Authorization", "value": "Bearer t" }]));
-        let stdio = acp_session_mcp_servers(Some(&zeron), &[], false);
-        assert_eq!(stdio[0]["command"], "/opt/zeron/zeron-engine");
+        let stdio = acp_session_mcp_servers(Some(&zeronium), &[], false);
+        assert_eq!(stdio[0]["command"], "/opt/zeronium/zeronium-engine");
         assert_eq!(stdio[0]["args"], json!(["mcp-proxy"]));
         assert!(stdio[0].get("type").is_none());
         let init = json!({ "agentCapabilities": { "mcpCapabilities": { "http": true } } });
@@ -10779,7 +10779,7 @@ mod mcp_injection_tests {
         }));
         assert!(is_turn_progress_event(&AgentEvent::ToolCall {
             id: "t1".into(),
-            call: zeron_proto::ToolCall::Exec {
+            call: zeronium_proto::ToolCall::Exec {
                 command: "ls".into(),
             },
         }));

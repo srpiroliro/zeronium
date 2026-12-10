@@ -1,7 +1,7 @@
 -- External GitHub repositories explicitly verified as owned/writable by an
--- authenticated Zeron Admin user via their personal GitHub connection.
--- First-party `zeronsh/*` repos remain implicitly allowed; any repo outside
--- `zeronsh` MUST exist in this table before it can be synced or reviewed.
+-- authenticated Zeronium Admin user via their personal GitHub connection.
+-- First-party `srpiroliro/*` repos remain implicitly allowed; any repo outside
+-- `srpiroliro` MUST exist in this table before it can be synced or reviewed.
 CREATE TABLE IF NOT EXISTS admin_verified_repos (
   repo TEXT PRIMARY KEY,
   full_name TEXT NOT NULL,

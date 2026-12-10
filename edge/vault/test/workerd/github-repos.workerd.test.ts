@@ -53,7 +53,7 @@ describe("githubRepos", () => {
             total_count: 3,
             repositories: [
               repo("octo/alpha", "2026-09-01T00:00:00Z"),
-              repo("octo/Zeron-private", "2026-09-20T00:00:00Z", { private: true, default_branch: "trunk" })
+              repo("octo/Zeronium-private", "2026-09-20T00:00:00Z", { private: true, default_branch: "trunk" })
             ]
           },
           installationRepos(11, 2)
@@ -63,21 +63,21 @@ describe("githubRepos", () => {
         paged({
           total_count: 2,
           repositories: [
-            repo("octo/Zeron-private", "2026-09-20T00:00:00Z", { private: true, default_branch: "trunk" }),
-            repo("zeron-org/desktop", "2026-09-25T00:00:00Z", { description: "Zeron desktop" })
+            repo("octo/Zeronium-private", "2026-09-20T00:00:00Z", { private: true, default_branch: "trunk" }),
+            repo("zeronium-org/desktop", "2026-09-25T00:00:00Z", { description: "Zeronium desktop" })
           ]
         })
     });
     await connect(caller, device.deviceId);
 
     const repos = value(await vault().githubRepos(caller));
-    expect(repos.map((r) => r.fullName)).toEqual(["zeron-org/desktop", "octo/Zeron-private", "octo/alpha", "octo/gamma"]);
+    expect(repos.map((r) => r.fullName)).toEqual(["zeronium-org/desktop", "octo/Zeronium-private", "octo/alpha", "octo/gamma"]);
     expect(repos[0]).toEqual({
-      fullName: "zeron-org/desktop",
-      cloneUrl: "https://github.com/zeron-org/desktop.git",
+      fullName: "zeronium-org/desktop",
+      cloneUrl: "https://github.com/zeronium-org/desktop.git",
       defaultBranch: "main",
       private: false,
-      description: "Zeron desktop",
+      description: "Zeronium desktop",
       pushedAt: Date.parse("2026-09-25T00:00:00Z"),
       installationId: 22,
       account: "octocat",
@@ -95,7 +95,7 @@ describe("githubRepos", () => {
     expect(JSON.stringify(repos)).not.toContain(TOKEN);
 
     const filtered = value(await vault().githubRepos(caller, "ZER"));
-    expect(filtered.map((r) => r.fullName)).toEqual(["zeron-org/desktop", "octo/Zeron-private"]);
+    expect(filtered.map((r) => r.fullName)).toEqual(["zeronium-org/desktop", "octo/Zeronium-private"]);
   });
 
   it("lists nothing without an installation: never /user/repos, whose repos sessions can't reach", async () => {

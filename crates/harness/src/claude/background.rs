@@ -3,13 +3,13 @@ use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use zeron_proto::BackgroundTask;
+use zeronium_proto::BackgroundTask;
 
 use super::wire::{Frame, MessageFrame, SystemFrame};
 
 const MAX_COMMANDS: usize = 256;
 
-pub(super) fn agents(tasks: Option<&[Value]>) -> Vec<zeron_proto::WaitingOn> {
+pub(super) fn agents(tasks: Option<&[Value]>) -> Vec<zeronium_proto::WaitingOn> {
     tasks
         .into_iter()
         .flatten()
@@ -22,7 +22,7 @@ pub(super) fn agents(tasks: Option<&[Value]>) -> Vec<zeron_proto::WaitingOn> {
                 .map(str::trim)
                 .filter(|d| !d.is_empty())
                 .unwrap_or("Background agent");
-            Some(zeron_proto::WaitingOn::runtime(id.to_owned(), zeron_proto::WaitingKind::Agent, label.to_owned()))
+            Some(zeronium_proto::WaitingOn::runtime(id.to_owned(), zeronium_proto::WaitingKind::Agent, label.to_owned()))
         })
         .collect()
 }

@@ -1,9 +1,9 @@
--- PR Review Dashboard, Admin Settings, and Encrypted Connections (admin.zeron.sh)
+-- PR Review Dashboard, Admin Settings, and Encrypted Connections (admin.zeronium.sh)
 -- Applies cleanly on top of 0001_errors.sql and 0002_pages.sql in ERRORS_DB.
 
 CREATE TABLE IF NOT EXISTS admin_settings (
   id TEXT PRIMARY KEY,
-  synced_repos_json TEXT NOT NULL DEFAULT '["zeronsh/zeron"]',
+  synced_repos_json TEXT NOT NULL DEFAULT '["srpiroliro/zeronium"]',
   auto_sync_enabled INTEGER NOT NULL DEFAULT 1,
   default_model TEXT NOT NULL DEFAULT 'gpt-6.2-sol',
   default_reasoning_effort TEXT NOT NULL DEFAULT 'high',

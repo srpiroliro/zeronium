@@ -6,7 +6,7 @@ use std::{
 };
 
 use serde_json::{Value as Json, json};
-use zeron_proto::{ChatIndicator, SeenMarks, Session, SleepState};
+use zeronium_proto::{ChatIndicator, SeenMarks, Session, SleepState};
 use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Shared, Value};
 
@@ -81,7 +81,7 @@ struct Row {
 #[derive(PartialEq)]
 struct RowWith {
     status: Option<&'static str>,
-    waiting: Option<Vec<zeron_proto::WaitingOn>>,
+    waiting: Option<Vec<zeronium_proto::WaitingOn>>,
     since: Option<i64>,
     sleep: Option<(bool, i64)>,
     running_subagents: u32,
@@ -96,7 +96,7 @@ fn finished_turn(session: Option<&Session>, at: chrono::DateTime<chrono::Utc>) -
     let Some(s) = session else {
         return (None, false);
     };
-    let fresh = at.signed_duration_since(s.updated_at).num_milliseconds() <= zeron_proto::view::SESSION_STALE_MS;
+    let fresh = at.signed_duration_since(s.updated_at).num_milliseconds() <= zeronium_proto::view::SESSION_STALE_MS;
     (s.last_completed_turn.clone(), fresh)
 }
 
@@ -248,9 +248,9 @@ impl LiveRows {
 fn turn(updated: chrono::DateTime<chrono::Utc>) -> i64 {
     let stale = |at: i64| {
         chrono::DateTime::from_timestamp(at, 0).unwrap_or_default().signed_duration_since(updated).num_milliseconds()
-            > zeron_proto::view::SESSION_STALE_MS
+            > zeronium_proto::view::SESSION_STALE_MS
     };
-    let mut at = updated.timestamp() + zeron_proto::view::SESSION_STALE_MS / 1000 - 1;
+    let mut at = updated.timestamp() + zeronium_proto::view::SESSION_STALE_MS / 1000 - 1;
     for _ in 0..4 {
         if stale(at) {
             break;
@@ -512,13 +512,13 @@ fn top_row(
     let status = status_of(marks, session, at);
     let with = RowWith {
         status,
-        waiting: (status == Some("waiting")).then(|| zeron_proto::view::waiting(session, at).map(|w| w.on.clone())).flatten(),
+        waiting: (status == Some("waiting")).then(|| zeronium_proto::view::waiting(session, at).map(|w| w.on.clone())).flatten(),
         since: (status == Some("waiting"))
             .then(|| session.and_then(|s| s.waiting.as_ref().map(|w| w.since).or(s.started_at)))
             .flatten()
             .map(|since| since.timestamp()),
         sleep: sleep_of(c, marks, at),
-        running_subagents: zeron_proto::view::running_subagents(session, at),
+        running_subagents: zeronium_proto::view::running_subagents(session, at),
         side_chats,
         working_side_chats,
         known_project: project.is_some(),
@@ -1287,7 +1287,7 @@ impl Sessions {
             params["config"] = config;
         }
         let made = engine::get().call("Mutate", params).await.map_err(|error| {
-            eprintln!("zeron-zgx: sessions: no Cloud session: {error}");
+            eprintln!("zeronium-zgx: sessions: no Cloud session: {error}");
             match engine::outcome(&error) {
                 "failed" => cloud_words(&error),
                 word => word.to_string(),
@@ -1358,7 +1358,7 @@ impl Sessions {
                     .call("Mutate", json!({ "op": "changeSidebarPin", "change": change }))
                     .await
                 {
-                    eprintln!("zeron-zgx: sessions: a sidebar change didn't take: {error}");
+                    eprintln!("zeronium-zgx: sessions: a sidebar change didn't take: {error}");
                 }
             }
             me.sending.set(false);
@@ -1482,8 +1482,8 @@ fn project_name<'a>(name: Option<&'a str>, path: &'a str) -> &'a str {
 
 #[derive(PartialEq, Debug)]
 struct Live {
-    indicator: zeron_proto::view::Indicator,
-    waiting: Option<Vec<zeron_proto::WaitingOn>>,
+    indicator: zeronium_proto::view::Indicator,
+    waiting: Option<Vec<zeronium_proto::WaitingOn>>,
     subagents: u32,
     blocked: bool,
     outcome: Option<String>,
@@ -1498,9 +1498,9 @@ fn live_states(value: &Json, now: i64) -> HashMap<String, Live> {
 
 fn live_of(s: &Session, at: chrono::DateTime<chrono::Utc>) -> Live {
     Live {
-        indicator: zeron_proto::view::effective_indicator(Some(s), at),
-        waiting: zeron_proto::view::waiting(Some(s), at).map(|w| w.on.clone()),
-        subagents: zeron_proto::view::running_subagents(Some(s), at),
+        indicator: zeronium_proto::view::effective_indicator(Some(s), at),
+        waiting: zeronium_proto::view::waiting(Some(s), at).map(|w| w.on.clone()),
+        subagents: zeronium_proto::view::running_subagents(Some(s), at),
         blocked: s.blocked_on_wait,
         outcome: s.last_turn_outcome.as_ref().and_then(|o| serde_json::to_string(o).ok()),
         last_completed_turn: s.last_completed_turn.clone(),
@@ -1546,9 +1546,9 @@ fn live_sessions(value: &Json, now: chrono::DateTime<chrono::Utc>) -> HashMap<St
 }
 
 fn says(s: &Session, now: chrono::DateTime<chrono::Utc>) -> u8 {
-    if zeron_proto::view::effective_indicator(Some(s), now) != zeron_proto::view::Indicator::None {
+    if zeronium_proto::view::effective_indicator(Some(s), now) != zeronium_proto::view::Indicator::None {
         2
-    } else if zeron_proto::view::waiting(Some(s), now).is_some() {
+    } else if zeronium_proto::view::waiting(Some(s), now).is_some() {
         1
     } else {
         0
@@ -1567,7 +1567,7 @@ fn status_of(
     session: Option<&Session>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Option<&'static str> {
-    match zeron_proto::view::display_status_from(marks, session, now) {
+    match zeronium_proto::view::display_status_from(marks, session, now) {
         ChatIndicator::Working => Some("working"),
         ChatIndicator::Waiting => Some("waiting"),
         ChatIndicator::AwaitingInput => Some("input"),
@@ -1582,7 +1582,7 @@ fn sleep_of(chat: &Json, marks: SeenMarks, now: chrono::DateTime<chrono::Utc>) -
     if chat["sleep"].is_null() {
         return None;
     }
-    let sleep = zeron_proto::ChatSleep::deserialize(&chat["sleep"]).ok()?;
+    let sleep = zeronium_proto::ChatSleep::deserialize(&chat["sleep"]).ok()?;
     match sleep.state(marks.last_seen_at, now) {
         SleepState::Awake => None,
         SleepState::Asleep { until } => Some((true, until.timestamp())),
@@ -1590,7 +1590,7 @@ fn sleep_of(chat: &Json, marks: SeenMarks, now: chrono::DateTime<chrono::Utc>) -
     }
 }
 
-fn waiting_value(on: &[zeron_proto::WaitingOn]) -> Value {
+fn waiting_value(on: &[zeronium_proto::WaitingOn]) -> Value {
     Value::List(on.iter().map(|w| {
         let opt = |v: Option<&str>| v.map_or(Value::Nil, Value::from);
         Value::record([
@@ -1598,8 +1598,8 @@ fn waiting_value(on: &[zeron_proto::WaitingOn]) -> Value {
             (
                 "kind",
                 Value::from(match w.kind {
-                    zeron_proto::WaitingKind::Agent => "agent",
-                    zeron_proto::WaitingKind::SubagentChat => "chat",
+                    zeronium_proto::WaitingKind::Agent => "agent",
+                    zeronium_proto::WaitingKind::SubagentChat => "chat",
                     _ => "process",
                 }),
             ),
@@ -1779,7 +1779,7 @@ fn workspace_locator(scope: &str, device: Option<&str>, signed_in: Option<(Strin
         "local" => ("Local", format!("device:{}", device?)),
         _ => return None,
     };
-    Some(zeron_notify::links::workspace_locator_of(name, &identity))
+    Some(zeronium_notify::links::workspace_locator_of(name, &identity))
 }
 
 pub(crate) async fn current_locator() -> Option<String> {
@@ -1788,7 +1788,7 @@ pub(crate) async fn current_locator() -> Option<String> {
     workspace_locator(scope, info["deviceId"].as_str(), crate::auth::signed_in())
 }
 
-use zeron_notify::links::conversation_link;
+use zeronium_notify::links::conversation_link;
 
 pub(crate) fn new_id() -> String {
     use std::hash::{BuildHasher, Hasher};
@@ -1910,7 +1910,7 @@ mod tests {
         assert_eq!(super::workspace_locator("local", Some("d9"), None).as_deref(), Some("e2ee91fa9d910190"));
         assert_eq!(super::workspace_locator("synced", None, None), None, "signed out: not knowable");
         assert_eq!(super::workspace_locator("local", None, who()), None);
-        assert_eq!(super::conversation_link("c 1/x", "abc"), "zeron://open/chat/c%201%2Fx?workspace=abc");
+        assert_eq!(super::conversation_link("c 1/x", "abc"), "zeronium://open/chat/c%201%2Fx?workspace=abc");
     }
 
     #[test]

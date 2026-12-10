@@ -1,6 +1,6 @@
 use futures::StreamExt;
-use zeron_harness::{AcpHarness, CancellationToken, Harness, RunControls};
-use zeron_proto::{AgentEvent, DoneStatus, RunRequest, SandboxLevel};
+use zeronium_harness::{AcpHarness, CancellationToken, Harness, RunControls};
+use zeronium_proto::{AgentEvent, DoneStatus, RunRequest, SandboxLevel};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -46,7 +46,7 @@ async fn main() -> anyhow::Result<()> {
         access: Default::default(),
         plan: false,
         code_mode: false,
-        zeron_mcp_only: false,
+        zeronium_mcp_only: false,
         attachments: Vec::new(),
         worktree: None,
         resume: None,

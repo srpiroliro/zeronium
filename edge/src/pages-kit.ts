@@ -1,17 +1,17 @@
 /**
- * Zeron Pages Kit v1 — standardized editorial stylesheet, lightweight
+ * Zeronium Pages Kit v1 — standardized editorial stylesheet, lightweight
  * interactive enhancer (precision tick-nav, light/dark toggle, copyable agent
  * context), starter HTML template, and authoring guide.
  *
- * Served directly on `pages.zeron.sh/kit/v1/*` (and mirrored on
- * `admin.zeron.sh/pages-kit/v1/*`) so every page published via MCP or admin
+ * Served directly on `pages.zeronium.sh/kit/v1/*` (and mirrored on
+ * `admin.zeronium.sh/pages-kit/v1/*`) so every page published via MCP or admin
  * inherits crisp, cohesive typography and zero-specificity layout primitives
  * without repeating hundreds of lines of CSS.
  */
 
 export const PAGES_KIT_VERSION = "v1";
 
-export const ZERON_PAGE_CSS = `/* Zeron Pages Kit v1 — Editorial Design System */
+export const ZERONIUM_PAGE_CSS = `/* Zeronium Pages Kit v1 — Editorial Design System */
 :root {
   --bg: #09090b;
   --surface: #111114;
@@ -809,11 +809,11 @@ details.agent-context .agent-context-body {
 }
 `;
 
-export const ZERON_PAGE_JS = `/* Zeron Pages Kit v1 — Lightweight Runtime */
+export const ZERONIUM_PAGE_JS = `/* Zeronium Pages Kit v1 — Lightweight Runtime */
 (() => {
   const root = document.documentElement;
   const savedTheme = (() => {
-    try { return localStorage.getItem("zeron-page-theme"); } catch { return null; }
+    try { return localStorage.getItem("zeronium-page-theme"); } catch { return null; }
   })();
   if (savedTheme === "light" || savedTheme === "dark") {
     root.dataset.theme = savedTheme;
@@ -824,7 +824,7 @@ export const ZERON_PAGE_JS = `/* Zeron Pages Kit v1 — Lightweight Runtime */
     if (toggle) {
       const next = root.dataset.theme === "light" ? "dark" : "light";
       root.dataset.theme = next;
-      try { localStorage.setItem("zeron-page-theme", next); } catch {}
+      try { localStorage.setItem("zeronium-page-theme", next); } catch {}
       toggle.textContent = next === "light" ? "Dark mode" : "Light mode";
       return;
     }
@@ -885,7 +885,7 @@ export const ZERON_PAGE_JS = `/* Zeron Pages Kit v1 — Lightweight Runtime */
 })();
 `;
 
-export const ZERON_PAGE_BASE_HTML = `<!doctype html>
+export const ZERONIUM_PAGE_BASE_HTML = `<!doctype html>
 <html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8">
@@ -894,7 +894,7 @@ export const ZERON_PAGE_BASE_HTML = `<!doctype html>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,300..650&family=JetBrains+Mono:wght@400;500&display=swap">
-  <link rel="stylesheet" href="https://pages.zeron.sh/kit/v1/zeron-page.css">
+  <link rel="stylesheet" href="https://pages.zeronium.sh/kit/v1/zeronium-page.css">
 </head>
 <body>
   <div class="layout has-ticks">
@@ -936,56 +936,56 @@ export const ZERON_PAGE_BASE_HTML = `<!doctype html>
       </section>
     </article>
   </div>
-  <script src="https://pages.zeron.sh/kit/v1/zeron-page.js"></script>
+  <script src="https://pages.zeronium.sh/kit/v1/zeronium-page.js"></script>
 </body>
 </html>
 `;
 
-export const ZERON_PAGE_GUIDE_MD = `# Zeron Pages — Authoring & Design Guide
+export const ZERONIUM_PAGE_GUIDE_MD = `# Zeronium Pages — Authoring & Design Guide
 
-Zeron Pages are self-contained HTML artifacts published through the Zeron Admin MCP (\`publish_page\`) and viewed inside \`admin.zeron.sh/pages/<slug>\` — or shared publicly on \`pages.zeron.sh/<slug>\` when visibility is switched to \`public\`.
+Zeronium Pages are self-contained HTML artifacts published through the Zeronium Admin MCP (\`publish_page\`) and viewed inside \`admin.zeronium.sh/pages/<slug>\` — or shared publicly on \`pages.zeronium.sh/<slug>\` when visibility is switched to \`public\`.
 
 ## Workflow
 1. Call \`get_pages_guide\` once per session (you have it now).
-2. If embedding screenshots, diagrams, or videos, upload them first with \`upload_page_asset\` — it returns a \`https://pages.zeron.sh/a/<assetId>\` URL that inherits the referencing page's visibility (private on \`admin.zeron.sh\` and publicly served on \`pages.zeron.sh\` only while referenced by an active public page).
-3. Build a clean, editorial HTML document using the hosted Zeron Pages Kit:
-   - CSS: \`https://pages.zeron.sh/kit/v1/zeron-page.css\`
-   - JS: \`https://pages.zeron.sh/kit/v1/zeron-page.js\`
+2. If embedding screenshots, diagrams, or videos, upload them first with \`upload_page_asset\` — it returns a \`https://pages.zeronium.sh/a/<assetId>\` URL that inherits the referencing page's visibility (private on \`admin.zeronium.sh\` and publicly served on \`pages.zeronium.sh\` only while referenced by an active public page).
+3. Build a clean, editorial HTML document using the hosted Zeronium Pages Kit:
+   - CSS: \`https://pages.zeronium.sh/kit/v1/zeronium-page.css\`
+   - JS: \`https://pages.zeronium.sh/kit/v1/zeronium-page.js\`
 4. Call \`publish_page\` with \`title\`, \`html\`, optional \`slug\`, \`description\`, \`note\` (revision changelog), and \`visibility\` (defaults to \`"private"\`).
 5. To update an existing page, pass \`pageId\` (or its \`slug\`) to \`publish_page\` — every distinct HTML revision is automatically versioned with attribution and full rollback support.
 
 ## Visual Craft & Anti-Slop Rules
 - **Editorial restraint**: monochrome neutral surfaces (\`--bg\`, \`--surface\`, \`--surface-2\`), hairline \`1px\` borders, zero dark-mode drop shadows, and a single subtle accent (\`--accent\`).
 - **Lead with the verdict**: open directly with a crisp \`<h1>\`, a 1–2 sentence \`.lede\`, and a \`.verdict\` callout before diving into supporting evidence.
-- **No duplicate chrome or branding hairlines**: **never** add a \`"Zeron Admin"\` or \`"Zeron"\` eyebrow/kicker/top-bar hairline, and **never** add an in-page light/dark mode toggle button. Both the admin and public viewer headers already provide shell chrome and a light/dark mode switch that automatically syncs \`html[data-theme="dark" | "light"]\` into your page.
+- **No duplicate chrome or branding hairlines**: **never** add a \`"Zeronium Admin"\` or \`"Zeronium"\` eyebrow/kicker/top-bar hairline, and **never** add an in-page light/dark mode toggle button. Both the admin and public viewer headers already provide shell chrome and a light/dark mode switch that automatically syncs \`html[data-theme="dark" | "light"]\` into your page.
 - **Typography**: Inter variable font (\`opsz,wght@14..32,300..650\`) + JetBrains Mono. Never put \`tabular-nums\` on \`body\` — keep it on \`.tabular\`, tables, stats, and dates.
 - **Structure**: use \`.layout.has-ticks\` + \`<nav class="tick-nav">\` + \`<section id="..." data-nav="...">\` for automatic precision scroll-spy navigation.
-- **Primitives included in \`zeron-page.css\`**: \`.hero\`, \`.eyebrow\`, \`.lede\`, \`.meta\`, \`.verdict\` (\`.ok\`/\`.warn\`/\`.bad\`), \`.stats\`/\`.stat\`, \`.delta\` (\`.up\`/\`.down\`/\`.warn\`), \`.figure-out\`, \`.compare\`/\`.compare-card\`, \`.table-wrap\`, \`.bars\`/\`.bar-row\`, \`.flow\`/\`.flow-step\`, \`.diff\`/\`.diff-line\`, \`.checks\`, \`.aside\`, \`.quote\`, and \`details.agent-context\`.
-- **Zero fluff**: no decorative emojis in headings, no em-dash overuse, no generic hero gradients or glowing cards, and never embed \`admin.zeron.sh\` URLs inside a page that might later be shared publicly.
+- **Primitives included in \`zeronium-page.css\`**: \`.hero\`, \`.eyebrow\`, \`.lede\`, \`.meta\`, \`.verdict\` (\`.ok\`/\`.warn\`/\`.bad\`), \`.stats\`/\`.stat\`, \`.delta\` (\`.up\`/\`.down\`/\`.warn\`), \`.figure-out\`, \`.compare\`/\`.compare-card\`, \`.table-wrap\`, \`.bars\`/\`.bar-row\`, \`.flow\`/\`.flow-step\`, \`.diff\`/\`.diff-line\`, \`.checks\`, \`.aside\`, \`.quote\`, and \`details.agent-context\`.
+- **Zero fluff**: no decorative emojis in headings, no em-dash overuse, no generic hero gradients or glowing cards, and never embed \`admin.zeronium.sh\` URLs inside a page that might later be shared publicly.
 
 ## Sandbox & CSP Constraints
 Pages render inside a strictly sandboxed iframe (\`sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"\`) with:
 - \`connect-src 'none'\` — no runtime \`fetch()\`, XHR, or WebSockets; inline all data in the HTML.
-- Allowed script/style/font CDNs: \`https://pages.zeron.sh\`, \`https://cdnjs.cloudflare.com\`, \`https://unpkg.com\`, \`https://cdn.jsdelivr.net\`, \`https://fonts.googleapis.com\`, \`https://fonts.gstatic.com\`.
+- Allowed script/style/font CDNs: \`https://pages.zeronium.sh\`, \`https://cdnjs.cloudflare.com\`, \`https://unpkg.com\`, \`https://cdn.jsdelivr.net\`, \`https://fonts.googleapis.com\`, \`https://fonts.gstatic.com\`.
 - External links automatically open in a new tab with \`noopener noreferrer\`.
 `;
 
 const KIT_FILES: Record<string, { contentType: string; body: string }> = {
-  "zeron-page.css": {
+  "zeronium-page.css": {
     contentType: "text/css; charset=utf-8",
-    body: ZERON_PAGE_CSS
+    body: ZERONIUM_PAGE_CSS
   },
-  "zeron-page.js": {
+  "zeronium-page.js": {
     contentType: "application/javascript; charset=utf-8",
-    body: ZERON_PAGE_JS
+    body: ZERONIUM_PAGE_JS
   },
   "base.html": {
     contentType: "text/html; charset=utf-8",
-    body: ZERON_PAGE_BASE_HTML
+    body: ZERONIUM_PAGE_BASE_HTML
   },
   "guide.md": {
     contentType: "text/markdown; charset=utf-8",
-    body: ZERON_PAGE_GUIDE_MD
+    body: ZERONIUM_PAGE_GUIDE_MD
   }
 };
 

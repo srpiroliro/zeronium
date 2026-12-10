@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use zeron_client as zc;
+use zeronium_client as zc;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum CoreError {
@@ -737,9 +737,9 @@ impl From<&zc::ChatConfig> for ChatConfig {
                 })
                 .collect(),
             sandbox: match c.sandbox {
-                zeron_proto::SandboxLevel::ReadOnly => SandboxLevel::ReadOnly,
-                zeron_proto::SandboxLevel::WorkspaceWrite => SandboxLevel::WorkspaceWrite,
-                zeron_proto::SandboxLevel::DangerFullAccess => SandboxLevel::DangerFullAccess,
+                zeronium_proto::SandboxLevel::ReadOnly => SandboxLevel::ReadOnly,
+                zeronium_proto::SandboxLevel::WorkspaceWrite => SandboxLevel::WorkspaceWrite,
+                zeronium_proto::SandboxLevel::DangerFullAccess => SandboxLevel::DangerFullAccess,
             },
         }
     }
@@ -763,9 +763,9 @@ impl TryFrom<ChatConfig> for zc::ChatConfig {
                 .map(|(k, v)| (k, serde_json::Value::String(v)))
                 .collect(),
             sandbox: match c.sandbox {
-                SandboxLevel::ReadOnly => zeron_proto::SandboxLevel::ReadOnly,
-                SandboxLevel::WorkspaceWrite => zeron_proto::SandboxLevel::WorkspaceWrite,
-                SandboxLevel::DangerFullAccess => zeron_proto::SandboxLevel::DangerFullAccess,
+                SandboxLevel::ReadOnly => zeronium_proto::SandboxLevel::ReadOnly,
+                SandboxLevel::WorkspaceWrite => zeronium_proto::SandboxLevel::WorkspaceWrite,
+                SandboxLevel::DangerFullAccess => zeronium_proto::SandboxLevel::DangerFullAccess,
             },
             access: Default::default(),
             plan: false,
@@ -995,7 +995,7 @@ pub struct FileMatch {
 
 #[uniffi::export]
 pub fn file_mention_link(path: String, is_dir: bool) -> String {
-    zeron_proto::file_mentions::local_file_link(&path, is_dir)
+    zeronium_proto::file_mentions::local_file_link(&path, is_dir)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]

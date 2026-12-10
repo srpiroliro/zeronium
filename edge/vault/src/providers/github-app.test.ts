@@ -54,6 +54,6 @@ describe("repository names", () => {
   });
 
   it("builds the install link from the slug", () => {
-    expect(installUrl("zeron")).toBe("https://github.com/apps/zeron/installations/new");
+    expect(installUrl("zeronium")).toBe("https://github.com/apps/zeronium/installations/new");
   });
 });

@@ -24,9 +24,9 @@ end
 
 templates.now:set({
 	state = "ready",
-	active = "zeron",
+	active = "zeronium",
 	list = {
-		{ id = "zeron", name = "Zeron", builtin = true, active = true, status = "ok" },
+		{ id = "zeronium", name = "Zeronium", builtin = true, active = true, status = "ok" },
 		{ id = "ledger", name = "Ledger", author = "you", builtin = false, active = false, status = "ok" },
 	},
 } :: any)
@@ -135,8 +135,8 @@ ui.command { id = "appearance", title = "Open Appearance", run = function()
 end }
 ui.command { id = "read", title = "Read what's worn", run = function()
 	local slots = palettes.slots(data.LEDGER_FILE :: any)
-	worn:set(`{ui.theme.current:peek()} {ui.theme.get("zeron.window")}`)
-	slots_said:set(`{if slots.light then slots.light.id else "zeron"} {if slots.dark then slots.dark.id or "ledger" else "zeron"}`)
+	worn:set(`{ui.theme.current:peek()} {ui.theme.get("zeronium.window")}`)
+	slots_said:set(`{if slots.light then slots.light.id else "zeronium"} {if slots.dark then slots.dark.id or "ledger" else "zeronium"}`)
 end }
 
 publish()
@@ -144,7 +144,7 @@ publish()
 return ui.scroll {
 	w_full = true,
 	h_full = true,
-	bg = "$zeron.window",
+	bg = "$zeronium.window",
 	ui.column {
 		w_full = true,
 		p = "$space.6",

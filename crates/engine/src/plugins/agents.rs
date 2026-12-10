@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 use serde_json::{Map, Value as Json, json};
-use zeron_proto::{
+use zeronium_proto::{
     AgentAccount, AgentAccountsSnapshot, Chat, ChatConfig, DoneStatus, HarnessId, Model, ReasoningLevel,
     Session, SessionStatus, UserInputAnswer, run_errors::ProviderProblem,
 };
@@ -323,7 +323,7 @@ fn percent(fraction: f32) -> f64 {
     (f64::from(fraction.clamp(0.0, 1.0)) * 1000.0).round() / 10.0
 }
 
-fn window_json(w: &zeron_proto::AgentUsageWindow) -> Json {
+fn window_json(w: &zeronium_proto::AgentUsageWindow) -> Json {
     json!({
         "label": w.label,
         "used": percent(w.used_fraction),
@@ -363,7 +363,7 @@ fn usage_row(a: &AgentAccount) -> Json {
 
 fn signed_out(error: &Option<String>) -> bool {
     error.as_deref().is_some_and(|e| {
-        zeron_proto::run_errors::provider_problem(e) == Some(ProviderProblem::SignedOut)
+        zeronium_proto::run_errors::provider_problem(e) == Some(ProviderProblem::SignedOut)
             || e.to_ascii_lowercase().contains("sign in")
     })
 }
@@ -702,7 +702,7 @@ impl Agents {
             return Err(Refused::new(reason::ALREADY, "That account is the active one already"));
         }
         if !target.switchable {
-            return Err(Refused::new(reason::FAILED, "Zeron can't switch to that account"));
+            return Err(Refused::new(reason::FAILED, "Zeronium can't switch to that account"));
         }
         self.loop_guard(by)?;
         if args.get("when_idle").and_then(Json::as_bool) == Some(true) && self.busy(host.as_ref(), harness) {
@@ -742,7 +742,7 @@ impl Agents {
             .find(|a| a.harness == harness && a.id == account)
             .ok_or_else(|| Refused::new(reason::NOT_FOUND, format!("There's no saved {} account {account}", harness.as_str())))?;
         if host.pin_mechanism(target).is_none() {
-            return Err(Refused::new(reason::FAILED, "Zeron can't run a chat on that account on this device"));
+            return Err(Refused::new(reason::FAILED, "Zeronium can't run a chat on that account on this device"));
         }
         if current.as_ref().is_some_and(|p| p.account == account) {
             return Err(Refused::new(reason::ALREADY, "That chat runs on that account already"));
@@ -964,7 +964,7 @@ impl Agents {
             "steer" => {
                 return Err(Refused::new(
                     reason::BAD_CALL,
-                    "That chat is waiting for an answer: answer it (zeron.answer), or queue this",
+                    "That chat is waiting for an answer: answer it (zeronium.answer), or queue this",
                 ));
             }
             other => return Err(Refused::new(reason::BAD_CALL, format!("\"{other}\" isn't a mode: \"queue\" or \"steer\""))),
@@ -1028,7 +1028,7 @@ impl Agents {
                 model,
                 reasoning,
                 model_options: Map::new(),
-                sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+                sandbox: zeronium_proto::SandboxLevel::WorkspaceWrite,
                 access: Default::default(),
                 plan: false,
             },
@@ -1283,7 +1283,7 @@ impl Agents {
                 }
                 let signed_out = |e: &Option<String>| {
                     e.as_deref().is_some_and(|e| {
-                        zeron_proto::run_errors::provider_problem(e) == Some(ProviderProblem::SignedOut)
+                        zeronium_proto::run_errors::provider_problem(e) == Some(ProviderProblem::SignedOut)
                             || e.to_ascii_lowercase().contains("sign in")
                     })
                 };
@@ -1503,7 +1503,7 @@ impl Agents {
     }
 
     pub fn observe_problem(&self, chat: &str, message: &str) {
-        let Some(problem) = zeron_proto::run_errors::provider_problem(message) else { return };
+        let Some(problem) = zeronium_proto::run_errors::provider_problem(message) else { return };
         {
             let mut st = self.state();
             if st.problems.get(chat) == Some(&problem) {

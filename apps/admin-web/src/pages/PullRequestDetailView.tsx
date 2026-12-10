@@ -405,7 +405,7 @@ function AiReviewCard(props: AiReviewCardProps) {
               <SparklesIcon size={12} />
             </Show>
           </span>
-          <span class="pr-ai-card-title">Zeron AI Review</span>
+          <span class="pr-ai-card-title">Zeronium AI Review</span>
 
           <Show when={isActive()}>
             <span class="pr-live-stage mono">{props.run.stage}</span>
@@ -1398,10 +1398,10 @@ export function PullRequestDetailView(props: PullRequestDetailViewProps) {
     postAs() === "bot" ? undefined : (effectiveGithubLogin() ?? undefined);
 
   const effectiveIdentityLabel = () => {
-    if (postAs() === "bot") return "zeronsh[bot]";
+    if (postAs() === "bot") return "srpiroliro[bot]";
     const login = effectiveGithubLogin();
     if (login) return `@${login}`;
-    return "zeronsh[bot]";
+    return "srpiroliro[bot]";
   };
 
   const handleLaunchReview = async (force = false) => {
@@ -2164,7 +2164,7 @@ export function PullRequestDetailView(props: PullRequestDetailViewProps) {
                                 }}
                                 onClick={() => setPostAs("bot")}
                               >
-                                zeronsh[bot]
+                                srpiroliro[bot]
                               </button>
                             </Show>
                           </div>

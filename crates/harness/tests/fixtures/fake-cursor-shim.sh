@@ -70,7 +70,7 @@ case "$first" in
 
 *scenario:mcp*)
   case "$first" in
-    *'"mcp":{"args":["mcp"],"command":"/path with spaces/zeron","env":{"ZERON_CHAT_ID":"origin-chat"},"name":"zeron"}'*) ;;
+    *'"mcp":{"args":["mcp"],"command":"/path with spaces/zeronium","env":{"ZERONIUM_CHAT_ID":"origin-chat"},"name":"zeronium"}'*) ;;
     *) exit 1 ;;
   esac
   emit '{"ev":"ready","agentId":"agent-1","model":"auto"}'

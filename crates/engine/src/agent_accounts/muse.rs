@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use zeron_harness::muse::account as msp;
-use zeron_proto::{AgentLoginMode, AgentLoginStart, AgentUsageWindow, HarnessId};
+use zeronium_harness::muse::account as msp;
+use zeronium_proto::{AgentLoginMode, AgentLoginStart, AgentUsageWindow, HarnessId};
 
 use super::{
     AgentAccounts, EngineError, LoginFlow, Slot, SlotProfile, TaskLoginState, UsageSnapshot, lock,
@@ -64,7 +64,7 @@ fn mirror_config(real: &Path, root: &Path) -> std::io::Result<()> {
 fn mirror_config(_real: &Path, _root: &Path) -> std::io::Result<()> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
-        "Muse accounts kept by Zeron need macOS or Linux",
+        "Muse accounts kept by Zeronium need macOS or Linux",
     ))
 }
 
@@ -77,7 +77,7 @@ impl AgentAccounts {
         if let Some(path) = lock(&self.inner.cli_overrides).get(&HarnessId::Muse) {
             return Ok(path.clone());
         }
-        zeron_harness::MuseHarness::new()
+        zeronium_harness::MuseHarness::new()
             .resolve_executable()
             .map_err(muse_error)
     }
@@ -337,7 +337,7 @@ impl AgentAccounts {
                 display_name: None,
                 organization: None,
                 plan: None,
-                auth_kind: zeron_proto::AgentAuthKind::Oauth,
+                auth_kind: zeronium_proto::AgentAuthKind::Oauth,
             },
             credentials: serde_json::json!({}),
             claude_config: None,
@@ -403,7 +403,7 @@ impl crate::registry::RunEnvironment for MuseRunEnvironment {
         &self,
         harness: HarnessId,
         _chat_id: Option<&str>,
-        request: &mut zeron_proto::RunRequest,
+        request: &mut zeronium_proto::RunRequest,
     ) -> Result<(), String> {
         if harness != HarnessId::Muse {
             return Ok(());
@@ -526,7 +526,7 @@ for line in sys.stdin:
     else: send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "nope"}})
 "#;
 
-    fn run_request() -> zeron_proto::RunRequest {
+    fn run_request() -> zeronium_proto::RunRequest {
         serde_json::from_str(
             r#"{"prompt":"p","model":null,"reasoning":null,"cwd":".","sandbox":"workspace-write","resume":null}"#,
         )
@@ -537,9 +537,9 @@ for line in sys.stdin:
         for _ in 0..200 {
             let poll = accounts.poll_login(login_id).await.unwrap();
             match poll.status {
-                zeron_proto::AgentLoginStatus::Pending => {}
-                zeron_proto::AgentLoginStatus::Done => return,
-                zeron_proto::AgentLoginStatus::Error => panic!("{:?}", poll.message),
+                zeronium_proto::AgentLoginStatus::Pending => {}
+                zeronium_proto::AgentLoginStatus::Done => return,
+                zeronium_proto::AgentLoginStatus::Error => panic!("{:?}", poll.message),
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
@@ -622,7 +622,7 @@ for line in sys.stdin:
         let start = accounts.start_login(HarnessId::Muse).await.unwrap();
         poll_done(&accounts, &start.login_id).await;
 
-        let rows = |snapshot: zeron_proto::AgentAccountsSnapshot| {
+        let rows = |snapshot: zeronium_proto::AgentAccountsSnapshot| {
             snapshot
                 .accounts
                 .into_iter()
@@ -718,7 +718,7 @@ for line in sys.stdin:
         for second in 0..20 {
             let poll = accounts.poll_login(&start.login_id).await.unwrap();
             println!("{second}s: {:?} {:?}", poll.status, poll.message);
-            assert_eq!(poll.status, zeron_proto::AgentLoginStatus::Pending);
+            assert_eq!(poll.status, zeronium_proto::AgentLoginStatus::Pending);
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
         accounts.cancel_login(&start.login_id);
@@ -739,7 +739,7 @@ for line in sys.stdin:
         println!("\n>>> Open {}\n", start.url);
         for _ in 0..900 {
             let poll = accounts.poll_login(&start.login_id).await.unwrap();
-            if poll.status != zeron_proto::AgentLoginStatus::Pending {
+            if poll.status != zeronium_proto::AgentLoginStatus::Pending {
                 println!("finished: {:?} {:?}", poll.status, poll.message);
                 break;
             }

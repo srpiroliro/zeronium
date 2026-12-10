@@ -4,12 +4,12 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-pub const ZERON: &str = ".zeron";
+pub const ZERONIUM: &str = ".zeronium";
 pub const LIVE: &str = ".live";
 pub const ACTIVE: &str = ".active";
 pub const STATUS: &str = ".status.json";
-pub const BUILTIN: &str = "zeron";
-pub const ZERON_VERSION: &str = env!("ZERON_VERSION");
+pub const BUILTIN: &str = "zeronium";
+pub const ZERONIUM_VERSION: &str = env!("ZERONIUM_VERSION");
 
 pub const NEVER_TEMPLATED: &[&str] = &["screens/plugins/", "screens/templates/", "account/", ".luaurc"];
 
@@ -21,7 +21,7 @@ fn not_the_app(rel: &str) -> bool {
 }
 
 pub fn never_templated(rel: &str) -> bool {
-    use zeron_plugin_guard::path::fold;
+    use zeronium_plugin_guard::path::fold;
     let rel = fold(rel);
     NEVER_TEMPLATED.iter().any(|p| {
         let p = fold(p);
@@ -30,7 +30,7 @@ pub fn never_templated(rel: &str) -> bool {
 }
 
 pub fn template_meta(rel: &str) -> bool {
-    matches!(rel, "zeron-template.json" | "preview.png" | "README.md")
+    matches!(rel, "zeronium-template.json" | "preview.png" | "README.md")
 }
 
 pub fn hash(bytes: &[u8]) -> String {
@@ -150,11 +150,11 @@ fn in_parallel<T: Sync>(jobs: &[T], work: impl Fn(&T) -> std::io::Result<()> + S
     }
 }
 
-pub fn sync_zeron(ui: &Path, templates: &Path) -> std::io::Result<usize> {
-    let dir = templates.join(ZERON);
+pub fn sync_zeronium(ui: &Path, templates: &Path) -> std::io::Result<usize> {
+    let dir = templates.join(ZERONIUM);
     let want = files(ui, |rel| !not_the_app(rel));
     let hashes = std::sync::Mutex::new(BTreeMap::new());
-    let changed = mirror_reading(&dir, &want, |rel| rel == "zeron-template.json", |rel, bytes| {
+    let changed = mirror_reading(&dir, &want, |rel| rel == "zeronium-template.json", |rel, bytes| {
         hashes.lock().unwrap_or_else(|p| p.into_inner()).insert(rel.to_string(), hash(bytes));
     })?;
     let hashes: BTreeMap<String, String> = hashes.into_inner().unwrap_or_else(|p| p.into_inner());
@@ -162,14 +162,14 @@ pub fn sync_zeron(ui: &Path, templates: &Path) -> std::io::Result<usize> {
     put(&dir.join(".hashes.json"), &json(serde_json::json!(hashes)))?;
     put(&dir.join(".catalog.json"), &json(super::templates::catalog(ui)))?;
     put(
-        &dir.join("zeron-template.json"),
+        &dir.join("zeronium-template.json"),
         &json(serde_json::json!({
             "id": BUILTIN,
             "name": super::official::DEFAULT_NAME,
             "description": super::official::DEFAULT_DESCRIPTION,
-            "author": "Zeron",
-            "version": ZERON_VERSION,
-            "zeron_version": ZERON_VERSION,
+            "author": "Zeronium",
+            "version": ZERONIUM_VERSION,
+            "zeronium_version": ZERONIUM_VERSION,
         })),
     )?;
     super::official::install(ui, templates);
@@ -188,7 +188,7 @@ pub fn chosen(templates: &Path) -> String {
     let id = id.trim();
     let ok = !id.is_empty()
         && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-        && templates.join(id).join("zeron-template.json").is_file();
+        && templates.join(id).join("zeronium-template.json").is_file();
     if ok { id.to_string() } else { BUILTIN.to_string() }
 }
 
@@ -311,19 +311,19 @@ pub fn plan(templates: &Path, id: &str, failed: &BTreeSet<String>, whole_failed:
 }
 
 pub fn plan_from(templates: &Path, id: &str, source: &Path, failed: &BTreeSet<String>, whole_failed: bool) -> (BTreeMap<String, PathBuf>, Overlay) {
-    let mut want = files(&templates.join(ZERON), |rel| !template_meta(rel));
+    let mut want = files(&templates.join(ZERONIUM), |rel| !template_meta(rel));
     let mut from_template = BTreeSet::new();
     if id != BUILTIN && !whole_failed {
-        let mut spelled: BTreeMap<String, String> = want.keys().map(|rel| (zeron_plugin_guard::path::fold(rel), rel.clone())).collect();
+        let mut spelled: BTreeMap<String, String> = want.keys().map(|rel| (zeronium_plugin_guard::path::fold(rel), rel.clone())).collect();
         for (rel, path) in files(source, |rel| !template_meta(rel)) {
             if never_templated(&rel) || failed.contains(&rel) {
                 continue;
             }
-            if let Some(zeron_s) = spelled.insert(zeron_plugin_guard::path::fold(&rel), rel.clone())
-                && zeron_s != rel
+            if let Some(zeronium_s) = spelled.insert(zeronium_plugin_guard::path::fold(&rel), rel.clone())
+                && zeronium_s != rel
             {
-                want.remove(&zeron_s);
-                from_template.remove(&zeron_s);
+                want.remove(&zeronium_s);
+                from_template.remove(&zeronium_s);
             }
             from_template.insert(rel.clone());
             want.insert(rel, path);
@@ -336,7 +336,7 @@ pub const LAUNCH_STAMP: &str = ".launch-stamp.json";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchStamp {
-    pub zeron: String,
+    pub zeronium: String,
     pub ui: String,
     pub id: String,
     pub template: String,
@@ -346,7 +346,7 @@ pub struct LaunchStamp {
 impl LaunchStamp {
     pub fn now(ui: &Path, templates: &Path, id: &str) -> Self {
         Self {
-            zeron: ZERON_VERSION.to_string(),
+            zeronium: ZERONIUM_VERSION.to_string(),
             ui: ui_stamp(ui),
             id: id.to_string(),
             template: if id == BUILTIN { String::new() } else { template_stamp(&templates.join(id)) },
@@ -357,12 +357,12 @@ impl LaunchStamp {
     pub fn read(templates: &Path) -> Option<Self> {
         let v = read_json(&templates.join(LAUNCH_STAMP));
         let field = |k: &str| v[k].as_str().map(str::to_string);
-        Some(Self { zeron: field("zeron")?, ui: field("ui")?, id: field("id")?, template: field("template")?, live: field("live")? })
+        Some(Self { zeronium: field("zeronium")?, ui: field("ui")?, id: field("id")?, template: field("template")?, live: field("live")? })
     }
 
     pub fn write(&self, templates: &Path) -> std::io::Result<bool> {
         let v = serde_json::json!({
-            "zeron": self.zeron, "ui": self.ui, "id": self.id, "template": self.template, "live": self.live,
+            "zeronium": self.zeronium, "ui": self.ui, "id": self.id, "template": self.template, "live": self.live,
         });
         put(&templates.join(LAUNCH_STAMP), &serde_json::to_vec_pretty(&v).unwrap_or_default())
     }
@@ -370,7 +370,7 @@ impl LaunchStamp {
     pub fn still_laid(&self, ui: &Path, templates: &Path) -> bool {
         Self::read(templates).as_ref() == Some(self)
             && templates.join(LIVE).join("app.luau").is_file()
-            && templates.join(ZERON).join(".hashes.json").is_file()
+            && templates.join(ZERONIUM).join(".hashes.json").is_file()
             && !super::official::missing(ui, templates)
     }
 }
@@ -471,8 +471,8 @@ pub struct Survey {
 pub fn survey(ui: &Path, templates: &Path, last_ui_stamp: Option<&str>) -> Survey {
     let ui_stamp = ui_stamp(ui);
     let current =
-        last_ui_stamp == Some(ui_stamp.as_str()) && templates.join(ZERON).join(".hashes.json").is_file() && !super::official::missing(ui, templates);
-    let synced = if current { Ok(0) } else { sync_zeron(ui, templates).map_err(|e| e.to_string()) };
+        last_ui_stamp == Some(ui_stamp.as_str()) && templates.join(ZERONIUM).join(".hashes.json").is_file() && !super::official::missing(ui, templates);
+    let synced = if current { Ok(0) } else { sync_zeronium(ui, templates).map_err(|e| e.to_string()) };
     let id = active(templates);
     let (template_stamp, files_) = if id == BUILTIN {
         (String::new(), Vec::new())
@@ -540,7 +540,7 @@ pub struct Installed {
     pub description: String,
     pub author: String,
     pub version: String,
-    pub zeron_version: String,
+    pub zeronium_version: String,
     pub out_of_date: bool,
     pub imported: Option<serde_json::Value>,
     pub official: Option<super::official::Official>,
@@ -557,22 +557,22 @@ fn read_json(path: &Path) -> serde_json::Value {
 }
 
 pub fn installed(templates: &Path) -> Vec<Installed> {
-    let zeron = read_json(&templates.join(ZERON).join("zeron-template.json"));
-    let now = zeron["zeron_version"].as_str().unwrap_or("").to_string();
+    let zeronium = read_json(&templates.join(ZERONIUM).join("zeronium-template.json"));
+    let now = zeronium["zeronium_version"].as_str().unwrap_or("").to_string();
     let manifest = |dir: &Path, id: &str| -> Option<Installed> {
-        let m = read_json(&dir.join("zeron-template.json"));
+        let m = read_json(&dir.join("zeronium-template.json"));
         if !m.is_object() {
             return None;
         }
         let text = |k: &str| m[k].as_str().unwrap_or("").to_string();
-        let out_of_date = id != BUILTIN && version_out_of_date(&text("zeron_version"), &now);
+        let out_of_date = id != BUILTIN && version_out_of_date(&text("zeronium_version"), &now);
         Some(Installed {
             id: id.to_string(),
             name: if text("name").is_empty() { id.to_string() } else { text("name") },
             description: text("description"),
             author: text("author"),
             version: text("version"),
-            zeron_version: text("zeron_version"),
+            zeronium_version: text("zeronium_version"),
             out_of_date,
             imported: (id != BUILTIN)
                 .then(|| read_json(&dir.join(".imported.json")))
@@ -580,7 +580,7 @@ pub fn installed(templates: &Path) -> Vec<Installed> {
             official: (id != BUILTIN).then(|| super::official::verified(dir)).flatten(),
         })
     };
-    let mut out: Vec<Installed> = manifest(&templates.join(ZERON), BUILTIN).into_iter().collect();
+    let mut out: Vec<Installed> = manifest(&templates.join(ZERONIUM), BUILTIN).into_iter().collect();
     let mut rest: Vec<Installed> = std::fs::read_dir(templates)
         .into_iter()
         .flatten()
@@ -605,7 +605,7 @@ pub fn pending(templates: &Path) -> Vec<serde_json::Value> {
         .filter_map(|e| {
             let file = e.file_name().to_string_lossy().into_owned();
             let name = file.strip_suffix(".json")?.to_string();
-            if !plain(&name) || !dir.join(format!("{name}.zeron-template")).is_file() {
+            if !plain(&name) || !dir.join(format!("{name}.zeronium-template")).is_file() {
                 return None;
             }
             let mut about = read_json(&e.path());
@@ -753,13 +753,13 @@ mod tests {
     }
 
     #[test]
-    fn zeron_s_hashes_are_its_files() {
+    fn zeronium_s_hashes_are_its_files() {
         let root = dir("hashes");
         let (ui, t) = (root.join("ui"), root.join("templates"));
         write(&ui, "app.luau", "-- app");
         write(&ui, "screens/shell/sidebar.luau", "-- sidebar");
-        sync_zeron(&ui, &t).unwrap();
-        let hashes = read_json(&t.join(ZERON).join(".hashes.json"));
+        sync_zeronium(&ui, &t).unwrap();
+        let hashes = read_json(&t.join(ZERONIUM).join(".hashes.json"));
         assert_eq!(hashes["app.luau"], hash(b"-- app"));
         assert_eq!(hashes["screens/shell/sidebar.luau"], hash(b"-- sidebar"));
         let _ = std::fs::remove_dir_all(&root);
@@ -782,14 +782,14 @@ mod tests {
     fn setup(name: &str) -> PathBuf {
         let root = dir(name);
         let t = root.join("templates");
-        let z = t.join(ZERON);
-        write(&z, "app.luau", "-- zeron app");
-        write(&z, "screens/shell/sidebar.luau", "-- zeron sidebar");
-        write(&z, "screens/plugins/page.luau", "-- zeron plugins page");
-        write(&z, "ds/tokens.luau", "-- zeron tokens");
+        let z = t.join(ZERONIUM);
+        write(&z, "app.luau", "-- zeronium app");
+        write(&z, "screens/shell/sidebar.luau", "-- zeronium sidebar");
+        write(&z, "screens/plugins/page.luau", "-- zeronium plugins page");
+        write(&z, "ds/tokens.luau", "-- zeronium tokens");
         write(&z, ".luaurc", "{}");
-        write(&z, "zeron-template.json", "{}");
-        write(&t, "t/zeron-template.json", r#"{"id":"t"}"#);
+        write(&z, "zeronium-template.json", "{}");
+        write(&t, "t/zeronium-template.json", r#"{"id":"t"}"#);
         write(&t, "t/screens/shell/sidebar.luau", "-- t sidebar");
         write(&t, "t/screens/plugins/page.luau", "-- t's plugins page, never used");
         write(&t, "t/screens/extra.luau", "-- t only");
@@ -803,12 +803,12 @@ mod tests {
         let (_, overlay) = compose(&t, "t", &BTreeSet::new(), false).unwrap();
         let live = t.join(LIVE);
         assert_eq!(read(&live, "screens/shell/sidebar.luau"), "-- t sidebar");
-        assert_eq!(read(&live, "app.luau"), "-- zeron app", "inherited");
-        assert_eq!(read(&live, "ds/tokens.luau"), "-- zeron tokens", "inherited");
+        assert_eq!(read(&live, "app.luau"), "-- zeronium app", "inherited");
+        assert_eq!(read(&live, "ds/tokens.luau"), "-- zeronium tokens", "inherited");
         assert_eq!(read(&live, "screens/extra.luau"), "-- t only");
-        assert_eq!(read(&live, "screens/plugins/page.luau"), "-- zeron plugins page", "never templated");
+        assert_eq!(read(&live, "screens/plugins/page.luau"), "-- zeronium plugins page", "never templated");
         assert_eq!(read(&live, ".luaurc"), "{}", "never templated");
-        assert!(!live.join("zeron-template.json").exists());
+        assert!(!live.join("zeronium-template.json").exists());
         assert_eq!(
             overlay.from_template,
             BTreeSet::from(["screens/extra.luau".to_string(), "screens/shell/sidebar.luau".to_string()])
@@ -816,7 +816,7 @@ mod tests {
     }
 
     #[test]
-    fn a_protected_path_in_another_spelling_is_still_zeron_s() {
+    fn a_protected_path_in_another_spelling_is_still_zeronium_s() {
         for rel in ["Screens/Plugins/page.luau", "\u{17f}creens/plugins/page.luau", "screens/plugins./page.luau", "ACCOUNT/x.luau", ".LUAURC", "screens\\templates\\page.luau"] {
             assert!(never_templated(rel), "{rel}");
         }
@@ -828,7 +828,7 @@ mod tests {
         write(&t, "t/App.luau", "-- the template's app");
         let (_, overlay) = compose(&t, "t", &BTreeSet::new(), false).unwrap();
         let live = t.join(LIVE);
-        assert_eq!(read(&live, "screens/plugins/page.luau"), "-- zeron plugins page");
+        assert_eq!(read(&live, "screens/plugins/page.luau"), "-- zeronium plugins page");
         assert!(!overlay.from_template.iter().any(|r| r.contains("plugins")), "{:?}", overlay.from_template);
         assert!(overlay.from_template.contains("App.luau"));
         let names: Vec<String> = files(&live, |_| true).into_keys().filter(|r| r.eq_ignore_ascii_case("app.luau")).collect();
@@ -855,11 +855,11 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_file_shows_zeron_s_and_a_failed_whole_shows_only_zeron() {
+    fn a_failed_file_shows_zeronium_s_and_a_failed_whole_shows_only_zeronium() {
         let t = setup("failed");
         let failed = BTreeSet::from(["screens/shell/sidebar.luau".to_string()]);
         let (_, overlay) = compose(&t, "t", &failed, false).unwrap();
-        assert_eq!(read(&t.join(LIVE), "screens/shell/sidebar.luau"), "-- zeron sidebar");
+        assert_eq!(read(&t.join(LIVE), "screens/shell/sidebar.luau"), "-- zeronium sidebar");
         assert_eq!(read(&t.join(LIVE), "screens/extra.luau"), "-- t only", "the rest stays the template's");
         assert!(!overlay.from_template.contains("screens/shell/sidebar.luau"));
         let (_, whole) = compose(&t, "t", &BTreeSet::new(), true).unwrap();
@@ -882,14 +882,14 @@ mod tests {
     }
 
     #[test]
-    fn safe_mode_holds_zeron_s_own_whatever_active_says() {
+    fn safe_mode_holds_zeronium_s_own_whatever_active_says() {
         let t = setup("safe");
         set_active(&t, "t").unwrap();
         super::super::preview::enter_safe_for_test(true);
         assert_eq!(active(&t), BUILTIN);
         assert_eq!(chosen(&t), "t", "what was chosen, still shown");
         set_active(&t, "t").unwrap();
-        assert_eq!(active(&t), BUILTIN, "re-selected from a timer: still Zeron's own");
+        assert_eq!(active(&t), BUILTIN, "re-selected from a timer: still Zeronium's own");
         super::super::preview::enter_safe_for_test(false);
         assert_eq!(active(&t), "t");
     }
@@ -908,26 +908,26 @@ mod tests {
     }
 
     #[test]
-    fn zeron_s_copy_holds_the_app_and_not_the_gallery_or_tests() {
-        let root = dir("zeron");
+    fn zeronium_s_copy_holds_the_app_and_not_the_gallery_or_tests() {
+        let root = dir("zeronium");
         let ui = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
         let t = root.join("templates");
-        let first = sync_zeron(&ui, &t).unwrap();
+        let first = sync_zeronium(&ui, &t).unwrap();
         assert!(first > 10);
-        let z = t.join(ZERON);
+        let z = t.join(ZERONIUM);
         assert!(z.join("app.luau").is_file() && z.join("screens/shell/sidebar.luau").is_file() && z.join("ds/init.luau").is_file());
         assert!(!z.join("gallery.luau").exists() && !z.join("tests").exists() && !z.join("demos").exists());
         assert!(!z.join("consent.luau").exists());
         assert!(z.join(".hashes.json").is_file() && z.join(".catalog.json").is_file());
-        let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(z.join("zeron-template.json")).unwrap()).unwrap();
+        let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(z.join("zeronium-template.json")).unwrap()).unwrap();
         let root = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml")).unwrap();
-        assert!(!ZERON_VERSION.is_empty() && root.contains(&format!("version = \"{ZERON_VERSION}\"")));
-        assert_eq!(manifest["zeron_version"], ZERON_VERSION);
-        assert_eq!(sync_zeron(&ui, &t).unwrap(), 0, "nothing new, nothing written");
+        assert!(!ZERONIUM_VERSION.is_empty() && root.contains(&format!("version = \"{ZERONIUM_VERSION}\"")));
+        assert_eq!(manifest["zeronium_version"], ZERONIUM_VERSION);
+        assert_eq!(sync_zeronium(&ui, &t).unwrap(), 0, "nothing new, nothing written");
     }
 
     #[test]
-    fn a_survey_copies_zeron_s_own_only_when_ui_changed() {
+    fn a_survey_copies_zeronium_s_own_only_when_ui_changed() {
         let root = dir("survey");
         let ui = root.join("ui");
         write(&ui, "app.luau", "-- app");
@@ -946,8 +946,8 @@ mod tests {
         let saved = survey(&ui, &t, Some(&first.ui_stamp));
         assert_ne!(saved.ui_stamp, first.ui_stamp);
         assert_eq!(saved.synced.unwrap(), 1);
-        assert_eq!(read(&t.join(ZERON), "screens/x.luau"), "-- x, saved");
-        write(&t, "mine/zeron-template.json", r#"{"name":"Mine"}"#);
+        assert_eq!(read(&t.join(ZERONIUM), "screens/x.luau"), "-- x, saved");
+        write(&t, "mine/zeronium-template.json", r#"{"name":"Mine"}"#);
         write(&t, "mine/screens/x.luau", "-- mine");
         set_active(&t, "mine").unwrap();
         let used = survey(&ui, &t, Some(&saved.ui_stamp));
@@ -966,7 +966,7 @@ mod tests {
         write(&ui, "screens/x.luau", "-- x");
         let t = root.join("templates");
         let lay = |id: &str| {
-            sync_zeron(&ui, &t).unwrap();
+            sync_zeronium(&ui, &t).unwrap();
             compose(&t, id, &Default::default(), false).unwrap();
             LaunchStamp::now(&ui, &t, id).write(&t).unwrap();
         };
@@ -982,14 +982,14 @@ mod tests {
         assert!(runs_as_is(BUILTIN));
         assert_eq!(read(&t.join(LIVE), "screens/x.luau"), "-- x, updated");
         std::thread::sleep(std::time::Duration::from_millis(5));
-        write(&t.join(LIVE), "screens/x.luau", "-- not this Zeron's");
+        write(&t.join(LIVE), "screens/x.luau", "-- not this Zeronium's");
         assert!(!runs_as_is(BUILTIN));
         lay(BUILTIN);
         std::fs::remove_file(t.join(LIVE).join("app.luau")).unwrap();
         assert!(!runs_as_is(BUILTIN));
         lay(BUILTIN);
         assert!(runs_as_is(BUILTIN));
-        write(&t, "mine/zeron-template.json", r#"{"name":"Mine"}"#);
+        write(&t, "mine/zeronium-template.json", r#"{"name":"Mine"}"#);
         write(&t, "mine/screens/x.luau", "-- mine");
         assert!(!runs_as_is("mine"));
         lay("mine");
@@ -1019,14 +1019,14 @@ mod tests {
     }
 
     #[test]
-    fn templates_are_listed_zeron_first_and_out_of_date_is_told() {
+    fn templates_are_listed_zeronium_first_and_out_of_date_is_told() {
         let t = setup("installed");
-        std::fs::write(t.join(ZERON).join("zeron-template.json"), r#"{"name":"Zeron","author":"Zeron","zeron_version":"0.3.0"}"#).unwrap();
-        std::fs::write(t.join(ZERON).join(".hashes.json"), r#"{"screens/shell/sidebar.luau":"now"}"#).unwrap();
-        write(&t, "t/zeron-template.json", r#"{"name":"Tidy","author":"you","zeron_version":"0.2.9"}"#);
+        std::fs::write(t.join(ZERONIUM).join("zeronium-template.json"), r#"{"name":"Zeronium","author":"Zeronium","zeronium_version":"0.3.0"}"#).unwrap();
+        std::fs::write(t.join(ZERONIUM).join(".hashes.json"), r#"{"screens/shell/sidebar.luau":"now"}"#).unwrap();
+        write(&t, "t/zeronium-template.json", r#"{"name":"Tidy","author":"you","zeronium_version":"0.2.9"}"#);
         write(&t, "t/.base.json", r#"{"screens/shell/sidebar.luau":"then"}"#);
-        write(&t, "a/zeron-template.json", r#"{"name":"Airy"}"#);
-        write(&t, "b/zeron-template.json", r#"{"name":"Brisk","zeron_version":"0.3.0"}"#);
+        write(&t, "a/zeronium-template.json", r#"{"name":"Airy"}"#);
+        write(&t, "b/zeronium-template.json", r#"{"name":"Brisk","zeronium_version":"0.3.0"}"#);
         write(&t, "b/.base.json", r#"{"screens/shell/sidebar.luau":"then"}"#);
         write(&t, "notatemplate/file.txt", "x");
         let list = installed(&t);
@@ -1040,18 +1040,18 @@ mod tests {
         assert_eq!((id.as_str(), name.as_str()), ("t-copy", "Tidy copy"));
         assert_eq!(new_id(&t, "My Dark  Theme!"), "my-dark-theme");
         assert_eq!(new_id(&t, "T"), "template-t");
-        assert_eq!(new_id(&t, "Zeron"), "template-zeron");
+        assert_eq!(new_id(&t, "Zeronium"), "template-zeronium");
         assert_eq!(new_id(&t, "  "), "template");
         std::fs::create_dir_all(t.join("airy")).unwrap();
         assert_eq!(new_id(&t, "Airy"), "airy-2");
-        assert_eq!(list[3].zeron_version, "0.2.9");
+        assert_eq!(list[3].zeronium_version, "0.2.9");
     }
 
     #[test]
     fn a_bundle_s_interface_isn_t_watched_file_by_file() {
         let root = dir("watched-bundle");
         let templates = root.join("templates");
-        let ui = root.join("Zeron.app/Contents/Resources/ui");
+        let ui = root.join("Zeronium.app/Contents/Resources/ui");
         write(&ui, "app.luau", "return 1");
         write(&ui, "screens/shell/page.luau", "return 2");
         std::fs::create_dir_all(&templates).unwrap();

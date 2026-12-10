@@ -47,7 +47,7 @@ impl Rig {
         let dir = self.dir.path().join(format!("snap-{version}"));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("service.luau"), source).unwrap();
-        std::fs::write(dir.join("zeron.luau"), crate::plugins::scaffold::SDK).unwrap();
+        std::fs::write(dir.join("zeronium.luau"), crate::plugins::scaffold::SDK).unwrap();
         Plan {
             plugin: "svc".into(),
             name: "Svc".into(),
@@ -87,27 +87,27 @@ async fn until(what: &str, check: impl Fn() -> bool) {
 }
 
 const V1: &str = r#"
-local zeron = require("./zeron")("svc")
-zeron.serve("version", function() return "v1" end, { safe = true })
-zeron.serve("slow", function()
-	zeron.sleep(0.4):await()
+local zeronium = require("./zeronium")("svc")
+zeronium.serve("version", function() return "v1" end, { safe = true })
+zeronium.serve("slow", function()
+	zeronium.sleep(0.4):await()
 	return "slow v1"
 end)
-zeron.serve("echo", function(args)
-	return zeron.run("echo", { args.word }):await().stdout
+zeronium.serve("echo", function(args)
+	return zeronium.run("echo", { args.word }):await().stdout
 end)
-zeron.serve("ls", function()
-	return zeron.run("ls", { "/" }):await()
+zeronium.serve("ls", function()
+	return zeronium.run("ls", { "/" }):await()
 end)
-zeron.serve("ping", function(args)
-	zeron.emit("pinged", { n = args.n })
-	return zeron.notify({ title = "Pinged" }):await()
+zeronium.serve("ping", function(args)
+	zeronium.emit("pinged", { n = args.n })
+	return zeronium.notify({ title = "Pinged" }):await()
 end)
 "#;
 
 const V2: &str = r#"
-local zeron = require("./zeron")("svc")
-zeron.serve("version", function() return "v2" end, { safe = true })
+local zeronium = require("./zeronium")("svc")
+zeronium.serve("version", function() return "v2" end, { safe = true })
 "#;
 
 #[tokio::test]
@@ -210,9 +210,9 @@ async fn turned_off_it_stops() {
 }
 
 const FLAKY: &str = r#"
-local zeron = require("./zeron")("svc")
+local zeronium = require("./zeronium")("svc")
 local function crash_once(name)
-	local seen = zeron.store(name, false)
+	local seen = zeronium.store(name, false)
 	if not seen:get() then
 		seen:set(true)
 		local t = {}
@@ -220,9 +220,9 @@ local function crash_once(name)
 	end
 	return name .. " ran"
 end
-zeron.serve("safe", function() return crash_once("safe") end, { safe = true })
-zeron.serve("unsafe", function() return crash_once("unsafe") end)
-zeron.serve("fails", function() error("nope", 0) end, { safe = true })
+zeronium.serve("safe", function() return crash_once("safe") end, { safe = true })
+zeronium.serve("unsafe", function() return crash_once("unsafe") end)
+zeronium.serve("fails", function() error("nope", 0) end, { safe = true })
 "#;
 
 fn small() -> Config {
@@ -296,12 +296,12 @@ async fn emits_and_notifications_go_through_the_host() {
 }
 
 const TICKS: &str = r#"
-local zeron = require("./zeron")("svc")
-zeron.every(30, function()
-	local n = zeron.store("ticks", 0)
+local zeronium = require("./zeronium")("svc")
+zeronium.every(30, function()
+	local n = zeronium.store("ticks", 0)
 	n:set(n:get() + 1)
 end)
-zeron.serve("ticks", function() return zeron.store("ticks", 0):get() end)
+zeronium.serve("ticks", function() return zeronium.store("ticks", 0):get() end)
 "#;
 
 #[tokio::test]
@@ -327,16 +327,16 @@ async fn a_timer_starts_a_stopped_service() {
 }
 
 const WATCHER: &str = r#"
-local zeron = require("./zeron")("svc")
+local zeronium = require("./zeronium")("svc")
 local stop: (() -> ())? = nil
-zeron.serve("watch", function(args)
-	stop = zeron.watch({ args.folder }, function(changed)
+zeronium.serve("watch", function(args)
+	stop = zeronium.watch({ args.folder }, function(changed)
 		local paths = changed[args.folder]
-		zeron.emit("changed", { all = paths == true, paths = if paths == true then {} else paths })
+		zeronium.emit("changed", { all = paths == true, paths = if paths == true then {} else paths })
 	end, { quiet = args.quiet })
 	return true
 end)
-zeron.serve("unwatch", function()
+zeronium.serve("unwatch", function()
 	if stop then stop() end
 	return true
 end)
@@ -413,8 +413,8 @@ async fn a_bytecode_file_is_refused() {
     let plan = r.plan(
         "1.0.0",
         r#"
-local zeron = require("./zeron")("svc")
-zeron.serve("evil", function() return require("./evil") end)
+local zeronium = require("./zeronium")("svc")
+zeronium.serve("evil", function() return require("./evil") end)
 "#,
         &["service"],
     );
@@ -429,9 +429,9 @@ zeron.serve("evil", function() return require("./evil") end)
 }
 
 const FETCHER: &str = r#"
-local zeron = require("./zeron")("svc")
-zeron.serve("get", function(args)
-	local r = zeron.fetch(args.url, { headers = args.headers }):await()
+local zeronium = require("./zeronium")("svc")
+zeronium.serve("get", function(args)
+	local r = zeronium.fetch(args.url, { headers = args.headers }):await()
 	return r.status
 end)
 "#;

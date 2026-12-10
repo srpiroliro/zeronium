@@ -3,9 +3,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use serde_json::json;
-use zeron_theme::CustomThemeLibrary;
-pub use zeron_theme::catalog::{Choice, TemplateTheme, chosen, choice_of, find_builtin, save_choice};
-use zeron_theme::catalog::{self, describe};
+use zeronium_theme::CustomThemeLibrary;
+pub use zeronium_theme::catalog::{Choice, TemplateTheme, chosen, choice_of, find_builtin, save_choice};
+use zeronium_theme::catalog::{self, describe};
 use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Shared, Value};
 
@@ -79,7 +79,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     host.action("themes.remove", move |arg| {
         let Some(dir) = data_dir() else { return };
         if let Err(error) = catalog::remove(&dir, &text(&arg)) {
-            eprintln!("zeron-zgx: themes: {error}");
+            eprintln!("zeronium-zgx: themes: {error}");
         }
         publish();
     });
@@ -104,8 +104,8 @@ mod tests {
     use super::*;
     use std::path::Path;
     use serde_json::Value as Json;
-    use zeron_theme::ThemeVariant;
-    use zeron_theme::catalog::{Builtin, Palette, builtin, import, legibility, remove, rename};
+    use zeronium_theme::ThemeVariant;
+    use zeronium_theme::catalog::{Builtin, Palette, builtin, import, legibility, remove, rename};
 
     fn palette(v: &ThemeVariant, entry: &str) -> Json {
         let kind = if v.appearance.is_dark() { "dark" } else { "light" };
@@ -196,22 +196,22 @@ mod tests {
         assert!(library(&dir).entries.is_empty());
     }
 
-    use zeron_theme::Color;
+    use zeronium_theme::Color;
     use zgx_script::testing::TestApp;
 
     const ROLES: &[&str] = &[
-        "zeron.window", "background", "glass.tint", "popover.bg", "surface.sunken", "surface.base", "surface.raised", "surface.overlay",
-        "text.primary", "text.secondary", "text.tertiary", "text.disabled", "border", "border.subtle", "border.strong", "zeron.edge",
-        "hover", "pressed", "selection", "selection.item", "focus.ring", "accent", "accent.hover", "accent.text", "zeron.accents.default",
-        "danger", "warning", "success", "info", "zeron.selected.flat.bg", "zeron.selected.bg", "zeron.menu.tint", "zeron.menu.solid",
-        "zeron.composer.tint", "zeron.composer.solid", "zeron.composer.edge", "zeron.island.tint", "zeron.panel.tint", "zeron.field.glass",
-        "zeron.field.glass_hover",
-        "zeron.sidebar.tint", "zeron.tab.selected", "zeron.tab.hover", "zeron.settings.tint", "zeron.settings.note", "zeron.settings.comment",
-        "zeron.bar.ink", "zeron.bar.hover", "zeron.bar.pressed", "caption.pressed", "zeron.primary.bg", "zeron.primary.text",
-        "zeron.destructive.bg", "zeron.destructive.text", "zeron.diff.added", "zeron.diff.removed", "zeron.git.modified",
-        "zeron.git.added", "zeron.git.deleted", "zeron.pr.open", "zeron.pr.merged", "zeron.status.approval", "zeron.status.dot.done",
-        "zeron.status.failed", "zeron.tone.accent.ink", "zeron.tone.danger.ink", "zeron.tone.success.ink", "zeron.tone.warning.ink",
-        "zeron.tone.info.ink", "zeron.visual.series.teal",
+        "zeronium.window", "background", "glass.tint", "popover.bg", "surface.sunken", "surface.base", "surface.raised", "surface.overlay",
+        "text.primary", "text.secondary", "text.tertiary", "text.disabled", "border", "border.subtle", "border.strong", "zeronium.edge",
+        "hover", "pressed", "selection", "selection.item", "focus.ring", "accent", "accent.hover", "accent.text", "zeronium.accents.default",
+        "danger", "warning", "success", "info", "zeronium.selected.flat.bg", "zeronium.selected.bg", "zeronium.menu.tint", "zeronium.menu.solid",
+        "zeronium.composer.tint", "zeronium.composer.solid", "zeronium.composer.edge", "zeronium.island.tint", "zeronium.panel.tint", "zeronium.field.glass",
+        "zeronium.field.glass_hover",
+        "zeronium.sidebar.tint", "zeronium.tab.selected", "zeronium.tab.hover", "zeronium.settings.tint", "zeronium.settings.note", "zeronium.settings.comment",
+        "zeronium.bar.ink", "zeronium.bar.hover", "zeronium.bar.pressed", "caption.pressed", "zeronium.primary.bg", "zeronium.primary.text",
+        "zeronium.destructive.bg", "zeronium.destructive.text", "zeronium.diff.added", "zeronium.diff.removed", "zeronium.git.modified",
+        "zeronium.git.added", "zeronium.git.deleted", "zeronium.pr.open", "zeronium.pr.merged", "zeronium.status.approval", "zeronium.status.dot.done",
+        "zeronium.status.failed", "zeronium.tone.accent.ink", "zeronium.tone.danger.ink", "zeronium.tone.success.ink", "zeronium.tone.warning.ink",
+        "zeronium.tone.info.ink", "zeronium.visual.series.teal",
     ];
     const SYNTAX_ROLES: &[&str] = &[
         "text", "keyword", "string", "escape", "regex", "number", "constant", "comment", "function", "macro", "type", "variable",
@@ -221,7 +221,7 @@ mod tests {
     const QUIET: &[&str] = &["comment", "url", "punctuation"];
 
     fn ui() -> PathBuf {
-        std::env::var_os("ZERON_ZGX_TEST_UI").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("ui"))
+        std::env::var_os("ZERONIUM_ZGX_TEST_UI").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("ui"))
     }
 
     struct Rig {
@@ -233,7 +233,7 @@ mod tests {
             let entry = ui().join("theme_check_fixture.luau");
             let app = TestApp::new(|runtime| ScriptHost::new(runtime, entry));
             app.frames(4);
-            let keys: Vec<Json> = ROLES.iter().map(|k| json!(k)).chain(SYNTAX_ROLES.iter().map(|k| json!(format!("zeron.syntax.{k}")))).collect();
+            let keys: Vec<Json> = ROLES.iter().map(|k| json!(k)).chain(SYNTAX_ROLES.iter().map(|k| json!(format!("zeronium.syntax.{k}")))).collect();
             app.host.shared("theme_check.keys", Value::Nil).set(json_value(&Json::Array(keys)));
             Rig { app }
         }
@@ -280,7 +280,7 @@ mod tests {
         let mut worn = 0;
         let mut fixes = Vec::new();
         let mut failures = Vec::new();
-        for theme in builtin().into_iter().filter(|b| b.id != "zeron") {
+        for theme in builtin().into_iter().filter(|b| b.id != "zeronium") {
             let slots = slots_of(&theme);
             for v in &theme.variants {
                 let kind = if v.appearance.is_dark() { "dark" } else { "light" };
@@ -290,7 +290,7 @@ mod tests {
                 worn += 1;
                 let resolved = &report["resolved"];
                 let written = report["written"].as_object().unwrap_or_else(|| panic!("{what}: nothing written: {report}"));
-                for role in ROLES.iter().map(|r| r.to_string()).chain(SYNTAX_ROLES.iter().map(|s| format!("zeron.syntax.{s}"))) {
+                for role in ROLES.iter().map(|r| r.to_string()).chain(SYNTAX_ROLES.iter().map(|s| format!("zeronium.syntax.{s}"))) {
                     if !written.contains_key(&role) {
                         failures.push(format!("{what}: {role} isn't set"));
                     }
@@ -310,8 +310,8 @@ mod tests {
                 if (ring.r, ring.g, ring.b) != (accent.r, accent.g, accent.b) {
                     failures.push(format!("{what}: the focus ring isn't the accent's"));
                 }
-                let window = color(&resolved["zeron.window"]);
-                let menu = color(&resolved["zeron.menu.solid"]);
+                let window = color(&resolved["zeronium.window"]);
+                let menu = color(&resolved["zeronium.menu.solid"]);
                 let mut check = |role: &str, on: Color, min: f32| {
                     let c = color(&resolved[role]).contrast(on);
                     if c < min - 0.01 {
@@ -325,18 +325,18 @@ mod tests {
                 }
                 check("accent", window, 3.0);
                 for role in [
-                    "zeron.diff.added", "zeron.diff.removed", "zeron.git.modified", "zeron.git.added", "zeron.git.deleted",
-                    "zeron.pr.open", "zeron.pr.merged", "zeron.status.approval", "zeron.status.failed", "zeron.status.dot.done",
-                    "zeron.tone.accent.ink", "zeron.tone.danger.ink", "zeron.tone.success.ink", "zeron.tone.warning.ink", "zeron.tone.info.ink",
+                    "zeronium.diff.added", "zeronium.diff.removed", "zeronium.git.modified", "zeronium.git.added", "zeronium.git.deleted",
+                    "zeronium.pr.open", "zeronium.pr.merged", "zeronium.status.approval", "zeronium.status.failed", "zeronium.status.dot.done",
+                    "zeronium.tone.accent.ink", "zeronium.tone.danger.ink", "zeronium.tone.success.ink", "zeronium.tone.warning.ink", "zeronium.tone.info.ink",
                 ] {
                     check(role, window, 4.5);
                 }
                 for s in SYNTAX_ROLES {
-                    check(&format!("zeron.syntax.{s}"), window, if QUIET.contains(s) { 3.0 } else { 4.5 });
+                    check(&format!("zeronium.syntax.{s}"), window, if QUIET.contains(s) { 3.0 } else { 4.5 });
                 }
-                check("zeron.primary.text", color(&resolved["zeron.primary.bg"]), 4.5);
+                check("zeronium.primary.text", color(&resolved["zeronium.primary.bg"]), 4.5);
                 check("accent.text", accent, 3.0);
-                check("zeron.destructive.text", color(&resolved["zeron.destructive.bg"]), 3.0);
+                check("zeronium.destructive.text", color(&resolved["zeronium.destructive.bg"]), 3.0);
                 for under in [window, menu] {
                     check("terminal.foreground", under, 4.5);
                     for n in 0..16 {
@@ -354,7 +354,7 @@ mod tests {
                 }
             }
         }
-        let variants: usize = builtin().iter().filter(|b| b.id != "zeron").map(|b| b.variants.len()).sum();
+        let variants: usize = builtin().iter().filter(|b| b.id != "zeronium").map(|b| b.variants.len()).sum();
         assert_eq!(worn, variants);
         eprintln!("{} inks moved to stay legible:\n{}", fixes.len(), fixes.join("\n"));
         if let Some(path) = std::env::var_os("ZGX_THEME_FIXES") {
@@ -364,21 +364,21 @@ mod tests {
     }
 
     #[test]
-    fn each_scheme_wears_its_own_slot_and_an_empty_one_is_zeron_s() {
+    fn each_scheme_wears_its_own_slot_and_an_empty_one_is_zeronium_s() {
         let rig = Rig::new();
-        let zeron = rig.wear(&json!({}), "dark");
-        assert_eq!(zeron["names"], json!({ "dark": "theme-dark", "light": "theme-light" }), "the names never change");
+        let zeronium = rig.wear(&json!({}), "dark");
+        assert_eq!(zeronium["names"], json!({ "dark": "theme-dark", "light": "theme-light" }), "the names never change");
         let slots = json!({ "light": palette(find_builtin("gruvbox").unwrap().variant(false).unwrap(), "gruvbox"),
                             "dark": palette(find_builtin("tokyo-night").unwrap().variant(true).unwrap(), "tokyo-night") });
         let light = rig.wear(&slots, "light");
-        assert!(same(light["resolved"]["zeron.window"].as_str().unwrap(), "#fbf1c7"), "{}", light["resolved"]["zeron.window"]);
+        assert!(same(light["resolved"]["zeronium.window"].as_str().unwrap(), "#fbf1c7"), "{}", light["resolved"]["zeronium.window"]);
         let dark = rig.wear(&slots, "dark");
-        assert!(same(dark["resolved"]["zeron.window"].as_str().unwrap(), "#1a1b26"));
+        assert!(same(dark["resolved"]["zeronium.window"].as_str().unwrap(), "#1a1b26"));
         let dracula = rig.wear(&slots_of(&find_builtin("dracula").unwrap()), "light");
         assert_eq!(dracula["current"], "theme-light");
         let own_light = rig.wear(&json!({}), "light");
-        assert_eq!(dracula["asked"], own_light["asked"], "an empty slot is Zeron's");
-        assert_ne!(rig.wear(&slots_of(&find_builtin("dracula").unwrap()), "dark")["asked"], zeron["asked"]);
+        assert_eq!(dracula["asked"], own_light["asked"], "an empty slot is Zeronium's");
+        assert_ne!(rig.wear(&slots_of(&find_builtin("dracula").unwrap()), "dark")["asked"], zeronium["asked"]);
     }
 
     fn terminal_colors(rig: &Rig) -> (Option<String>, Vec<Option<String>>) {
@@ -388,10 +388,10 @@ mod tests {
     }
 
     #[test]
-    fn zeron_s_own_themes_give_the_terminal_their_colours_dark_light_dark() {
+    fn zeronium_s_own_themes_give_the_terminal_their_colours_dark_light_dark() {
         let rig = Rig::new();
-        let zeron = builtin().into_iter().find(|b| b.id == "zeron").expect("Zeron's own themes");
-        let list: Vec<Json> = zeron.variants.iter().map(|v| palette(v, "zeron")).collect();
+        let zeronium = builtin().into_iter().find(|b| b.id == "zeronium").expect("Zeronium's own themes");
+        let list: Vec<Json> = zeronium.variants.iter().map(|v| palette(v, "zeronium")).collect();
         rig.app
             .host
             .shared("themes.library", Value::Nil)
@@ -400,7 +400,7 @@ mod tests {
         for kind in ["dark", "light", "dark"] {
             let report = rig.wear(&json!({}), kind);
             assert_eq!(report["current"], format!("theme-{kind}"));
-            let v = zeron.variant(kind == "dark").unwrap();
+            let v = zeronium.variant(kind == "dark").unwrap();
             let window = v.colors.background;
             let (foreground, ansi) = terminal_colors(&rig);
             let foreground = foreground.unwrap_or_else(|| panic!("{kind}: no terminal text colour"));
@@ -418,30 +418,30 @@ mod tests {
     }
 
     #[test]
-    fn wearing_a_theme_and_going_back_restores_zeron_s_colours() {
+    fn wearing_a_theme_and_going_back_restores_zeronium_s_colours() {
         let rig = Rig::new();
         for kind in ["dark", "light"] {
             let before = rig.wear(&json!({}), kind);
             let theme = rig.wear(&slots_of(&find_builtin("github").unwrap()), kind);
-            assert_ne!(theme["asked"]["text.primary"], before["asked"]["text.primary"], "GitHub's text isn't Zeron's");
-            assert_ne!(theme["asked"]["zeron.syntax.keyword"], before["asked"]["zeron.syntax.keyword"]);
+            assert_ne!(theme["asked"]["text.primary"], before["asked"]["text.primary"], "GitHub's text isn't Zeronium's");
+            assert_ne!(theme["asked"]["zeronium.syntax.keyword"], before["asked"]["zeronium.syntax.keyword"]);
             let after = rig.wear(&json!({}), kind);
-            assert_eq!(after["asked"], before["asked"], "every role back as Zeron's ({kind})");
+            assert_eq!(after["asked"], before["asked"], "every role back as Zeronium's ({kind})");
         }
     }
 
     #[test]
     fn a_field_on_dark_glass_is_a_wash_the_glass_shows_through() {
         let rig = Rig::new();
-        let mut worn = vec![("Zeron".to_string(), rig.wear(&json!({}), "dark"))];
-        for theme in builtin().into_iter().filter(|b| b.id != "zeron") {
+        let mut worn = vec![("Zeronium".to_string(), rig.wear(&json!({}), "dark"))];
+        for theme in builtin().into_iter().filter(|b| b.id != "zeronium") {
             if let Some(v) = theme.variant(true) {
                 worn.push((v.name.clone(), rig.wear(&slots_of(&theme), "dark")));
             }
         }
         for (what, report) in &worn {
-            let rest = color(&report["asked"]["zeron.field.glass"]);
-            let hover = color(&report["asked"]["zeron.field.glass_hover"]);
+            let rest = color(&report["asked"]["zeronium.field.glass"]);
+            let hover = color(&report["asked"]["zeronium.field.glass_hover"]);
             for (state, c) in [("rest", rest), ("hover", hover)] {
                 assert!(c.a <= 0x20, "{what}: a field on glass ({state}) is a wash, not a slab: {c}");
                 let ink = (c.r as u32 + c.g as u32 + c.b as u32) / 3;
@@ -449,9 +449,9 @@ mod tests {
             }
             assert!(hover.a > rest.a, "{what}: it lifts under the pointer: {rest} → {hover}");
         }
-        assert!(same(&color(&worn[0].1["asked"]["zeron.field.glass"]).to_string(), "#ebebeb0f"));
+        assert!(same(&color(&worn[0].1["asked"]["zeronium.field.glass"]).to_string(), "#ebebeb0f"));
         let light = rig.wear(&json!({}), "light");
-        assert!(same(&color(&light["asked"]["zeron.field.glass"]).to_string(), "#ffffff59"), "light's field on glass as it was");
-        assert!(same(&color(&light["asked"]["zeron.field.glass_hover"]).to_string(), "#ffffffcc"));
+        assert!(same(&color(&light["asked"]["zeronium.field.glass"]).to_string(), "#ffffff59"), "light's field on glass as it was");
+        assert!(same(&color(&light["asked"]["zeronium.field.glass_hover"]).to_string(), "#ffffffcc"));
     }
 }

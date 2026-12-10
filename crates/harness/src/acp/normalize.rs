@@ -1,5 +1,5 @@
 use serde_json::Value;
-use zeron_proto::{AgentEvent, SlashCommand, TodoItem, TodoStatus, ToolCall, ToolDiff};
+use zeronium_proto::{AgentEvent, SlashCommand, TodoItem, TodoStatus, ToolCall, ToolDiff};
 
 pub(crate) const OUTPUT_CAP: usize = 16 * 1024;
 
@@ -637,11 +637,11 @@ pub(crate) fn map_update_with_kinds(
                 .collect();
             vec![
                 AgentEvent::ToolCall {
-                    id: zeron_proto::LIVE_PLAN_TOOL_ID.into(),
+                    id: zeronium_proto::LIVE_PLAN_TOOL_ID.into(),
                     call: ToolCall::Todo { items },
                 },
                 AgentEvent::ToolResult {
-                    id: zeron_proto::LIVE_PLAN_TOOL_ID.into(),
+                    id: zeronium_proto::LIVE_PLAN_TOOL_ID.into(),
                     is_error: false,
                     output: None,
                     diff: None,
@@ -901,7 +901,7 @@ mod tests {
         assert_eq!(
             events[0],
             AgentEvent::ToolCall {
-                id: zeron_proto::LIVE_PLAN_TOOL_ID.into(),
+                id: zeronium_proto::LIVE_PLAN_TOOL_ID.into(),
                 call: ToolCall::Todo {
                     items: vec![
                         TodoItem::new("read code", TodoStatus::Completed),
@@ -1378,8 +1378,8 @@ mod tests {
         assert!(!old_excerpt.contains("… [truncated]"));
         assert!(!diff.new_text.contains("… [truncated]"));
 
-        // Shared change summary (zeron_doc::diff_stat) must report full-file totals, not just excerpt.
-        let stat = zeron_doc::diff_stat(diff);
+        // Shared change summary (zeronium_doc::diff_stat) must report full-file totals, not just excerpt.
+        let stat = zeronium_doc::diff_stat(diff);
         assert_eq!(stat.additions, 3);
         assert_eq!(stat.deletions, 2);
     }

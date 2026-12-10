@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use loro::{ExportMode, LoroDoc, LoroMap, LoroValue, ToJson};
 use serde::{Deserialize, Serialize};
 
-use zeron_proto::{Chat, ChatConfig, Device, Session, SessionStatus, Space};
+use zeronium_proto::{Chat, ChatConfig, Device, Session, SessionStatus, Space};
 
 use crate::schema::DocError;
 
@@ -234,7 +234,7 @@ impl WorkspaceDoc {
         set_opt_str(&row, "parentChatId", chat.parent_chat_id.as_deref())?;
         set_opt_ms(&row, "lastSeenAt", chat.last_seen_at)?;
         set_opt_str(&row, "parentChatId", chat.parent_chat_id.as_deref())?;
-        set_opt_str(&row, "childKind", chat.child_kind.map(zeron_proto::ChildKind::as_str))?;
+        set_opt_str(&row, "childKind", chat.child_kind.map(zeronium_proto::ChildKind::as_str))?;
         self.doc.commit();
         Ok(())
     }
@@ -309,7 +309,7 @@ impl WorkspaceDoc {
     pub fn set_chat_source_context(
         &self,
         chat_id: &str,
-        context: &zeron_proto::ConversationSourceContext,
+        context: &zeronium_proto::ConversationSourceContext,
     ) -> Result<bool, DocError> {
         let Some(row) = self.existing_row("chats", chat_id) else {
             return Ok(false);
@@ -588,7 +588,7 @@ impl From<RawSpace> for Space {
     fn from(raw: RawSpace) -> Self {
         let icon = raw
             .icon
-            .and_then(|v| serde_json::from_value::<zeron_proto::SpaceIcon>(v).ok())
+            .and_then(|v| serde_json::from_value::<zeronium_proto::SpaceIcon>(v).ok())
             .and_then(|icon| icon.normalized().ok().flatten());
         Space {
             icon,
@@ -622,7 +622,7 @@ pub(crate) struct RawChat {
     #[serde(default)]
     checkout_id: Option<String>,
     #[serde(default)]
-    source_context: Option<zeron_proto::ConversationSourceContext>,
+    source_context: Option<zeronium_proto::ConversationSourceContext>,
     #[serde(default, deserialize_with = "lenient_chat_config")]
     config: Option<ChatConfig>,
     #[serde(default)]
@@ -645,8 +645,8 @@ pub(crate) struct RawChat {
     room_gen: Option<u32>,
     #[serde(default)]
     parent_chat_id: Option<String>,
-    #[serde(default, deserialize_with = "zeron_proto::lenient_child_kind")]
-    child_kind: Option<zeron_proto::ChildKind>,
+    #[serde(default, deserialize_with = "zeronium_proto::lenient_child_kind")]
+    child_kind: Option<zeronium_proto::ChildKind>,
     #[serde(default)]
     sleep_until: Option<i64>,
     #[serde(default)]
@@ -692,7 +692,7 @@ impl From<RawChat> for Chat {
             room_gen: raw.room_gen,
             parent_chat_id: raw.parent_chat_id,
             child_kind: raw.child_kind,
-            sleep: raw.sleep_until.map(|until| zeron_proto::ChatSleep {
+            sleep: raw.sleep_until.map(|until| zeronium_proto::ChatSleep {
                 until: dt(until),
                 at: dt(raw.slept_at.unwrap_or(until)),
                 woke_at: raw.sleep_woke_at.map(dt),
@@ -705,9 +705,9 @@ impl From<RawChat> for Chat {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RawSession {
     #[serde(default)]
-    last_turn_outcome: Option<zeron_proto::NativeTurnOutcome>,
+    last_turn_outcome: Option<zeronium_proto::NativeTurnOutcome>,
     #[serde(default)]
-    terminal_activity: Option<zeron_proto::TerminalActivity>,
+    terminal_activity: Option<zeronium_proto::TerminalActivity>,
     #[serde(default)]
     last_completed_turn: Option<String>,
     chat_id: String,
@@ -720,14 +720,14 @@ pub(crate) struct RawSession {
     #[serde(default)]
     running_subagents: u32,
     #[serde(default)]
-    background_tasks: Vec<zeron_proto::BackgroundTask>,
+    background_tasks: Vec<zeronium_proto::BackgroundTask>,
     #[serde(default, deserialize_with = "lenient_waiting")]
-    waiting: Option<zeron_proto::SessionWaiting>,
+    waiting: Option<zeronium_proto::SessionWaiting>,
     #[serde(default)]
     blocked_on_wait: bool,
 }
 
-fn lenient_waiting<'de, D>(deserializer: D) -> Result<Option<zeron_proto::SessionWaiting>, D::Error>
+fn lenient_waiting<'de, D>(deserializer: D) -> Result<Option<zeronium_proto::SessionWaiting>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -757,7 +757,7 @@ impl From<RawSession> for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zeron_proto::{HarnessId, SandboxLevel};
+    use zeronium_proto::{HarnessId, SandboxLevel};
 
     fn ts(ms: i64) -> DateTime<Utc> {
         dt(ms)
@@ -897,7 +897,7 @@ mod tests {
         let config = ChatConfig {
             harness: HarnessId::ClaudeCode,
             model: Some("claude-fable-5".into()),
-            reasoning: Some(zeron_proto::ReasoningLevel::XHigh),
+            reasoning: Some(zeronium_proto::ReasoningLevel::XHigh),
             model_options: options,
             sandbox: SandboxLevel::WorkspaceWrite,
             access: Default::default(),
@@ -914,7 +914,7 @@ mod tests {
     fn conversation_source_context_round_trips_with_legacy_fields() {
         let ws = WorkspaceDoc::new();
         ws.upsert_chat(&chat("chat-1", "dev-a")).unwrap();
-        let context = zeron_proto::ConversationSourceContext {
+        let context = zeronium_proto::ConversationSourceContext {
             checkout_id: "checkout-a".into(),
             repo_root: "/repo".into(),
             cwd: "/repo/worktree".into(),
@@ -950,7 +950,7 @@ mod tests {
     fn a_child_kind_round_trips() {
         let ws = WorkspaceDoc::new();
         let mut sub = chat("chat-1", "dev-a");
-        sub.child_kind = Some(zeron_proto::ChildKind::Subagent);
+        sub.child_kind = Some(zeronium_proto::ChildKind::Subagent);
         ws.upsert_chat(&sub).unwrap();
         assert_eq!(ws.chat("chat-1").unwrap(), Some(sub.clone()));
         sub.child_kind = None;
@@ -962,7 +962,7 @@ mod tests {
     fn rows_round_trip() {
         let ws = WorkspaceDoc::new();
         let mut device = device("dev-a", "laptop");
-        device.capabilities = vec![zeron_proto::capabilities::MESSAGE_QUEUE_V1.into()];
+        device.capabilities = vec![zeronium_proto::capabilities::MESSAGE_QUEUE_V1.into()];
         ws.upsert_device(&device).unwrap();
         ws.upsert_chat(&chat("chat-1", "dev-a")).unwrap();
         ws.upsert_session(&session("chat-1", "dev-a", SessionStatus::Working))

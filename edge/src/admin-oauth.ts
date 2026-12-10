@@ -1,7 +1,7 @@
 /**
  * OAuth 2.1 + PKCE (S256) + Dynamic Client Registration (RFC 7591) +
- * Protected Resource Metadata (RFC 9728) broker for the Zeron Admin MCP
- * server (`https://admin.zeron.sh/mcp`).
+ * Protected Resource Metadata (RFC 9728) broker for the Zeronium Admin MCP
+ * server (`https://admin.zeronium.sh/mcp`).
  *
  * Delegates human sign-in to WorkOS AuthKit via the existing `/auth/callback`
  * redirect URI (zero extra WorkOS redirect URIs needed) and enforces
@@ -199,7 +199,7 @@ const isAllowedResource = (requested: string | null | undefined, url: URL): stri
 /** RFC 9728 `WWW-Authenticate` header for `/mcp` auth challenges. */
 export const mcpWwwAuthenticate = (url: URL, error?: string, description?: string): string => {
   const parts = [
-    `Bearer realm="zeron-admin"`,
+    `Bearer realm="zeronium-admin"`,
     `resource_metadata="${url.origin}/.well-known/oauth-protected-resource/mcp"`
   ];
   if (error) parts.push(`error="${error.replace(/"/g, "")}"`);
@@ -220,7 +220,7 @@ const isValidRedirectUri = (raw: string): boolean => {
   if (FORBIDDEN_REDIRECT_SCHEMES.has(proto)) return false;
   if (proto === "https:") return parsed.hostname.length > 0;
   if (proto === "http:") return LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
-  // Allow native desktop custom URI schemes (e.g. cursor://, vscode://, zeron://)
+  // Allow native desktop custom URI schemes (e.g. cursor://, vscode://, zeronium://)
   // while blocking malformed or 1-char schemes.
   return /^[a-z][a-z0-9+.-]{2,31}:$/.test(proto) && parsed.hostname.length > 0;
 };
@@ -698,7 +698,7 @@ export const handleAdminOAuthRoute = async (
     // Local dev convenience when AUTH_MODE=dev and WORKOS_API_KEY is unset.
     // Still renders interactive consent before issuing an authorization code.
     if (env.AUTH_MODE === "dev" && !env.WORKOS_API_KEY) {
-      const email = url.searchParams.get("email")?.trim() || "dev@zeron.sh";
+      const email = url.searchParams.get("email")?.trim() || "dev@zeronium.sh";
       const userId = url.searchParams.get("userId")?.trim() || "user_dev_admin";
       const orgId = url.searchParams.get("orgId")?.trim();
       const orgIds = orgId ? [orgId] : [];
@@ -728,7 +728,7 @@ export const handleAdminOAuthRoute = async (
       return errorPage("WorkOS not configured", "WORKOS_CLIENT_ID and WORKOS_API_KEY must be configured on the Worker.", 503);
     }
 
-    // If the browser already holds a valid, live-verified Zeron Admin session cookie,
+    // If the browser already holds a valid, live-verified Zeronium Admin session cookie,
     // re-check the live WorkOS user profile + allowlist before skipping to interactive consent.
     const existingCookies = parseCookies(request.headers.get("cookie"));
     const existingSession = await verifyCookiePayload<AdminSession>(
@@ -751,7 +751,7 @@ export const handleAdminOAuthRoute = async (
           503,
           "",
           {},
-          { href: "/", label: "Return to Zeron Admin" }
+          { href: "/", label: "Return to Zeronium Admin" }
         );
       }
       if (liveAccess.allowed) {
@@ -829,11 +829,11 @@ export const handleAdminOAuthRoute = async (
       // an admin's active consent cookie via a top-level cross-site POST navigation.
       return errorPage(
         "Cross-site request blocked",
-        "Consent form must be submitted directly from Zeron Admin.",
+        "Consent form must be submitted directly from Zeronium Admin.",
         403,
         "",
         {},
-        { href: "/", label: "Return to Zeron Admin" }
+        { href: "/", label: "Return to Zeronium Admin" }
       );
     }
     const originValid =
@@ -843,11 +843,11 @@ export const handleAdminOAuthRoute = async (
     if (!originValid) {
       return errorPage(
         "Invalid request origin",
-        "Consent form must be submitted from Zeron Admin.",
+        "Consent form must be submitted from Zeronium Admin.",
         403,
         "",
         {},
-        { href: "/", label: "Return to Zeron Admin" }
+        { href: "/", label: "Return to Zeronium Admin" }
       );
     }
 
@@ -859,7 +859,7 @@ export const handleAdminOAuthRoute = async (
         413,
         "",
         {},
-        { href: "/", label: "Return to Zeron Admin" }
+        { href: "/", label: "Return to Zeronium Admin" }
       );
     }
     const params = parsed.ok ? parsed.params : undefined;
@@ -894,7 +894,7 @@ export const handleAdminOAuthRoute = async (
         400,
         "",
         clearHeaders,
-        { href: "/", label: "Return to Zeron Admin" }
+        { href: "/", label: "Return to Zeronium Admin" }
       );
     }
 
@@ -921,7 +921,7 @@ export const handleAdminOAuthRoute = async (
           503,
           "",
           undefined,
-          { href: "/", label: "Return to Zeron Admin" }
+          { href: "/", label: "Return to Zeronium Admin" }
         );
       }
       return mcpCallbackRedirect(
@@ -1196,7 +1196,7 @@ export const handleAdminOAuthRoute = async (
           }
           return oauthError("temporarily_unavailable", "Could not verify account with WorkOS.", 503);
         }
-        if (adminAccessUsesOrgs(env.ADMIN_ACCESS, env.ZERON_SUPERADMIN)) {
+        if (adminAccessUsesOrgs(env.ADMIN_ACCESS, env.ZERONIUM_SUPERADMIN)) {
           try {
             const orgs = await listOrgs(env.WORKOS_API_KEY, payload.userId);
             orgIds = orgs.map((o) => o.organizationId);

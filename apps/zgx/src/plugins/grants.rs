@@ -1,22 +1,22 @@
 use zgx_script::Capability;
 
-pub const UI_ADD: &str = "zeron.ui.add";
+pub const UI_ADD: &str = "zeronium.ui.add";
 
-pub const UI_ADD_FILES: &str = "zeron.ui.add.files";
+pub const UI_ADD_FILES: &str = "zeronium.ui.add.files";
 
 pub const FILES_SLOTS: &[&str] = &["git.branch", "git.commit", "git.commit.face", "git.commit.head"];
 
 pub const SHARED_READ: &[(&str, Option<&str>)] = &[
-    ("zeron.route", None),
-    ("zeron.appearance", None),
-    ("zeron.locale", None),
-    ("zeron.page_session", None),
-    ("zeron.profile_id", Some("zeron.profile")),
-    ("zeron.session", Some("zeron.sessions")),
-    ("zeron.project", Some("zeron.sessions")),
-    ("zeron.device", Some("zeron.devices")),
-    ("zeron.devices", Some("zeron.devices")),
-    ("zeron.draft", Some("zeron.draft")),
+    ("zeronium.route", None),
+    ("zeronium.appearance", None),
+    ("zeronium.locale", None),
+    ("zeronium.page_session", None),
+    ("zeronium.profile_id", Some("zeronium.profile")),
+    ("zeronium.session", Some("zeronium.sessions")),
+    ("zeronium.project", Some("zeronium.sessions")),
+    ("zeronium.device", Some("zeronium.devices")),
+    ("zeronium.devices", Some("zeronium.devices")),
+    ("zeronium.draft", Some("zeronium.draft")),
     ("zgx.window.shown", None),
     ("zgx.window.active", None),
     ("system.reduced_transparency", None),
@@ -26,13 +26,13 @@ pub const SHARED_READ: &[(&str, Option<&str>)] = &[
     ("platform", None),
 ];
 
-pub const SHARED_WRITE: &[(&str, &str)] = &[("sidebar.filter", "zeron.sidebar.filter")];
+pub const SHARED_WRITE: &[(&str, &str)] = &[("sidebar.filter", "zeronium.sidebar.filter")];
 
 const SIDEBAR: &[&str] = &["#sidebar", "#shell-sidebar", ".session-row", "hook:sidebar.sessions"];
 
 pub const ACTIONS: &[(&str, &str)] = &[
-    ("zeron.open", "zeron.navigate"),
-    ("zeron.compose.insert", "zeron.compose"),
+    ("zeronium.open", "zeronium.navigate"),
+    ("zeronium.compose.insert", "zeronium.compose"),
 ];
 
 pub const NEVER_REPLACED: &[&str] = &["@app/screens/plugins", "@app/screens/shell/settings"];
@@ -146,7 +146,7 @@ pub fn capabilities(id: &str, permissions: &[String], change: &[String], replace
                         .map(|t| Capability::OverrideElement(t.clone())),
                 );
                 if change.iter().any(|t| SIDEBAR.contains(&t.as_str())) {
-                    out.push(named("zeron.sidebar.filter"));
+                    out.push(named("zeronium.sidebar.filter"));
                 }
             }
             "ui.replace" => out.extend(
@@ -155,8 +155,8 @@ pub fn capabilities(id: &str, permissions: &[String], change: &[String], replace
                     .filter(|m| replaceable(m))
                     .map(|m| Capability::OverrideModule(m.clone())),
             ),
-            "profile.read" => out.push(named("zeron.profile")),
-            "sessions.read" => out.push(named("zeron.sessions")),
+            "profile.read" => out.push(named("zeronium.profile")),
+            "sessions.read" => out.push(named("zeronium.sessions")),
             "messages.read" | "account.email" | "files.read" => {}
             "github" | "github.write" => {}
             "links.open" => {}
@@ -165,10 +165,10 @@ pub fn capabilities(id: &str, permissions: &[String], change: &[String], replace
             "usage.read" | "accounts.read" | "accounts.switch" | "accounts.pin" | "models.read" | "models.set" | "messages.send" => {}
             "panel.tabs" => out.push(Capability::OverrideElement(tab_selector(id))),
             "pages.add" => out.push(Capability::OverrideElement(page_selector(id))),
-            "navigate" => out.push(named("zeron.navigate")),
-            "compose" => out.push(named("zeron.compose")),
-            "draft" => out.push(named("zeron.draft")),
-            "devices" => out.push(named("zeron.devices")),
+            "navigate" => out.push(named("zeronium.navigate")),
+            "compose" => out.push(named("zeronium.compose")),
+            "draft" => out.push(named("zeronium.draft")),
+            "devices" => out.push(named("zeronium.devices")),
             "network" => out.push(Capability::Fetch),
             "clipboard" => out.push(Capability::Clipboard),
             "files" => out.push(Capability::Files),
@@ -207,10 +207,10 @@ mod tests {
             got,
             vec![
                 own("focus"),
-                Capability::Named("zeron.ui.add".into()),
+                Capability::Named("zeronium.ui.add".into()),
                 Capability::OverrideElement(".session-row".into()),
-                Capability::Named("zeron.sidebar.filter".into()),
-                Capability::Named("zeron.sessions".into()),
+                Capability::Named("zeronium.sidebar.filter".into()),
+                Capability::Named("zeronium.sessions".into()),
                 Capability::Fetch,
             ]
         );
@@ -286,7 +286,7 @@ mod tests {
                 Capability::OverrideElement("#composer-toolbar".into()),
                 Capability::OverrideElement("hook:sidebar.sessions".into()),
                 Capability::OverrideElement("\"Send @ once\"".into()),
-                Capability::Named("zeron.sidebar.filter".into()),
+                Capability::Named("zeronium.sidebar.filter".into()),
             ]
         );
     }
@@ -308,10 +308,10 @@ mod tests {
 
     #[test]
     fn only_draft_reads_the_draft() {
-        let draft = Capability::Named("zeron.draft".into());
+        let draft = Capability::Named("zeronium.draft".into());
         assert_eq!(capabilities("stash", &s(&["draft"]), &[], &[]), vec![own("stash"), draft.clone()]);
         assert!(!capabilities("x", &s(&["compose"]), &[], &[]).contains(&draft));
-        assert!(SHARED_READ.contains(&("zeron.draft", Some("zeron.draft"))));
+        assert!(SHARED_READ.contains(&("zeronium.draft", Some("zeronium.draft"))));
     }
 
     #[test]

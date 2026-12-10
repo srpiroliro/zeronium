@@ -33,7 +33,7 @@ members = [
     "crates/visual-gpu",
     "crates/zatex",
     "crates/plugin-guard",
-    "apps/zeron",
+    "apps/zeronium",
 ]
 
 [workspace.package]
@@ -43,36 +43,36 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-zeron-voice-session = { path = "crates/voice-session" }
-zeron-orb = { path = "crates/orb" }
-zeron-veil = { path = "crates/veil" }
-zeron-term = { path = "crates/term" }
-zeron-term-link = { path = "crates/term-link" }
-zeron-voice-media = { path = "crates/voice-media" }
-zeron-audio = { path = "crates/audio" }
-zeron-proto = { path = "crates/proto" }
-zeron-preview = { path = "crates/preview" }
-zeron-preview-label = { path = "crates/preview-label" }
-zeron-doc = { path = "crates/doc" }
-zeron-sync = { path = "crates/sync" }
-zeron-harness = { path = "crates/harness" }
-zeron-engine = { path = "crates/engine" }
-zeron-rpc = { path = "crates/rpc" }
-zeron-update = { path = "crates/update" }
-zeron-cli = { path = "crates/cli" }
-zeron-launch = { path = "crates/launch" }
-zeron-notify = { path = "crates/notify" }
-zeron-syntax = { path = "crates/syntax" }
-zeron-markdown = { path = "crates/markdown" }
-zeron-mobile = { path = "crates/mobile" }
-zeron-client = { path = "crates/client" }
-zeron-theme = { path = "crates/theme" }
-zeron-mcp = { path = "crates/mcp" }
-zeron-text = { path = "crates/text" }
+zeronium-voice-session = { path = "crates/voice-session" }
+zeronium-orb = { path = "crates/orb" }
+zeronium-veil = { path = "crates/veil" }
+zeronium-term = { path = "crates/term" }
+zeronium-term-link = { path = "crates/term-link" }
+zeronium-voice-media = { path = "crates/voice-media" }
+zeronium-audio = { path = "crates/audio" }
+zeronium-proto = { path = "crates/proto" }
+zeronium-preview = { path = "crates/preview" }
+zeronium-preview-label = { path = "crates/preview-label" }
+zeronium-doc = { path = "crates/doc" }
+zeronium-sync = { path = "crates/sync" }
+zeronium-harness = { path = "crates/harness" }
+zeronium-engine = { path = "crates/engine" }
+zeronium-rpc = { path = "crates/rpc" }
+zeronium-update = { path = "crates/update" }
+zeronium-cli = { path = "crates/cli" }
+zeronium-launch = { path = "crates/launch" }
+zeronium-notify = { path = "crates/notify" }
+zeronium-syntax = { path = "crates/syntax" }
+zeronium-markdown = { path = "crates/markdown" }
+zeronium-mobile = { path = "crates/mobile" }
+zeronium-client = { path = "crates/client" }
+zeronium-theme = { path = "crates/theme" }
+zeronium-mcp = { path = "crates/mcp" }
+zeronium-text = { path = "crates/text" }
 zatex = { path = "crates/zatex" }
-zeron-visual = { path = "crates/visual" }
-zeron-visual-gpu = { path = "crates/visual-gpu" }
-zeron-plugin-guard = { path = "crates/plugin-guard" }
+zeronium-visual = { path = "crates/visual" }
+zeronium-visual-gpu = { path = "crates/visual-gpu" }
+zeronium-plugin-guard = { path = "crates/plugin-guard" }
 
 loro = "1.17"
 loro-protocol = "0.3"
@@ -139,10 +139,10 @@ debug = true
 [profile.dev-debug.package."*"]
 debug = true
 
-[profile.dev.package.zeron-visual]
+[profile.dev.package.zeronium-visual]
 opt-level = 3
 
-[profile.dev.package.zeron-visual-gpu]
+[profile.dev.package.zeronium-visual-gpu]
 opt-level = 3
 
 [profile.mobile]

@@ -440,15 +440,15 @@ export interface VaultRpc {
     request: ConnectionGrantManyRequest
   ): Promise<VaultResult<ConnectionGrantManyReply>>;
 
-  // ── Admin-only GitHub App helpers (used by admin.zeron.sh over the internal service binding) ──
+  // ── Admin-only GitHub App helpers (used by admin.zeronium.sh over the internal service binding) ──
 
-  /** Zeron Bot GitHub App configuration & installations + repositories. */
+  /** Zeronium Bot GitHub App configuration & installations + repositories. */
   adminGithubAppInfo(): Promise<VaultResult<AdminGithubAppInfo>>;
-  /** Mint a 1-hour Zeron Bot installation token for syncing PRs or checking out a repo in a VM. */
+  /** Mint a 1-hour Zeronium Bot installation token for syncing PRs or checking out a repo in a VM. */
   adminGithubBotToken(request: AdminGithubBotTokenRequest): Promise<VaultResult<AdminGithubBotToken>>;
-  /** Start a GitHub OAuth device flow using the Zeron GitHub App client ID (for admin personal GH login). */
+  /** Start a GitHub OAuth device flow using the Zeronium GitHub App client ID (for admin personal GH login). */
   adminGithubDeviceStart(): Promise<VaultResult<AdminGithubDeviceStart>>;
-  /** Poll a GitHub OAuth device flow once using the Zeron GitHub App client ID. */
+  /** Poll a GitHub OAuth device flow once using the Zeronium GitHub App client ID. */
   adminGithubDevicePoll(
     deviceCode: string,
     intervalSecs: number
@@ -482,12 +482,12 @@ export interface AdminGithubAppInfo {
 export interface AdminGithubBotTokenRequest {
   /** Optional `owner/name` to scope the token to a single repository. */
   readonly repo?: string;
-  /** Organization or account login (defaults to repo's owner or `"zeronsh"`). */
+  /** Organization or account login (defaults to repo's owner or `"srpiroliro"`). */
   readonly owner?: string;
   /** `"read"` restricts to read-only contents/metadata/pull_requests. */
   readonly permissions?: "read" | "write";
   /**
-   * Required when requesting a token for a repo outside first-party `zeronsh`.
+   * Required when requesting a token for a repo outside first-party `srpiroliro`.
    * Must be the verifying admin's GitHub user token proving ownership or write
    * access to `repo`; Vault verifies directly with GitHub and restricts the
    * minted token to that single repository.
@@ -495,7 +495,7 @@ export interface AdminGithubBotTokenRequest {
   readonly ownerProofToken?: string;
   /**
    * Immutable GitHub numeric repository ID required for external repos outside
-   * first-party `zeronsh`. Vault verifies GitHub returns this exact ID and
+   * first-party `srpiroliro`. Vault verifies GitHub returns this exact ID and
    * scopes the minted installation token via `repository_ids`.
    */
   readonly expectedRepoId?: number;

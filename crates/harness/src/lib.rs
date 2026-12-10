@@ -3,7 +3,7 @@ use futures::stream::BoxStream;
 use tokio::sync::{mpsc, oneshot};
 pub use tokio_util::sync::CancellationToken;
 
-use zeron_proto::{
+use zeronium_proto::{
     AccessMode, AgentEvent, HarnessId, Model, ReasoningLevel, RunRequest, SlashCommand,
     SteeringMode, UserInputAnswer, UserInputQuestion,
 };
@@ -205,7 +205,7 @@ impl TurnControl {
         self.background.load(std::sync::atomic::Ordering::Acquire) > 0
     }
 
-    pub fn set_background_processes(&self, processes: Vec<zeron_proto::BackgroundTask>) {
+    pub fn set_background_processes(&self, processes: Vec<zeronium_proto::BackgroundTask>) {
         self.processes.set(processes);
     }
 
@@ -227,7 +227,7 @@ impl TurnControl {
 
     pub fn watch_background_processes(
         &self,
-    ) -> tokio::sync::watch::Receiver<Vec<zeron_proto::BackgroundTask>> {
+    ) -> tokio::sync::watch::Receiver<Vec<zeronium_proto::BackgroundTask>> {
         self.processes.watch()
     }
 
@@ -235,7 +235,7 @@ impl TurnControl {
         self.processes.request_stop(id)
     }
 
-    pub fn background_output(&self, id: &str) -> Option<zeron_proto::BackgroundTaskOutput> {
+    pub fn background_output(&self, id: &str) -> Option<zeronium_proto::BackgroundTaskOutput> {
         self.processes.output(id)
     }
 
@@ -243,7 +243,7 @@ impl TurnControl {
         self.processes.set_wakes(wakes);
     }
 
-    pub fn set_background_agents(&self, agents: Vec<zeron_proto::WaitingOn>) {
+    pub fn set_background_agents(&self, agents: Vec<zeronium_proto::WaitingOn>) {
         self.processes.set_agents(agents);
     }
 
@@ -267,7 +267,7 @@ impl TurnControl {
         self.processes.clear_marks();
     }
 
-    pub fn watch_waiting(&self) -> tokio::sync::watch::Receiver<Vec<zeron_proto::WaitingOn>> {
+    pub fn watch_waiting(&self) -> tokio::sync::watch::Receiver<Vec<zeronium_proto::WaitingOn>> {
         self.processes.watch_waiting()
     }
 }
@@ -407,7 +407,7 @@ pub trait Harness: Send + Sync {
     async fn skills(
         &self,
         cwd: &std::path::Path,
-    ) -> Result<Option<Vec<zeron_proto::invocation::Skill>>, HarnessError> {
+    ) -> Result<Option<Vec<zeronium_proto::invocation::Skill>>, HarnessError> {
         if self.id() == HarnessId::Mock {
             return Ok(None);
         }
@@ -470,7 +470,7 @@ mod catalog;
 pub mod catalog_env;
 mod catalog_failure;
 pub(crate) mod code_signature;
-pub use zeron_proto::redact;
+pub use zeronium_proto::redact;
 pub use catalog_failure::{CatalogFailure, CatalogFailureCode};
 pub mod claude;
 pub mod codex;
@@ -536,14 +536,14 @@ pub fn apply_run_env(cmd: &mut process::Command, env: &std::collections::BTreeMa
 }
 
 static PREFERRED_NODE_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-static ZERON_CLI_BIN_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+static ZERONIUM_CLI_BIN_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
-pub fn set_zeron_cli_bin_dir(dir: std::path::PathBuf) {
-    let _ = ZERON_CLI_BIN_DIR.set(dir);
+pub fn set_zeronium_cli_bin_dir(dir: std::path::PathBuf) {
+    let _ = ZERONIUM_CLI_BIN_DIR.set(dir);
 }
 
-pub fn zeron_cli_bin_dir() -> Option<&'static std::path::Path> {
-    ZERON_CLI_BIN_DIR.get().map(std::path::PathBuf::as_path)
+pub fn zeronium_cli_bin_dir() -> Option<&'static std::path::Path> {
+    ZERONIUM_CLI_BIN_DIR.get().map(std::path::PathBuf::as_path)
 }
 
 pub fn prefer_node_dir(dir: std::path::PathBuf) {
@@ -596,8 +596,8 @@ fn compose_path<'a>(
 ) {
     let mut executable_dir: Vec<std::path::PathBuf> =
         executable_dir.into_iter().map(Into::into).collect();
-    if let Some(zeron_bin) = zeron_cli_bin_dir() {
-        executable_dir.push(zeron_bin.to_path_buf());
+    if let Some(zeronium_bin) = zeronium_cli_bin_dir() {
+        executable_dir.push(zeronium_bin.to_path_buf());
     }
     if let Some(node) = preferred_node_dir() {
         executable_dir.push(node.to_path_buf());
@@ -1037,7 +1037,7 @@ impl PromptInstructions {
         let Some(instr) = self.instructions.as_deref() else {
             return (prompt.to_owned(), false);
         };
-        (format!("<zeron_cli>\n{instr}\n</zeron_cli>\n\n{prompt}"), true)
+        (format!("<zeronium_cli>\n{instr}\n</zeronium_cli>\n\n{prompt}"), true)
     }
 
     pub(crate) fn acknowledge_sent(&mut self, instructions_attached: bool) {
@@ -1067,7 +1067,7 @@ pub(crate) fn with_system_instructions(
     if starts_with_slash_command(prompt) {
         return prompt.to_owned();
     }
-    format!("<zeron_cli>\n{instr}\n</zeron_cli>\n\n{prompt}")
+    format!("<zeronium_cli>\n{instr}\n</zeronium_cli>\n\n{prompt}")
 }
 
 pub fn supports_titles(id: HarnessId) -> bool {
@@ -1085,7 +1085,7 @@ pub fn supports_code_mode(id: HarnessId) -> bool {
     matches!(id, HarnessId::Codex | HarnessId::Muse)
 }
 
-pub fn supports_zeron_mcp_only(id: HarnessId) -> bool {
+pub fn supports_zeronium_mcp_only(id: HarnessId) -> bool {
     matches!(id, HarnessId::Codex | HarnessId::ClaudeCode | HarnessId::Pi)
 }
 
@@ -1196,24 +1196,24 @@ mod stderr_tests {
     #[test]
     fn with_system_instructions_wraps_only_fresh_non_slash_prompts() {
         assert_eq!(
-            super::with_system_instructions(Some("use zeron tool"), true, "hello"),
-            "<zeron_cli>\nuse zeron tool\n</zeron_cli>\n\nhello"
+            super::with_system_instructions(Some("use zeronium tool"), true, "hello"),
+            "<zeronium_cli>\nuse zeronium tool\n</zeronium_cli>\n\nhello"
         );
         assert_eq!(
-            super::with_system_instructions(Some("use zeron tool"), false, "hello"),
+            super::with_system_instructions(Some("use zeronium tool"), false, "hello"),
             "hello"
         );
         assert_eq!(
-            super::with_system_instructions(Some("use zeron tool"), true, "/compact"),
+            super::with_system_instructions(Some("use zeronium tool"), true, "/compact"),
             "/compact"
         );
         assert_eq!(
             super::with_system_instructions(
-                Some("use zeron tool"),
+                Some("use zeronium tool"),
                 true,
                 "/Users/me/repo/main.rs fix this"
             ),
-            "<zeron_cli>\nuse zeron tool\n</zeron_cli>\n\n/Users/me/repo/main.rs fix this"
+            "<zeronium_cli>\nuse zeronium tool\n</zeronium_cli>\n\n/Users/me/repo/main.rs fix this"
         );
         assert_eq!(super::with_system_instructions(None, true, "hello"), "hello");
     }
@@ -1222,7 +1222,7 @@ mod stderr_tests {
     fn prompt_instructions_defers_past_slash_command_and_updates_on_revision_change() {
         let sid = format!("test-sess-{}", uuid::Uuid::new_v4());
         let mut tracker = super::PromptInstructions::new(
-            zeron_proto::HarnessId::Cursor,
+            zeronium_proto::HarnessId::Cursor,
             Some("v1 instructions"),
             None,
             false,
@@ -1234,25 +1234,25 @@ mod stderr_tests {
         tracker.acknowledge_sent(cmd_attached);
 
         let (failed_prompt, failed_attached) = tracker.prepare("/Users/me/file.rs review", false);
-        assert!(failed_prompt.starts_with("<zeron_cli>\nv1 instructions\n</zeron_cli>\n\n"));
+        assert!(failed_prompt.starts_with("<zeronium_cli>\nv1 instructions\n</zeronium_cli>\n\n"));
         assert!(failed_attached);
         let resumed_after_failure = super::PromptInstructions::new(
-            zeron_proto::HarnessId::Cursor,
+            zeronium_proto::HarnessId::Cursor,
             Some("v1 instructions"),
             Some(&sid),
             false,
         );
         let (retry_on_resume, retry_attached) = resumed_after_failure.prepare("retry", false);
         assert!(retry_attached);
-        assert!(retry_on_resume.starts_with("<zeron_cli>\nv1 instructions\n</zeron_cli>\n\n"));
+        assert!(retry_on_resume.starts_with("<zeronium_cli>\nv1 instructions\n</zeronium_cli>\n\n"));
 
         let (turn2, turn2_attached) = tracker.prepare("/Users/me/file.rs review", false);
-        assert!(turn2.starts_with("<zeron_cli>\nv1 instructions\n</zeron_cli>\n\n"));
+        assert!(turn2.starts_with("<zeronium_cli>\nv1 instructions\n</zeronium_cli>\n\n"));
         assert!(turn2_attached);
         tracker.acknowledge_sent(turn2_attached);
 
         let resumed_same = super::PromptInstructions::new(
-            zeron_proto::HarnessId::Cursor,
+            zeronium_proto::HarnessId::Cursor,
             Some("v1 instructions"),
             Some(&sid),
             false,
@@ -1260,13 +1260,13 @@ mod stderr_tests {
         assert_eq!(resumed_same.prepare("follow up", false), ("follow up".into(), false));
 
         let mut resumed_updated = super::PromptInstructions::new(
-            zeron_proto::HarnessId::Cursor,
+            zeronium_proto::HarnessId::Cursor,
             Some("v2 instructions"),
             Some(&sid),
             false,
         );
         let (updated, updated_attached) = resumed_updated.prepare("follow up", false);
-        assert!(updated.starts_with("<zeron_cli>\nv2 instructions\n</zeron_cli>\n\n"));
+        assert!(updated.starts_with("<zeronium_cli>\nv2 instructions\n</zeronium_cli>\n\n"));
         assert!(updated_attached);
         resumed_updated.acknowledge_sent(updated_attached);
         assert_eq!(
@@ -1276,23 +1276,23 @@ mod stderr_tests {
 
         let pre_pr_sid = format!("pre-pr-{}", uuid::Uuid::new_v4());
         let pre_pr = super::PromptInstructions::new(
-            zeron_proto::HarnessId::Opencode,
+            zeronium_proto::HarnessId::Opencode,
             Some("v1 instructions"),
             Some(&pre_pr_sid),
             false,
         );
         let (pre_pr_prompt, pre_pr_attached) = pre_pr.prepare("hello", false);
         assert!(pre_pr_attached);
-        assert!(pre_pr_prompt.starts_with("<zeron_cli>\nv1 instructions\n</zeron_cli>\n\n"));
+        assert!(pre_pr_prompt.starts_with("<zeronium_cli>\nv1 instructions\n</zeronium_cli>\n\n"));
 
         let lost = super::PromptInstructions::new(
-            zeron_proto::HarnessId::Cursor,
+            zeronium_proto::HarnessId::Cursor,
             Some("v2 instructions"),
             Some(&sid),
             true,
         );
         let (lost_prompt, lost_attached) = lost.prepare("continue", false);
         assert!(lost_attached);
-        assert!(lost_prompt.starts_with("<zeron_cli>\nv2 instructions\n</zeron_cli>\n\n"));
+        assert!(lost_prompt.starts_with("<zeronium_cli>\nv2 instructions\n</zeronium_cli>\n\n"));
     }
 }

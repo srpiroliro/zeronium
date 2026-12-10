@@ -275,7 +275,7 @@ return View {}
 "#;
     let ui_path = ui();
     let dir = std::env::temp_dir().join(format!(
-        "zeron-waiting-turn-state-{}-{}",
+        "zeronium-waiting-turn-state-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -283,7 +283,7 @@ return View {}
             .unwrap_or(0)
     ));
     std::fs::create_dir_all(dir.join("ds").join("themes")).unwrap();
-    for theme in ["zeron-dark.json", "zeron-light.json"] {
+    for theme in ["zeronium-dark.json", "zeronium-light.json"] {
         std::fs::copy(
             ui_path.join("ds").join("themes").join(theme),
             dir.join("ds").join("themes").join(theme),

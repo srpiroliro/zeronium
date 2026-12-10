@@ -427,8 +427,8 @@ function M.show_in_view(id: string, path: string): boolean
 end
 
 function M.relative(document: string, target: string): (string?, string?)
-	if string.sub(target, 1, 11) == "zeron-file:" then
-		return M.relative("", string.sub(target, 12))
+	if string.sub(target, 1, 14) == "zeronium-file:" then
+		return M.relative("", string.sub(target, 15))
 	end
 	if string.sub(target, 1, 1) == "/" or string.find(target, "[:\\]") then
 		return nil, nil

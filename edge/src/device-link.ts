@@ -4,7 +4,7 @@ import type { Env } from "./env";
 import { forward } from "./forward";
 import { userDirectoryStub } from "./user-directory";
 
-export const DEVICE_LINK_PREFIX = "zeron-device-link:v1:";
+export const DEVICE_LINK_PREFIX = "zeronium-device-link:v1:";
 export const MAX_SKEW_MS = 5 * 60_000;
 
 const ID_RE = /^[A-Za-z0-9_-]{1,128}$/;

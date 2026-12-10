@@ -168,7 +168,7 @@ export function SettingsPage(props: SettingsPageProps) {
   const [chatgpt, setChatgpt] = createSignal<ChatGptConnectionStatus | null>(null);
   const [github, setGithub] = createSignal<AdminGithubConnectionStatus | null>(null);
 
-  // Zeron Bot repos
+  // Zeronium Bot repos
   const [botRepos, setBotRepos] = createSignal<BotAppReposResponse | null>(null);
   const [reposLoading, setReposLoading] = createSignal(false);
   const [customRepoInput, setCustomRepoInput] = createSignal("");
@@ -308,14 +308,14 @@ export function SettingsPage(props: SettingsPageProps) {
     e.preventDefault();
     const val = customRepoInput().trim();
     if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/.test(val)) {
-      props.onNotify("error", "Invalid repository name", "Use owner/repo format, e.g. zeronsh/zeron or your-user/repo");
+      props.onNotify("error", "Invalid repository name", "Use owner/repo format, e.g. srpiroliro/zeronium or your-user/repo");
       return;
     }
-    if (!val.toLowerCase().startsWith("zeronsh/") && !github()?.connected) {
+    if (!val.toLowerCase().startsWith("srpiroliro/") && !github()?.connected) {
       props.onNotify(
         "error",
         "Connect GitHub to verify ownership",
-        "Connect your personal GitHub account under Settings → Connections before adding repositories outside zeronsh.",
+        "Connect your personal GitHub account under Settings → Connections before adding repositories outside srpiroliro.",
       );
       return;
     }
@@ -572,11 +572,11 @@ export function SettingsPage(props: SettingsPageProps) {
   };
 
   const mcpConfigSnippet = createMemo(() => {
-    const url = envInfo()?.mcpUrl ?? "https://admin.zeron.sh/mcp";
+    const url = envInfo()?.mcpUrl ?? "https://admin.zeronium.sh/mcp";
     return JSON.stringify(
       {
         mcpServers: {
-          zeron_admin: {
+          zeronium_admin: {
             url,
           },
         },
@@ -683,15 +683,15 @@ export function SettingsPage(props: SettingsPageProps) {
                       <div>
                         <h3 class="settings-section-title">Synced Repositories</h3>
                         <p class="settings-section-desc">
-                          Sync first-party <code>zeronsh</code> repositories or external
+                          Sync first-party <code>srpiroliro</code> repositories or external
                           repositories verified via your connected GitHub account. Other
-                          customers&apos; Zeron Bot installations are never enumerated.
+                          customers&apos; Zeronium Bot installations are never enumerated.
                         </p>
                       </div>
                       <Show when={botRepos()?.configured}>
                         <span class="status-pill status-pill-success">
                           <span class="status-pill-dot" />
-                          {botRepos()?.slug ?? "zeronsh"} app connected
+                          {botRepos()?.slug ?? "srpiroliro"} app connected
                         </span>
                       </Show>
                     </div>
@@ -720,7 +720,7 @@ export function SettingsPage(props: SettingsPageProps) {
                         <input
                           type="text"
                           class="field-input mono"
-                          placeholder="owner/repo (e.g. zeronsh/zeron or your-user/repo)"
+                          placeholder="owner/repo (e.g. srpiroliro/zeronium or your-user/repo)"
                           value={customRepoInput()}
                           onInput={(e) => setCustomRepoInput(e.currentTarget.value)}
                         />
@@ -733,7 +733,7 @@ export function SettingsPage(props: SettingsPageProps) {
                       <Show when={(botRepos()?.repos.length ?? 0) > 0}>
                         <div class="bot-repos-picker">
                           <div class="field-label">
-                            Available in zeronsh ({botRepos()!.repos.length})
+                            Available in srpiroliro ({botRepos()!.repos.length})
                           </div>
                           <div class="bot-repos-grid">
                             <For each={botRepos()!.repos}>
@@ -810,7 +810,7 @@ export function SettingsPage(props: SettingsPageProps) {
                       <Show when={!reposLoading() && !github()?.connected}>
                         <div class="field-hint">
                           Connect your personal GitHub account under <strong>Connections</strong> to
-                          add repositories you own outside <code>zeronsh</code>.
+                          add repositories you own outside <code>srpiroliro</code>.
                         </div>
                       </Show>
 
@@ -851,14 +851,14 @@ export function SettingsPage(props: SettingsPageProps) {
                         <div class="field-label">GitHub Webhook Endpoint</div>
                         <div class="copy-row">
                           <code class="copy-row-code mono">
-                            {envInfo()?.webhookUrl ?? "https://admin.zeron.sh/webhooks/github"}
+                            {envInfo()?.webhookUrl ?? "https://admin.zeronium.sh/webhooks/github"}
                           </code>
                           <button
                             type="button"
                             class="btn btn-xs"
                             onClick={() =>
                               void copyText(
-                                envInfo()?.webhookUrl ?? "https://admin.zeron.sh/webhooks/github",
+                                envInfo()?.webhookUrl ?? "https://admin.zeronium.sh/webhooks/github",
                               ).then((ok) =>
                                 props.onNotify(
                                   ok ? "success" : "error",
@@ -889,7 +889,7 @@ export function SettingsPage(props: SettingsPageProps) {
                       <div>
                         <h3 class="settings-section-title">Model &amp; Reasoning</h3>
                         <p class="settings-section-desc">
-                          Synced with Zeron&apos;s live Codex model catalog. Drives the Durable
+                          Synced with Zeronium&apos;s live Codex model catalog. Drives the Durable
                           Object analyzer, domain specialists, and adversarial verifier.
                         </p>
                       </div>
@@ -1122,8 +1122,8 @@ export function SettingsPage(props: SettingsPageProps) {
                         <div class="settings-row-info">
                           <div class="toggle-title">Auto-post completed reviews to GitHub</div>
                           <div class="toggle-desc">
-                            When off (recommended), reviews stay inside Zeron Admin so you can
-                            inspect findings and publish selectively as yourself or Zeron Bot.
+                            When off (recommended), reviews stay inside Zeronium Admin so you can
+                            inspect findings and publish selectively as yourself or Zeronium Bot.
                           </div>
                         </div>
                         <SwitchControl
@@ -1184,7 +1184,7 @@ export function SettingsPage(props: SettingsPageProps) {
                               <h4 class="card-title">GitHub Accounts</h4>
                               <p class="card-desc">
                                 Scoped to your admin account. Connect one or more GitHub accounts to
-                                sync repositories you own outside <code>zeronsh</code> and post PR
+                                sync repositories you own outside <code>srpiroliro</code> and post PR
                                 comments or approvals under any connected identity.
                               </p>
                             </div>
@@ -1425,9 +1425,9 @@ export function SettingsPage(props: SettingsPageProps) {
                   <section class="settings-section">
                     <div class="settings-section-head">
                       <div>
-                        <h3 class="settings-section-title">Zeron Admin MCP</h3>
+                        <h3 class="settings-section-title">Zeronium Admin MCP</h3>
                         <p class="settings-section-desc">
-                          Connect AI agents to Zeron Admin over WorkOS-authenticated MCP to sync
+                          Connect AI agents to Zeronium Admin over WorkOS-authenticated MCP to sync
                           PRs, trigger reviews, inspect findings, post comments, and publish pages.
                         </p>
                       </div>
@@ -1438,14 +1438,14 @@ export function SettingsPage(props: SettingsPageProps) {
                         <div class="field-label">MCP Streamable HTTP Endpoint</div>
                         <div class="copy-row">
                           <code class="copy-row-code mono">
-                            {envInfo()?.mcpUrl ?? "https://admin.zeron.sh/mcp"}
+                            {envInfo()?.mcpUrl ?? "https://admin.zeronium.sh/mcp"}
                           </code>
                           <button
                             type="button"
                             class="btn btn-xs"
                             onClick={() =>
                               void copyText(
-                                envInfo()?.mcpUrl ?? "https://admin.zeron.sh/mcp",
+                                envInfo()?.mcpUrl ?? "https://admin.zeronium.sh/mcp",
                               ).then((ok) =>
                                 props.onNotify(
                                   ok ? "success" : "error",

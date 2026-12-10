@@ -2,7 +2,7 @@
 import { defineConfig, fontProviders } from "astro/config";
 
 export default defineConfig({
-  site: "https://zeron.sh",
+  site: "https://zeronium.sh",
   trailingSlash: "never",
   build: { format: "file" },
   devToolbar: { enabled: false },

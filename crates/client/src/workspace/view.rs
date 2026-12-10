@@ -3,9 +3,9 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use zeron_doc::WorkspaceState;
-use zeron_proto::view::{attention_rank, display_status, project_key, representative_space};
-use zeron_proto::{
+use zeronium_doc::WorkspaceState;
+use zeronium_proto::view::{attention_rank, display_status, project_key, representative_space};
+use zeronium_proto::{
     ChangeRequestState, ChangeRequestSummary, Chat, ChatIndicator, CheckoutChangeRequestStatus,
     Device, Session, SidebarPreferences, SleepState, Space, WaitingKind,
 };
@@ -289,7 +289,7 @@ pub(crate) fn device_display_name(device: &Device) -> Option<String> {
 const CLOUD_NAME: &str = "Cloud";
 
 pub(crate) fn is_cloud_device(device_id: &str) -> bool {
-    device_id.starts_with(zeron_proto::CLOUD_DEVICE_PREFIX)
+    device_id.starts_with(zeronium_proto::CLOUD_DEVICE_PREFIX)
 }
 
 fn is_execution_host(device: &Device) -> bool {
@@ -392,7 +392,7 @@ struct RowContext<'a> {
     asking_under: HashSet<&'a str>,
 }
 
-fn waiting_line(on: &zeron_proto::WaitingOn, chat: &Chat, rc: &RowContext<'_>) -> String {
+fn waiting_line(on: &zeronium_proto::WaitingOn, chat: &Chat, rc: &RowContext<'_>) -> String {
     let mut parts: Vec<String> = Vec::new();
     if on.kind == WaitingKind::SubagentChat {
         parts.extend(on.harness.map(|h| catalog::harness_label(h.as_str())));
@@ -404,7 +404,7 @@ fn waiting_line(on: &zeron_proto::WaitingOn, chat: &Chat, rc: &RowContext<'_>) -
                 .and_then(|device| device_display_name(device)),
         );
     }
-    parts.push(zeron_proto::view::single_line(&on.label));
+    parts.push(zeronium_proto::view::single_line(&on.label));
     parts.join(" · ")
 }
 
@@ -412,7 +412,7 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
     let now_ms = cx.now.timestamp_millis();
     let session = rc.sessions.get(chat.id.as_str()).copied();
     let send_state = cx.send_states.get(&chat.id).copied();
-    let host_indicator = zeron_proto::view::native_display_status(chat, session, cx.now);
+    let host_indicator = zeronium_proto::view::native_display_status(chat, session, cx.now);
     let child_asks = rc.asking_under.contains(chat.id.as_str());
     let own = display_status(chat, session, cx.now);
     let indicator = match own {
@@ -427,11 +427,11 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
         SleepState::Woke { at } => (None, Some(at.timestamp_millis())),
     };
     let waits_on_process = indicator == ChatIndicator::Waiting
-        && zeron_proto::view::waiting(session, cx.now)
+        && zeronium_proto::view::waiting(session, cx.now)
             .is_some_and(|w| w.on.iter().any(|on| on.kind == WaitingKind::Process));
     let waiting = session.filter(|_| own == ChatIndicator::Waiting);
     let waiting_on = waiting
-        .and_then(|s| zeron_proto::view::waiting(Some(s), cx.now))
+        .and_then(|s| zeronium_proto::view::waiting(Some(s), cx.now))
         .map(|w| w.on.iter().map(|on| waiting_line(on, chat, rc)).collect())
         .unwrap_or_default();
     let waiting_since_ms = waiting
@@ -477,7 +477,7 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
         preview: chat
             .last_message_preview
             .as_deref()
-            .map(zeron_proto::view::single_line)
+            .map(zeronium_proto::view::single_line)
             .filter(|p| !p.is_empty()),
         project,
         device_id: chat.device_id.clone(),
@@ -511,14 +511,14 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
         last_activity_ms: sort_key(chat).timestamp_millis(),
         time_label: relative_time_label(sort_key(chat).timestamp_millis(), now_ms),
         created_at_ms: chat.created_at.timestamp_millis(),
-        unseen: zeron_proto::view::has_unseen_activity(chat, session),
+        unseen: zeronium_proto::view::has_unseen_activity(chat, session),
         archived: chat.archived,
         pinned: rc.pinned.contains(chat.id.as_str()),
         section_id: rc.section_of.get(chat.id.as_str()).map(|s| (*s).to_owned()),
         pull_request: change_request_for_chat(chat, cx.change_requests).cloned(),
         send_state,
         parent_chat_id: chat.parent_chat_id.clone(),
-        delegated: chat.child_kind == Some(zeron_proto::ChildKind::Subagent),
+        delegated: chat.child_kind == Some(zeronium_proto::ChildKind::Subagent),
         waiting_on,
         waiting_since_ms,
         child_asks,
@@ -544,7 +544,7 @@ pub(crate) fn derive(
 ) -> WorkspaceSnapshot {
     let now_ms = cx.now.timestamp_millis();
     let pinned_order: &[String] = prefs.map_or(&[], |p| p.pinned_session_ids.as_slice());
-    let sections: &[zeron_proto::SidebarSection] = prefs.map_or(&[], |p| p.sections.as_slice());
+    let sections: &[zeronium_proto::SidebarSection] = prefs.map_or(&[], |p| p.sections.as_slice());
     let mut section_of: HashMap<&str, &str> = HashMap::new();
     for section in sections {
         for id in &section.session_ids {
@@ -568,10 +568,10 @@ pub(crate) fn derive(
         asking_under: state
             .chats
             .iter()
-            .filter(|c| c.child_kind == Some(zeron_proto::ChildKind::Subagent) && !c.archived)
+            .filter(|c| c.child_kind == Some(zeronium_proto::ChildKind::Subagent) && !c.archived)
             .filter(|c| {
                 let session = rc.sessions.get(c.id.as_str()).copied();
-                zeron_proto::view::native_display_status(c, session, cx.now) == ChatIndicator::AwaitingInput
+                zeronium_proto::view::native_display_status(c, session, cx.now) == ChatIndicator::AwaitingInput
             })
             .filter_map(|c| c.parent_chat_id.as_deref())
             .collect(),
@@ -736,7 +736,7 @@ pub(crate) fn derive(
             device
                 .capabilities
                 .iter()
-                .any(|c| c == zeron_proto::CLOUD_SESSION_CAPABILITY)
+                .any(|c| c == zeronium_proto::CLOUD_SESSION_CAPABILITY)
         });
     devices.sort_by(|a, b| {
         b.is_execution_host
@@ -891,9 +891,9 @@ mod tests {
     #[test]
     fn delegated_chats_join_the_spawns_with_where_and_what_they_run_on() {
         use crate::subagents::{SubagentOrigin, SubagentState, all_subagents};
-        use zeron_proto::{ChildKind, Session, SessionStatus, SessionWaiting, WaitingKind, WaitingOn};
+        use zeronium_proto::{ChildKind, Session, SessionStatus, SessionWaiting, WaitingKind, WaitingOn};
         let now = chrono::Utc::now();
-        let chat = |id: &str, device: &str, parent: Option<&str>, kind: Option<ChildKind>| -> zeron_proto::Chat {
+        let chat = |id: &str, device: &str, parent: Option<&str>, kind: Option<ChildKind>| -> zeronium_proto::Chat {
             serde_json::from_value(serde_json::json!({
                 "id": id, "deviceId": device, "title": id, "archived": false,
                 "parentChatId": parent, "childKind": kind, "createdAt": now,
@@ -915,12 +915,12 @@ mod tests {
             waiting,
             blocked_on_wait: false,
         };
-        let device = |id: &str, name: &str| -> zeron_proto::Device {
+        let device = |id: &str, name: &str| -> zeronium_proto::Device {
             serde_json::from_value(serde_json::json!({ "id": id, "name": name, "platform": "macos" })).unwrap()
         };
         let mut waits_on = WaitingOn::runtime("t1", WaitingKind::SubagentChat, "Fix the parser");
         waits_on.device_id = Some("mini".into());
-        waits_on.harness = Some(zeron_proto::HarnessId::Codex);
+        waits_on.harness = Some(zeronium_proto::HarnessId::Codex);
         let state = WorkspaceState {
             chats: vec![
                 chat("parent", "mac", None, None),

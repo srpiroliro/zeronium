@@ -485,7 +485,7 @@ pub fn read_chat_image_chunk(
     if !meta.is_file() {
         return Err(refused("Image is not a file"));
     }
-    if meta.len() > zeron_proto::IMAGE_MAX_BYTES as u64 {
+    if meta.len() > zeronium_proto::IMAGE_MAX_BYTES as u64 {
         return Err(refused("Image is too large"));
     }
     let mime_type = mime_by_ext(&resolved)
@@ -791,12 +791,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let uploads = Uploads::new(dir.path());
         let here = committed_here(&uploads);
-        let theirs = r"C:\Users\ADMIN\AppData\Local\Zeron\uploads\2fbd2b3b-image.png";
+        let theirs = r"C:\Users\ADMIN\AppData\Local\Zeronium\uploads\2fbd2b3b-image.png";
         assert_eq!(uploads.local_copy(theirs), Some(here.clone()));
         assert_eq!(uploads.localize(theirs), Some(here.clone()));
-        let other = "/Users/someone/.zeron/uploads/2fbd2b3b-image.png";
+        let other = "/Users/someone/.zeronium/uploads/2fbd2b3b-image.png";
         assert_eq!(uploads.local_copy(other), Some(here.clone()));
-        let mixed = "C:/Users/ADMIN/AppData/Local/Zeron/uploads/2fbd2b3b-image.png";
+        let mixed = "C:/Users/ADMIN/AppData/Local/Zeronium/uploads/2fbd2b3b-image.png";
         assert_eq!(uploads.local_copy(mixed), Some(here));
     }
 
@@ -826,7 +826,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let uploads = Uploads::new(dir.path());
         committed_here(&uploads);
-        let theirs = r"C:\Users\ADMIN\AppData\Local\Zeron\uploads\2fbd2b3b-image.png";
+        let theirs = r"C:\Users\ADMIN\AppData\Local\Zeronium\uploads\2fbd2b3b-image.png";
         let chunk = uploads.read_chunk(theirs, 0, &[]).unwrap();
         assert_eq!(chunk.name, "2fbd2b3b-image.png");
         assert_eq!(BASE64.decode(chunk.data).unwrap(), b"\x89PNG\r\n\x1a\n");
@@ -1014,7 +1014,7 @@ mod tests {
         let big = folder.path().join("big.png");
         std::fs::File::create(&big)
             .unwrap()
-            .set_len(zeron_proto::IMAGE_MAX_BYTES as u64 + 1)
+            .set_len(zeronium_proto::IMAGE_MAX_BYTES as u64 + 1)
             .unwrap();
         let escape = folder
             .path()
@@ -1359,7 +1359,7 @@ impl Uploads {
         bytes: &[u8],
     ) -> Result<ImportedImage, EngineError> {
         use std::io::Write;
-        use zeron_proto::{IMAGE_MAX_BYTES, IMAGE_MAX_SIDE};
+        use zeronium_proto::{IMAGE_MAX_BYTES, IMAGE_MAX_SIDE};
         let (ext, mime) = raster_signature(bytes)
             .ok_or_else(|| EngineError::Other("not a PNG, JPEG, WebP, or GIF image".into()))?;
         if bytes.len() > IMAGE_MAX_BYTES {

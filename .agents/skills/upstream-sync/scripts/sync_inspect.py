@@ -124,6 +124,7 @@ ZONE_RULES: list[tuple[str, list[str]]] = [
             "crates/plugin-guard/**",
             "crates/preview-label/**",
             "apps/zeron/**",
+            "apps/zeronium/**",
         ],
     ),
 ]

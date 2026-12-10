@@ -16,8 +16,8 @@ describe("github repo listing helpers", () => {
   it("maps GitHub repositories", () => {
     expect(
       toRepoView({
-        full_name: "octo/zeron",
-        clone_url: "https://github.com/octo/zeron.git",
+        full_name: "octo/zeronium",
+        clone_url: "https://github.com/octo/zeronium.git",
         default_branch: "trunk",
         private: true,
         description: "The app",
@@ -25,8 +25,8 @@ describe("github repo listing helpers", () => {
         owner: { login: "octo" }
       })
     ).toEqual({
-      fullName: "octo/zeron",
-      cloneUrl: "https://github.com/octo/zeron.git",
+      fullName: "octo/zeronium",
+      cloneUrl: "https://github.com/octo/zeronium.git",
       defaultBranch: "trunk",
       private: true,
       description: "The app",
@@ -52,14 +52,14 @@ describe("github repo listing helpers", () => {
       private: false,
       pushedAt
     });
-    const repos = [repo("octo/alpha", 1), repo("octo/Zeron", 3), repo("zeron-org/desktop", 5), repo("octo/beta", 3)];
+    const repos = [repo("octo/alpha", 1), repo("octo/Zeronium", 3), repo("zeronium-org/desktop", 5), repo("octo/beta", 3)];
     expect(filterRepos(repos).map((r) => r.fullName)).toEqual([
-      "zeron-org/desktop",
+      "zeronium-org/desktop",
       "octo/beta",
-      "octo/Zeron",
+      "octo/Zeronium",
       "octo/alpha"
     ]);
-    expect(filterRepos(repos, "  ZER ").map((r) => r.fullName)).toEqual(["zeron-org/desktop", "octo/Zeron"]);
+    expect(filterRepos(repos, "  ZER ").map((r) => r.fullName)).toEqual(["zeronium-org/desktop", "octo/Zeronium"]);
     expect(filterRepos(repos, "nothing")).toEqual([]);
   });
 });

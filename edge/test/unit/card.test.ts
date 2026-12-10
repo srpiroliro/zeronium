@@ -43,7 +43,7 @@ describe("username rules", () => {
   });
 
   it("reserves routes and our own name, however they're spelled", () => {
-    for (const name of ["admin", "api", "support", "zeron", "ad-min", "sup_port", "zeron-team", "zeronofficial", "z_eron", "wing"]) {
+    for (const name of ["admin", "api", "support", "zeronium", "ad-min", "sup_port", "zeronium-team", "zeroniumofficial", "z_eronium", "wing"]) {
       expect(isReservedUsername(name)).toBe(true);
     }
     for (const name of ["ada", "supporter"]) expect(isReservedUsername(name)).toBe(false);
