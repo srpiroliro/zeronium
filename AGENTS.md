@@ -7,7 +7,26 @@
 - **Read before changing or comparing:** Before designing features, making architectural changes, or comparing against external projects, read [`docs/zeronium/README.md`](docs/zeronium/README.md), [`docs/zeronium/features.md`](docs/zeronium/features.md), and [`docs/zeronium/differences.md`](docs/zeronium/differences.md). Where `docs/zeronium/` differs from upstream [`ARCHITECTURE.md`](ARCHITECTURE.md), `docs/zeronium/` takes precedence.
 - **Update when features or rules change:** Whenever you add, materially modify, or remove a feature, update [`docs/zeronium/features.md`](docs/zeronium/features.md) in the same change. If it introduces or alters an intentional difference from upstream `zeronsh/zeron`, also update [`docs/zeronium/differences.md`](docs/zeronium/differences.md).
 
-## 2. Prior Art & Reuse Before Building
+## 2. Plugin vs. Core Codebase Triage
+
+Before implementing any feature or change, first evaluate **where it belongs** and state your recommendation clearly to the user up front (destination + brief reason) before writing code — especially when a request can be solved cleanly as a plugin instead of modifying core code, or when a plugin limitation forces core edits.
+
+| Destination | When to use |
+| --- | --- |
+| **User Plugin** (`~/.zeronium/plugins/<id>/`, `create_plugin`) | Optional, personal, or shareable desktop/automation features that fit the plugin API ([`apps/zgx/docs/plugins.md`](apps/zgx/docs/plugins.md)) — zero core edits and zero upstream merge friction. |
+| **Built-in Plugin** (`apps/zgx/plugins-builtin/<id>/`) | Default-shipped features (e.g., `git`, `github`, `parallax-scenes`) that fit the plugin API cleanly while staying decoupled from core screens and engine internals. |
+| **Theme / UI Template** (`create_theme`, `apps/zgx/ui/templates/`) | Pure palette/surface changes (Theme) or full desktop layout reskins (Template) without new engine capabilities. |
+| **Core Codebase** (`crates/`, `apps/zeronium/`, `apps/zgx/`, `apps/ios/`) | Required whenever the change hits a plugin limitation below, fixes a core bug, or changes default core UX/protocols. |
+
+- **Prefer a plugin** when the request only needs desktop UI additions/targeted replacements at exposed selectors (`ui.add`/`ui.change`), panel tabs, sidebar pages, context menus, manifest settings, composer drafts/review comments, agent tools/native MCP servers (`tools`/`native`), headless per-device `service.luau` jobs or allowlisted CLIs (`commands`), guarded HTTP (`network`), or reacting to / driving turns, accounts, and models (`zeronium.on`, `messages.send`, `accounts.*`, `models.*`). Avoid using `ui.replace` as a hack to rewrite core screen internals — use a Core change or Template instead.
+- **Use the core codebase** when the request requires any of these plugin boundaries:
+  - **iOS / mobile support** — plugins do not run on `apps/ios/` or `crates/mobile/`.
+  - **Engine, protocol, or CLI internals** — agent harnesses/ACP drivers, CRDT/sync/P2P transport, core RPC methods, `zeronium` CLI subcommands, deep links, PTY terminals, preview proxy, voice/audio, or workspace search.
+  - **Protected UI or core UX internals** — `hook = false` / private containers (shell frame, composer internals, interactive questions, approvals, Settings pages, plugin/account screens), non-manifest settings UI, new `@ds`/ZGX host primitives, or global/unmodified shortcuts.
+  - **Deep data access or pre-action interception** — reading tool-call payloads or non-open chat transcripts (`messages.read` is `{ id, role, text }` for the open chat only), deleting/mutating chats/projects/worktrees or cancelling runs, or blocking/modifying turns and tool calls before execution (only `run.preparing` is a pre-hook, solely for account pinning).
+  - **Heavy, stateful, or streaming background services** — headless `service.luau` has no SQLite (`zeronium.db`), no `zeronium.setting()` access, and no outbound cross-device calls; it is also capped at 64 MB RAM, 2 s CPU slice, 5 min idle shutdown, ≥30 s timers, and non-streaming `run` (16 MB output / 300 s max timeout).
+
+## 3. Prior Art & Reuse Before Building
 
 Before designing any non-trivial feature, protocol, transport, or UX flow from scratch, investigate proven solutions first:
 
@@ -19,7 +38,7 @@ Before designing any non-trivial feature, protocol, transport, or UX flow from s
 2. **Use the `prior-art-research` skill** (`.agents/skills/prior-art-research/SKILL.md`) when investigating how another project solves a problem, comparing alternatives, or adding a reference project.
 3. **Never restrict research to the local reference catalog.** Projects listed in `.agents/skills/prior-art-research/references/catalog.md` are convenient starting points, not an exclusive list—freely inspect any relevant external repository, crate, spec, or documentation.
 
-## 3. Repository Essentials & Skills
+## 4. Repository Essentials & Skills
 
 - **Two Cargo workspaces:** Root workspace (`Cargo.toml` — engine, CLI, harnesses, shared crates, mobile core) and desktop UI workspace (`apps/zgx/Cargo.toml` — ZGX Rust host + hot-reloading Luau UI). Check/test whichever workspace(s) your changes touch; see [`CONTRIBUTORS.md`](CONTRIBUTORS.md) and [`CONTEXT.md`](CONTEXT.md).
 - **Visual UI verification (`scripts/ui-snap.sh`):** Whenever you add or modify desktop UI screens or components in `apps/zgx/ui/`, render headless offscreen Retina PNG snapshots and run automated flex overlap checks via `scripts/ui-snap.sh <preset|--spec ...> --strict` (e.g., `scripts/ui-snap.sh devices --strict --both`, `scripts/ui-snap.sh question --strict`) and inspect the generated PNGs before finishing.
