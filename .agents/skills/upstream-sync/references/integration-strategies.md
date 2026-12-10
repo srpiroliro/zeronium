@@ -40,14 +40,14 @@ Choose the integration strategy in Phase 1 based on the ratio of wanted vs. skip
    git merge --no-commit --no-ff <target-sha>
    ```
 3. **Protect fork-owned files and remove `SKIP` changes before committing**:
-   - Restore fork-owned governance files if conflicted:
+   - Restore fork-owned governance and context files if conflicted:
      ```bash
-     git checkout HEAD -- .gitignore .agents/skills .claude/skills .codex/skills .cursor/skills .gemini/skills
+     git checkout HEAD -- .gitignore AGENTS.md CLAUDE.md docs/zeronium .agents/skills .claude/skills .codex/skills .cursor/skills .gemini/skills
      ```
      (Re-apply any genuinely useful new upstream `.gitignore` lines manually.)
-   - **Prevent file resurrection**: If `zeronium` previously deleted removed upstream subsystems (e.g., `edge/`, `apps/admin-web/`, `apps/landing/`, cloud modules), verify they were not re-added by the merge; remove any resurrected paths with `git rm -rf <path>`.
+   - **Prevent file resurrection**: If `zeronium` previously deleted removed upstream subsystems (see `docs/zeronium/differences.md`), verify they were not re-added by the merge; remove any resurrected paths with `git rm -rf <path>`.
    - Reverse-apply any specific `SKIP` commits that touched shared files (`git revert -n <skip-sha>` or surgical edit), and apply approved adaptations for `TAKE-WITH-ADAPTATION` units.
-4. Inspect `git status` and `git diff --cached --stat` carefully against `references/fork-divergences.md`.
+4. Inspect `git status` and `git diff --cached --stat` carefully against `docs/zeronium/differences.md`.
 5. Commit the merge with a clear summary listing taken, adapted, and excluded upstream units, then update `references/sync-log.md`.
 
 ---
@@ -80,5 +80,5 @@ Upstream frequently updates `zgx`, `zgx-desktop`, `zgx-script`, `zgx-gpu`, and `
 ### 3. Additive Wire & Loro Schema Evolution (`crates/proto`, `crates/doc`)
 Upstream relies on `#[serde(default)]` and `zeron_proto::capabilities` for cross-version compatibility. When adapting or skipping upstream `proto`/`doc` changes, verify that skipped fields do not break compilation in `crates/engine`, `crates/rpc`, `crates/client`, or `apps/zgx`.
 
-### 4. Upstream `.gitignore` & Agent Files
-Upstream ignores `.agents`, `.claude`, and `CLAUDE.md`. `zeronium` removes those entries from `.gitignore` (`DIV-001`); never let an upstream merge or cherry-pick re-add them.
+### 4. Upstream `.gitignore`, Context & Agent Files
+Upstream ignores `.agents`, `.claude`, and `CLAUDE.md`. `zeronium` tracks those alongside `AGENTS.md` and `docs/zeronium/` (`DIV-001` in `docs/zeronium/differences.md`); never let an upstream merge or cherry-pick re-add those ignores or overwrite fork-owned docs.

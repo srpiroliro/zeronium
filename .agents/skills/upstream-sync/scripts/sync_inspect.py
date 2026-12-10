@@ -4,7 +4,7 @@
 Zero external dependencies (Python 3 stdlib only). Computes:
   - Read-only upstream remote verification & optional fetch
   - Live fork divergence footprint (merge-base..HEAD)
-  - Undocumented fork-modified files not matched by references/fork-divergences.md
+  - Undocumented fork-modified files not matched by docs/zeronium/differences.md
   - Incoming upstream commits since last_triaged_upstream_sha (or --since)
   - Automatic subsystem zone classification, direct fork overlaps, and boundary flags
 """
@@ -26,9 +26,12 @@ DEFAULT_UPSTREAM_BRANCH = "main"
 
 ZONE_RULES: list[tuple[str, list[str]]] = [
     (
-        "Zone 5 (Fork Governance)",
+        "Zone 5 (Fork Governance & Context)",
         [
             ".gitignore",
+            "AGENTS.md",
+            "CLAUDE.md",
+            "docs/zeronium/**",
             ".agents/**",
             ".claude/**",
             ".codex/**",
@@ -145,8 +148,18 @@ BOUNDARY_PATTERNS: list[tuple[str, list[str]]] = [
     ),
     ("zgx-entry-or-shell", ["apps/zgx/src/main.rs", "apps/zgx/ui/app.luau"]),
     (
-        "gitignore-or-skills",
-        [".gitignore", ".agents/**", ".claude/**", ".codex/**", ".cursor/**", ".gemini/**"],
+        "gitignore-context-or-skills",
+        [
+            ".gitignore",
+            "AGENTS.md",
+            "CLAUDE.md",
+            "docs/zeronium/**",
+            ".agents/**",
+            ".claude/**",
+            ".codex/**",
+            ".cursor/**",
+            ".gemini/**",
+        ],
     ),
 ]
 
@@ -332,7 +345,7 @@ def get_commit_details(repo_root: Path, sha: str, fork_files: set[str]) -> dict[
     has_zone1 = "Zone 1 (Cloud/Edge/Account/SaaS)" in zones
     has_zone2 = "Zone 2 (Remote/Sync/RPC/Doc/Client/Mobile)" in zones
     has_zone3 = "Zone 3 (ZGX UI/Themes/Assets)" in zones
-    has_zone5 = "Zone 5 (Fork Governance)" in zones
+    has_zone5 = "Zone 5 (Fork Governance & Context)" in zones
 
     if overlaps or has_zone5 or ("engine-core-boundary" in flags and (has_zone1 or has_zone2)):
         risk = "High"
@@ -358,7 +371,7 @@ def get_commit_details(repo_root: Path, sha: str, fork_files: set[str]) -> dict[
     elif "zgx-pin-or-manifest" in flags:
         hint = "ZGX pin/manifest change — HOLD-FOR-REVIEW against custom UI"
     elif has_zone2:
-        hint = "Remote/Sync/RPC boundary — HOLD-FOR-REVIEW or ADAPT for LAN/Tailscale P2P"
+        hint = "Remote/Sync/RPC boundary — HOLD-FOR-REVIEW or ADAPT against docs/zeronium/differences.md"
     elif "telemetry-or-errors" in flags:
         hint = "Touches apps/zgx/src/errors.rs — inspect for upstream telemetry hooks (DIV-005)"
     elif has_zone3:
@@ -421,7 +434,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         for c in fork["recent_commits"][:15]:
             lines.append(f"  - `{c['short_sha']}` {c['subject']}")
     if fork["undocumented_files"]:
-        lines.append("- **Undocumented fork-modified files** (not matched by `DIV-XXX` in `fork-divergences.md` — inspect before triaging!):")
+        lines.append("- **Undocumented fork-modified files** (not matched by `DIV-XXX` in `docs/zeronium/differences.md` — inspect before triaging!):")
         for f in fork["undocumented_files"][:30]:
             lines.append(f"  - `{f}`")
         if len(fork["undocumented_files"]) > 30:
@@ -492,7 +505,7 @@ def main() -> int:
 
     skill_dir = Path(__file__).resolve().parent.parent
     sync_log_path = skill_dir / "references" / "sync-log.md"
-    divergences_path = skill_dir / "references" / "fork-divergences.md"
+    divergences_path = repo_root / "docs" / "zeronium" / "differences.md"
 
     meta = parse_sync_log_metadata(sync_log_path)
     upstream_url = meta.get("upstream_repo", DEFAULT_UPSTREAM_URL)

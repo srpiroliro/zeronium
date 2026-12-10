@@ -15,3 +15,4 @@ edge/public/
 .dev.vars
 .dev.vars.*
 .alchemy/
+.refs/

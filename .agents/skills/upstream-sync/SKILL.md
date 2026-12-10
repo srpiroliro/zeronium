@@ -11,17 +11,17 @@ description: >-
 
 # Upstream Sync (`zeronsh/zeron` -> `srpiroliro/zeronium`)
 
-Safely analyze and selectively integrate upstream improvements from `zeronsh/zeron` while protecting `zeronium`'s local-first, peer-to-peer (LAN / Tailscale), and custom UI architecture.
+Safely analyze and selectively integrate upstream improvements from `zeronsh/zeron` while protecting `zeronium`'s product principles, features, and fork invariants documented in [`docs/zeronium/`](../../../docs/zeronium/README.md).
 
 ## Non-Negotiable Governance Rules
 
 1. **Fork-First Priority**: `zeronium` ALWAYS wins over upstream on any contradiction, overlap, or architectural conflict. Never weaken, overwrite, or revert a fork feature to make an upstream merge easier.
 2. **Mandatory Approval Gate**: NEVER merge, cherry-pick, or edit application code before completing Phase 1 analysis and obtaining explicit user approval on the triage plan—especially for anything critical, architectural, ambiguous, or touching diverged/fork-modified areas.
 3. **Static + Live Divergence Checking**: Never rely solely on documented divergences. Always cross-check incoming commits against BOTH:
-   - The living divergence registry in [references/fork-divergences.md](./references/fork-divergences.md)
+   - The canonical project context in [`docs/zeronium/differences.md`](../../../docs/zeronium/differences.md) and [`docs/zeronium/features.md`](../../../docs/zeronium/features.md)
    - Live git fork history (`merge-base..HEAD`) computed by [scripts/sync_inspect.py](./scripts/sync_inspect.py)
 4. **Branch Isolation**: Always integrate on a dedicated branch (`sync/upstream-YYYY-MM-DD-<shortsha>`), never directly on `main`. Never push to `upstream` (push URL is disabled) and never push to `origin` unless the user asks.
-5. **Living Ledger**: After every sync evaluation (even if everything is skipped), update [references/sync-log.md](./references/sync-log.md). Whenever a new undocumented fork feature or rule is found, update [references/fork-divergences.md](./references/fork-divergences.md).
+5. **Living Ledger**: After every sync evaluation (even if everything is skipped), update [references/sync-log.md](./references/sync-log.md). Whenever a new undocumented fork feature or rule is found, update [`docs/zeronium/features.md`](../../../docs/zeronium/features.md) and [`docs/zeronium/differences.md`](../../../docs/zeronium/differences.md).
 
 ---
 
@@ -45,22 +45,22 @@ Safely analyze and selectively integrate upstream improvements from `zeronsh/zer
 
 ### Phase 1: Deep Change Analysis & Triage (Read-Only)
 
-1. Read [references/fork-divergences.md](./references/fork-divergences.md) and [references/sync-log.md](./references/sync-log.md).
-2. **Audit undocumented fork changes first**: If `sync_inspect.py` flags fork-modified files not yet captured in `fork-divergences.md`, inspect their commits (`git log <merge-base>..HEAD -- <paths>`) so you understand every custom feature currently in `zeronium` before evaluating upstream.
+1. Read [`docs/zeronium/README.md`](../../../docs/zeronium/README.md), [`docs/zeronium/features.md`](../../../docs/zeronium/features.md), [`docs/zeronium/differences.md`](../../../docs/zeronium/differences.md), [references/sync-zones.md](./references/sync-zones.md), and [references/sync-log.md](./references/sync-log.md).
+2. **Audit undocumented fork changes first**: If `sync_inspect.py` flags fork-modified files not yet captured in `docs/zeronium/differences.md`, inspect their commits (`git log <merge-base>..HEAD -- <paths>`) so you understand every custom feature currently in `zeronium` before evaluating upstream.
 3. **Group incoming commits into logical Change Units** (by PR, release, or cohesive feature/fix). Separate mechanical release-bump commits from feature/fix commits.
 4. **Inspect actual diffs — never judge by commit title alone**:
-   - Use `git show <sha>` (or `git diff <from>..<to> -- <paths>`) for every unit that is not strictly confined to an explicitly rejected pure-SaaS directory (e.g., `apps/landing/`, `apps/admin-web/`, `apps/card-web/`, `edge/`).
+   - Use `git show <sha>` (or `git diff <from>..<to> -- <paths>`) for every unit that is not strictly confined to an explicitly rejected pure-SaaS directory (Zone 1 in [references/sync-zones.md](./references/sync-zones.md)).
    - Check each unit for:
      - **Value & intent**: What bug it fixes or feature it adds for `zeronium`.
      - **Direct fork overlap**: Touches files modified in `zeronium` (`merge-base..HEAD`).
-     - **Architectural contradiction**: Assumes centralized accounts/WorkOS login, Cloudflare Durable Objects (`DeviceRoom`, `ChatRoom`, `RegistryRoom`, `PreviewRoom`), Zeron Cloud sandboxes, `edge/vault`, Stripe billing, `zeron.sh` auto-updates/telemetry, or breaks LAN/Tailscale P2P equivalence.
-     - **Hidden transitive coupling**: An otherwise desirable engine/UI fix that imports removed cloud/auth modules, bumps the external `zgx` git revision in `apps/zgx/Cargo.toml`, modifies `crates/doc` Loro schemas or `crates/proto` wire capabilities, or alters core lifecycle boundaries (`crates/engine/src/profile.rs`, `rpc.rs`, `lib.rs`, `apps/zgx/src/main.rs`).
+     - **Architectural contradiction**: Conflicts with any principle in `docs/zeronium/README.md` or active `DIV-XXX` invariant in `docs/zeronium/differences.md`.
+     - **Hidden transitive coupling**: An otherwise desirable engine/UI fix that imports removed/deprecated modules, bumps the external `zgx` git revision in `apps/zgx/Cargo.toml`, modifies `crates/doc` Loro schemas or `crates/proto` wire capabilities, or alters core lifecycle boundaries (`crates/engine/src/profile.rs`, `rpc.rs`, `lib.rs`, `apps/zgx/src/main.rs`).
      - **Criticality / Blast Radius**: `Low`, `Medium`, `High`, or `Critical`.
 5. **Classify each Change Unit** with exactly one disposition:
-   - `TAKE` — Independent, safe, valuable change with zero conflict against fork divergences.
-   - `TAKE-WITH-ADAPTATION` — Valuable change that touches a diverged or customized area and needs targeted adaptation (e.g., adapting a remote feature to our LAN/Tailscale transport or reconciling with our UI tweaks). Specify the exact adaptation.
+   - `TAKE` — Independent, safe, valuable change with zero conflict against fork invariants.
+   - `TAKE-WITH-ADAPTATION` — Valuable change that touches a diverged or customized area and needs targeted adaptation to fit `zeronium`. Specify the exact adaptation.
    - `HOLD-FOR-REVIEW` — Critical, architectural, high-blast-radius, or ambiguous change (e.g., `zgx` pin upgrade, Loro schema change, `crates/proto` wire change, major engine/UI refactor, new external service/dependency) requiring explicit human judgment.
-   - `SKIP` — Belongs to removed/rejected upstream scope (Cloud sandboxes, WorkOS/centralized accounts, Cloudflare Edge/DOs, `edge/vault`, billing, telemetry/admin dashboards, marketing sites, upstream `zeron.sh` release endpoints).
+   - `SKIP` — Belongs to removed/rejected upstream scope per `docs/zeronium/differences.md` and `references/sync-zones.md`.
    - `SKIP-SUPERSEDED` — Upstream addresses a problem that `zeronium` has already solved differently; `zeronium`'s approach takes precedence.
 6. **Choose a recommended integration strategy** using [references/integration-strategies.md](./references/integration-strategies.md) (`Selective Cherry-Pick`, `Surgical Merge`, or `Manual Port`).
 7. **Present the Phase 1 Triage Report** using [references/report-template.md](./references/report-template.md), putting critical/conflicting items first, then **STOP and ask for explicit user approval** on the dispositions and integration strategy before touching any code.
@@ -85,7 +85,7 @@ Execute only after the user approves (and respect any disposition overrides they
 
 1. **Fork Invariant Audit**:
    - Inspect `git diff main..HEAD --stat`.
-   - Confirm every active invariant in [references/fork-divergences.md](./references/fork-divergences.md) still holds (no unintended WorkOS/Cloud login gates, no broken LAN/Tailscale remote paths, no overwritten UI customizations, `.gitignore` and `.agents/skills/` symlinks intact).
+   - Confirm every active invariant in [`docs/zeronium/differences.md`](../../../docs/zeronium/differences.md) still holds and all fork-owned files (`docs/zeronium/`, `AGENTS.md`, `CLAUDE.md`, `.gitignore`, `.agents/skills/` and agent symlinks) remain intact.
 2. **Build & Test Verification** (run for every affected workspace):
    - If root crates (`crates/*`, `apps/zeron`, root `Cargo.toml`) changed:
      ```bash
@@ -98,9 +98,9 @@ Execute only after the user approves (and respect any disposition overrides they
      cargo test --manifest-path apps/zgx/Cargo.toml
      ```
    - If `apps/zgx/ui/` Luau files changed, run any relevant `apps/zgx` UI/layout tests and note any runtime/visual checks the user should verify.
-3. **Update Governance Files**:
+3. **Update Governance & Context Files**:
    - Update `last_triaged_upstream_sha` and append a structured entry in [references/sync-log.md](./references/sync-log.md) recording every taken, adapted, held, and skipped unit with rationale.
-   - Update [references/fork-divergences.md](./references/fork-divergences.md) if any new fork divergence, owned path, or permanent skip rule was established or discovered.
+   - Update [`docs/zeronium/features.md`](../../../docs/zeronium/features.md) and [`docs/zeronium/differences.md`](../../../docs/zeronium/differences.md) if any new feature, fork divergence, owned path, or permanent skip rule was established or discovered.
 4. **Report Completion**:
    - Summarize what landed, what was adapted, what was skipped/held, verification results, and the sync branch name ready for the user to review and merge into `main`.
 
@@ -108,4 +108,4 @@ Execute only after the user approves (and respect any disposition overrides they
 
 ## Registering a New Fork Divergence (Outside a Sync)
 
-When `zeronium` introduces a new custom feature or intentionally changes upstream behavior, add a `DIV-XXX` entry to [references/fork-divergences.md](./references/fork-divergences.md) recording its status, owned paths, invariant, and conflict policy so every future upstream sync protects it automatically.
+When `zeronium` introduces a new custom feature or intentionally changes upstream behavior, update [`docs/zeronium/features.md`](../../../docs/zeronium/features.md) and add a `DIV-XXX` entry to [`docs/zeronium/differences.md`](../../../docs/zeronium/differences.md) recording its status, owned paths, invariant, and conflict policy so every future upstream sync protects it automatically.
