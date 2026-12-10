@@ -16,11 +16,7 @@ fn background_engine_serves_its_port_and_stops_on_request() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_zeronium-engine"))
         .env("ZERONIUM_DATA_DIR", dir.path())
         .env("ZERONIUM_IPC_PORT", port.to_string())
-        .env("ZERONIUM_WORKOS_CLIENT_ID", "")
-        .env_remove("ZERONIUM_EDGE_TOKEN")
-        .env("ZERONIUM_EDGE_URL", "http://127.0.0.1:1")
         .env("ZERONIUM_DISABLE_NOTIFICATIONS", "1")
-        .env("ZERONIUM_AUTO_UPDATE", "0")
         .spawn()
         .expect("start the background engine");
 

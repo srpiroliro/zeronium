@@ -15,7 +15,7 @@ fn main() -> anyhow::Result<()> {
     if let Some(result) = zeronium_mcp::cli::try_fast_path() {
         return result;
     }
-    match zeronium_cli::run(zeronium_update::current_version(), Engines::InProcess) {
+    match zeronium_cli::run(zeronium_launch::current_version(), Engines::InProcess) {
         Launch::Done(result) => result,
         Launch::Engine(command) => zeronium_app::run_engine_command(command),
         #[cfg(target_os = "linux")]

@@ -28,10 +28,6 @@ pub struct Config {
     bin: Option<PathBuf>,
     home: Option<PathBuf>,
     spawn: bool,
-    edge: String,
-    client: String,
-    #[allow(dead_code)]
-    callback_port: u16,
     managed: bool,
 }
 
@@ -67,25 +63,22 @@ pub fn started_build(config: &Config) -> Option<String> {
 }
 
 impl Config {
-    pub fn from_env(edge: &str, client: &str, callback_port: u16) -> Result<Self, Refusal> {
+    pub fn from_env() -> Result<Self, Refusal> {
         let var = |key: &str| std::env::var(key).ok().filter(|v: &String| !v.trim().is_empty());
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
         let exe = std::env::current_exe().ok();
-        Self::from_vars(var, &home, exe.as_deref(), edge, client, callback_port)
+        Self::from_vars(var, &home, exe.as_deref())
     }
 
     fn from_vars(
         var: impl Fn(&str) -> Option<String>,
         home: &Path,
         exe: Option<&Path>,
-        edge: &str,
-        client: &str,
-        callback_port: u16,
     ) -> Result<Self, Refusal> {
         if BETA {
-            Self::zeronium_app(var, home, exe, edge, client, callback_port)
+            Self::zeronium_app(var, home, exe)
         } else {
-            Self::staging(var, home, edge, client, callback_port)
+            Self::staging(var, home)
         }
     }
 
@@ -93,9 +86,6 @@ impl Config {
         var: impl Fn(&str) -> Option<String>,
         home: &Path,
         exe: Option<&Path>,
-        edge: &str,
-        client: &str,
-        callback_port: u16,
     ) -> Result<Self, Refusal> {
         let port = zeronium_cli::ipc_port_from(var("ZERONIUM_IPC_PORT").as_deref());
         let data_dir = zeronium_cli::paths::resolve_data_dir(|key| match key {
@@ -114,9 +104,6 @@ impl Config {
             bin: exe.and_then(zeronium_launch::engine_executable),
             home: None,
             spawn: true,
-            edge: edge.into(),
-            client: client.into(),
-            callback_port,
             managed: true,
         })
     }
@@ -124,9 +111,6 @@ impl Config {
     fn staging(
         var: impl Fn(&str) -> Option<String>,
         home: &Path,
-        edge: &str,
-        client: &str,
-        callback_port: u16,
     ) -> Result<Self, Refusal> {
         let port = match var("ZERONIUM_ZGX_ENGINE_PORT") {
             Some(raw) => raw
@@ -159,9 +143,6 @@ impl Config {
             bin,
             home: var("ZERONIUM_ZGX_ENGINE_HOME").map(|dir| expand(&dir, home)),
             spawn: var("ZERONIUM_ZGX_ENGINE_SPAWN").as_deref() != Some("0"),
-            edge: edge.into(),
-            client: client.into(),
-            callback_port,
             managed: false,
         })
     }
@@ -267,10 +248,6 @@ fn launch(config: &Config) -> std::io::Result<()> {
         &zeronium_launch::LaunchConfig {
             data_dir: config.data_dir.clone(),
             ipc_port: config.port,
-            edge_url: config.edge.clone(),
-            workos_client_id: Some(config.client.clone()),
-            edge_token: None,
-            org_id: None,
         },
         &exe,
     )?;
@@ -286,12 +263,9 @@ fn spawn(config: &Config, bin: &Path) -> std::io::Result<()> {
     command
         .env("ZERONIUM_DATA_DIR", &config.data_dir)
         .env("ZERONIUM_IPC_PORT", config.port.to_string())
-        .env_remove("ZERONIUM_EDGE_URL")
-        .env_remove("ZERONIUM_WORKOS_CLIENT_ID")
         .env_remove("ZERONIUM_CALLBACK_PORT")
         .env_remove("ZERONIUM_APP")
         .env_remove("ZERONIUM_ORIGIN")
-        .env_remove("ZERONIUM_EDGE_TOKEN")
         .env_remove("ZERONIUM_IPC_TOKEN")
         .env_remove("ZERONIUM_IPC_TOKEN_FILE");
     // Unpackaged non-beta checkout builds (both debug and `--release`) opt the
@@ -333,68 +307,36 @@ fn spawn(config: &Config, bin: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-pub fn needs_restart(scope: Option<&str>, signed_in: bool, keep_local: bool) -> bool {
-    signed_in
-        && match scope {
-            Some("local") => !keep_local,
-            Some("synced") => keep_local,
-            _ => false,
-        }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn config_of(vars: &[(&str, &str)], home: &Path, exe: Option<&Path>, edge: &str) -> Result<Config, Refusal> {
+    fn config_of(vars: &[(&str, &str)], home: &Path, exe: Option<&Path>) -> Result<Config, Refusal> {
         let vars: Vec<(String, String)> = vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        let prod = crate::auth::production();
         Config::from_vars(
             move |key| vars.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()),
             home,
             exe,
-            edge,
-            &prod.client,
-            prod.port,
         )
-    }
-
-    #[test]
-    fn a_signed_in_session_on_a_local_workspace_restarts() {
-        assert!(needs_restart(Some("local"), true, false));
-        assert!(!needs_restart(Some("local"), false, false));
-        assert!(!needs_restart(Some("synced"), true, false));
-        assert!(!needs_restart(Some("development"), true, false));
-        assert!(!needs_restart(None, true, false));
-    }
-
-    #[test]
-    fn keeping_chats_local_holds_a_signed_in_engine_local() {
-        assert!(!needs_restart(Some("local"), true, true));
-        assert!(needs_restart(Some("synced"), true, true));
-        assert!(!needs_restart(Some("local"), false, true));
-        assert!(!needs_restart(Some("development"), true, true));
-        assert!(!needs_restart(None, true, true));
     }
 
     #[cfg(not(feature = "beta"))]
     #[test]
     fn a_development_build_refuses_the_production_engine() {
         let home = Path::new("/Users/someone");
-        let edge = "https://staging.zeronium.sh";
-        assert!(config_of(&[("ZERONIUM_ZGX_ENGINE_PORT", "27654")], home, None, edge).is_err());
-        assert!(config_of(&[("ZERONIUM_ZGX_ENGINE_DATA", "~/.zeronium")], home, None, edge).is_err());
-        assert!(config_of(&[("ZERONIUM_ZGX_ENGINE_DATA", "~/.comet-native")], home, None, edge).is_err());
-        assert!(config_of(&[("ZERONIUM_ZGX_ENGINE_PORT", "27655")], home, None, edge).is_err());
-        let production = config_of(&[("ZERONIUM_ZGX_ENGINE_PORT", "27655"), ("ZERONIUM_ZGX_ENGINE_DATA", "~/.zeronium"), ("ZERONIUM_ZGX_ENGINE_PRODUCTION", "1")], home, None, edge).unwrap();
+        assert!(config_of(&[("ZERONIUM_ZGX_ENGINE_PORT", "27654")], home, None).is_err());
+        assert!(config_of(&[("ZERONIUM_ZGX_ENGINE_DATA", "~/.zeronium")], home, None).is_err());
+        assert!(config_of(&[("ZERONIUM_ZGX_ENGINE_DATA", "~/.comet-native")], home, None).is_err());
+        assert!(config_of(&[("ZERONIUM_ZGX_ENGINE_PORT", "27655")], home, None).is_err());
+        let production = config_of(&[("ZERONIUM_ZGX_ENGINE_PORT", "27655"), ("ZERONIUM_ZGX_ENGINE_DATA", "~/.zeronium"), ("ZERONIUM_ZGX_ENGINE_PRODUCTION", "1")], home, None).unwrap();
         assert_eq!((production.port, production.data_dir.clone()), (27655, home.join(".zeronium")));
         if cfg!(windows) {
             let local = [("LOCALAPPDATA", r"C:\Users\someone\AppData\Local"), ("ZERONIUM_ZGX_ENGINE_DATA", r"C:\Users\someone\AppData\Local\Zeronium")];
-            assert!(config_of(&local, home, None, edge).is_err());
+            assert!(config_of(&local, home, None).is_err());
             let profile = [("USERPROFILE", r"C:\Users\someone"), ("ZERONIUM_ZGX_ENGINE_DATA", r"C:\Users\someone\AppData\Local\Zeronium")];
-            assert!(config_of(&profile, home, None, edge).is_err());
+            assert!(config_of(&profile, home, None).is_err());
         }
-        let staging = config_of(&[], home, None, edge).unwrap();
+        let staging = config_of(&[], home, None).unwrap();
         assert_eq!((staging.port, staging.data_dir.clone()), (STAGING_PORT, home.join(STAGING_DATA)));
         assert!(!staging.follows_bundle());
     }
@@ -409,16 +351,14 @@ mod tests {
         let exe = macos.join("zeronium");
         std::fs::write(macos.join("Zeronium Engine"), "").unwrap();
         let home = Path::new("/Users/someone");
-        let prod = crate::auth::production();
-        let beta = config_of(&[], home, Some(&exe), &prod.edge).unwrap();
+        let beta = config_of(&[], home, Some(&exe)).unwrap();
         assert_eq!((beta.port, beta.data_dir.clone()), (27654, home.join(".zeronium")));
         assert_eq!(beta.startable(), Some(macos.join("Zeronium Engine").as_path()));
-        assert_eq!((beta.edge.as_str(), beta.client.as_str(), beta.callback_port), (prod.edge.as_str(), prod.client.as_str(), prod.port));
         assert!(beta.follows_bundle());
-        let moved = config_of(&[("ZERONIUM_DATA_DIR", "/tmp/z"), ("ZERONIUM_IPC_PORT", "27700"), ("ZERONIUM_ZGX_ENGINE_PORT", "1")], home, Some(&exe), &prod.edge).unwrap();
+        let moved = config_of(&[("ZERONIUM_DATA_DIR", "/tmp/z"), ("ZERONIUM_IPC_PORT", "27700"), ("ZERONIUM_ZGX_ENGINE_PORT", "1")], home, Some(&exe)).unwrap();
         assert_eq!((moved.port, moved.data_dir), (27700, PathBuf::from("/tmp/z")));
-        assert!(config_of(&[("ZERONIUM_IPC_PORT", "27871")], home, Some(&exe), &prod.edge).is_err());
-        assert!(config_of(&[("ZERONIUM_DATA_DIR", "/Users/someone/.zeronium-staging")], home, Some(&exe), &prod.edge).is_err());
+        assert!(config_of(&[("ZERONIUM_IPC_PORT", "27871")], home, Some(&exe)).is_err());
+        assert!(config_of(&[("ZERONIUM_DATA_DIR", "/Users/someone/.zeronium-staging")], home, Some(&exe)).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -436,9 +376,6 @@ mod tests {
             bin: Some(bin),
             home: None,
             spawn: true,
-            edge: String::new(),
-            client: String::new(),
-            callback_port: 0,
             managed: false,
         };
         std::fs::create_dir_all(&config.data_dir).unwrap();
@@ -459,9 +396,6 @@ mod tests {
             bin: Some(dir.path().join("no-such-engine")),
             home: None,
             spawn: true,
-            edge: String::new(),
-            client: String::new(),
-            callback_port: 0,
             managed: false,
         };
         let mut spawner = Spawner::new();

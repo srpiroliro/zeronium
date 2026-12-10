@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Fetch prebuilt zgx CLI from https://ci-cache.zeronium.sh/tools/, falling back to
-# building from the rev pinned in apps/zgx/Cargo.toml (and uploading to R2 when
-# CI_CACHE_WRITE_TOKEN is set on main).
+# Fetch prebuilt zgx CLI from $CI_CACHE_URL/tools/ when configured, falling back to
+# building from the rev pinned in apps/zgx/Cargo.toml.
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 rev="${1:-$(sed -n 's/^zgx = .*rev = "\([0-9a-f]*\)".*/\1/p' "$root/apps/zgx/Cargo.toml")}"

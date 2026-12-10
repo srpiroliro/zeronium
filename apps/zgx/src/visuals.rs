@@ -296,7 +296,7 @@ pub fn register(host: &ScriptHost) {
     });
     let v = visuals.clone();
     host.function("visuals.get", move |arg| {
-        let id = crate::auth::text(&arg);
+        let id = crate::host_util::text(&arg);
         v.with(&id, |e| e.snapshot()).unwrap_or(Value::Nil)
     });
     let v = visuals.clone();
@@ -396,7 +396,7 @@ pub fn draw(id: &str, arg: Value) -> Value {
 }
 
 fn text(value: Option<&Value>) -> String {
-    value.map(crate::auth::text).unwrap_or_default()
+    value.map(crate::host_util::text).unwrap_or_default()
 }
 
 async fn open(v: Rc<Visuals>, arg: Value) -> Result<Value, String> {
@@ -416,8 +416,8 @@ async fn open(v: Rc<Visuals>, arg: Value) -> Result<Value, String> {
     }
     v.publish();
     let loaded = match arg.field("source") {
-        Some(source) => Ok((crate::auth::text(source), zv::Assets::default())),
-        None => read_visual(&text(arg.field("path")), arg.field("device").map(crate::auth::text)).await,
+        Some(source) => Ok((crate::host_util::text(source), zv::Assets::default())),
+        None => read_visual(&text(arg.field("path")), arg.field("device").map(crate::host_util::text)).await,
     };
     v.with(&id, |e| match loaded {
         Ok((source, assets)) => e.start(&id, source, assets),
@@ -489,7 +489,7 @@ fn handler_arg(value: Option<&Value>) -> zv::HandlerArg {
             let n = |k: &str| point.field(k).and_then(Value::as_f64).unwrap_or(0.) as f32;
             zv::HandlerArg::Point(n("x"), n("y"))
         }
-        Some(other) => zv::HandlerArg::Text(crate::auth::text(other)),
+        Some(other) => zv::HandlerArg::Text(crate::host_util::text(other)),
     }
 }
 
@@ -990,7 +990,7 @@ impl Palette {
         let get = |name: &str, fallback: [f32; 4]| {
             value
                 .and_then(|v| v.field(name))
-                .and_then(|v| hex(&crate::auth::text(v)))
+                .and_then(|v| hex(&crate::host_util::text(v)))
                 .unwrap_or(fallback)
         };
         let grey = [0.5, 0.5, 0.5, 1.];

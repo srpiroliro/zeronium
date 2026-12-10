@@ -83,13 +83,7 @@ impl Relay for ClientRelay {
 
 fn paths(inner: &Arc<ClientInner>) -> (Arc<dyn Relay>, Option<Arc<dyn Direct>>) {
     let relay: Arc<dyn Relay> = Arc::new(ClientRelay(Arc::downgrade(inner)));
-    let direct = inner.live().and_then(|live| {
-        if let Some(mesh) = live.peer_mesh() {
-            return Some(mesh.direct_terminal());
-        }
-        live.direct()
-            .map(|peers| Arc::new(peers.clone()) as Arc<dyn Direct>)
-    });
+    let direct = inner.live().map(|live| live.peer_mesh.direct_terminal());
     (relay, direct)
 }
 
@@ -194,8 +188,8 @@ impl Drop for TerminalLink {
 impl Client {
     pub async fn open_terminal(&self, chat_id: &str, cols: u16, rows: u16) -> Result<TerminalInfo> {
         let device_id = self.chat_host(chat_id)?;
-        if let Some(direct) = self.inner.live().and_then(|live| live.direct()) {
-            direct.warm(&device_id);
+        if let Some(live) = self.inner.live() {
+            live.peer_mesh.warm_peer(&device_id);
         }
         let reply = self
             .inner
@@ -224,8 +218,8 @@ impl Client {
     ) -> TerminalLink {
         let stream = CancellationToken::new();
         let (relay, direct) = paths(&self.inner);
-        if let Some(direct) = self.inner.live().and_then(|live| live.direct()) {
-            direct.warm(&info.device_id);
+        if let Some(live) = self.inner.live() {
+            live.peer_mesh.warm_peer(&info.device_id);
         }
         crate::runtime::shared().spawn(follow(
             Arc::downgrade(&self.inner),

@@ -9,7 +9,7 @@ use serde_json::{Value as Json, json};
 use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Shared, Value};
 
-use crate::auth::text;
+use crate::host_util::text;
 use crate::engine::{self, rpc::Watch};
 
 const TERMINAL_COMMAND: &str = " Run it there: ";
@@ -297,7 +297,7 @@ pub fn install(host: &ScriptHost) {
     host.action("agents.open_page", move |id| {
         let page = a.logins.borrow().get(&text(&id)).and_then(|l| l.page.clone());
         if let Some(page) = page.filter(|p| openable(p))
-            && let Err(error) = crate::auth::open_sign_in(&page)
+            && let Err(error) = crate::host_util::open_browser(&page)
         {
             eprintln!("zeronium-zgx: agents: the browser didn't open: {error}");
         }
@@ -421,30 +421,18 @@ struct Group {
 }
 
 fn provider_groups(harness: zeronium_proto::HarnessId, accounts: &[Json]) -> Vec<Group> {
-    provider_groups_on(harness, accounts, false)
+    provider_groups_on(harness, accounts)
 }
 
-fn provider_groups_on(harness: zeronium_proto::HarnessId, accounts: &[Json], cloud: bool) -> Vec<Group> {
+fn provider_groups_on(harness: zeronium_proto::HarnessId, accounts: &[Json]) -> Vec<Group> {
     use zeronium_proto::providers::{
-        account_group_label, api_key_option, api_key_options, cloud_credentials, cloud_login_options, login_option,
-        login_options,
-    };
-    let cloud_login = |provider: &str| {
-        cloud_login_options(harness).into_iter().find(|o| o.provider == Some(provider)).map(|o| o.label.to_owned())
+        account_group_label, api_key_option, api_key_options, login_option, login_options,
     };
     let mut order: Vec<String> = Vec::new();
-    if cloud {
-        for credential in cloud_credentials(harness) {
-            if !order.iter().any(|p| p == credential.group) {
-                order.push(credential.group.to_owned());
-            }
-        }
-    } else {
-        order.extend(login_options(harness).into_iter().filter_map(|o| o.provider.map(String::from)));
-        for option in api_key_options(harness) {
-            if !order.iter().any(|p| p == option.provider) {
-                order.push(option.provider.to_owned());
-            }
+    order.extend(login_options(harness).into_iter().filter_map(|o| o.provider.map(String::from)));
+    for option in api_key_options(harness) {
+        if !order.iter().any(|p| p == option.provider) {
+            order.push(option.provider.to_owned());
         }
     }
     let first = order.first().cloned().unwrap_or_default();
@@ -459,21 +447,12 @@ fn provider_groups_on(harness: zeronium_proto::HarnessId, accounts: &[Json], clo
         .into_iter()
         .map(|provider| {
             let rows: Vec<usize> = (0..accounts.len()).filter(|&i| providers[i] == provider).collect();
-            let (login, key) = if cloud {
-                let held: Vec<_> = cloud_credentials(harness).iter().filter(|c| c.group == provider).collect();
-                let keys: Vec<_> = held.iter().filter(|c| c.vault.is_api_key()).collect();
-                let signed_into = zeronium_proto::providers::cloud_login_vault(harness, None);
-                let only = cloud_login_options(harness)
-                    .into_iter()
-                    .find(|o| o.provider.is_none() && held.iter().any(|c| Some(c.vault) == signed_into))
-                    .map(|o| o.label.to_owned());
-                (cloud_login(&provider).or(only), keys.first().and_then(|c| c.vault.key_vendor()).map(String::from))
-            } else {
-                (
-                    login_option(harness, &provider).or_else(|| (harness == zeronium_proto::HarnessId::ClaudeCode).then(|| login_options(harness)[0])).map(|o| o.label.to_owned()),
-                    api_key_option(harness, &provider).map(|o| o.label.to_owned()),
-                )
-            };
+            let (login, key) = (
+                login_option(harness, &provider)
+                    .or_else(|| (harness == zeronium_proto::HarnessId::ClaudeCode).then(|| login_options(harness)[0]))
+                    .map(|o| o.label.to_owned()),
+                api_key_option(harness, &provider).map(|o| o.label.to_owned()),
+            );
             Group { name: account_group_label(harness, &provider), login, key, rows, provider }
         })
         .filter(|g| !g.rows.is_empty() || g.login.is_some() || g.key.is_some())
@@ -588,10 +567,9 @@ impl Agents {
         let logins = self.logins.borrow();
         let sign_ins = self.sign_ins.borrow();
         let resets = self.resets.borrow();
-        let cloud = self.target.borrow().as_deref() == Some(zeronium_proto::CLOUD_ACCOUNTS_DEVICE);
         let account_value = |account: &Json| {
             let reset = account["id"].as_str().and_then(|id| resets.get(id));
-            account_value(account, reset, cloud)
+            account_value(account, reset)
         };
         let list: Vec<Value> = self
             .harnesses
@@ -610,41 +588,32 @@ impl Agents {
                     Some(login) if login.failed => "failed",
                     _ => "idle",
                 };
-                let groups = harness_id(id).filter(|h| cloud || *h == zeronium_proto::HarnessId::ClaudeCode || zeronium_proto::providers::groups_by_provider(*h)).map(|harness| {
-                    let list = accounts.get(id).map(Vec::as_slice).unwrap_or_default();
-                    let read_only = !cloud && !zeronium_proto::providers::switches_accounts(harness);
-                    let groups: Vec<Value> = provider_groups_on(harness, list, cloud)
-                        .into_iter()
-                        .map(|g| {
-                            let rows: Vec<Value> = g.rows.iter().map(|&i| account_value(&list[i])).collect();
-                            Value::record([
-                                ("id", Value::from(g.provider.as_str())),
-                                ("name", Value::from(g.name.as_str())),
-                                ("login", g.login.as_deref().map_or(Value::Nil, Value::from)),
-                                ("key", g.key.as_deref().map_or(Value::Nil, Value::from)),
-                                ("read_only", Value::Bool(read_only)),
-                                ("accounts", Value::List(rows.into())),
-                            ])
-                        })
-                        .collect();
-                    Value::List(groups.into())
-                });
-                let harness = harness_id(id);
+                let groups = harness_id(id)
+                    .filter(|h| *h == zeronium_proto::HarnessId::ClaudeCode || zeronium_proto::providers::groups_by_provider(*h))
+                    .map(|harness| {
+                        let list = accounts.get(id).map(Vec::as_slice).unwrap_or_default();
+                        let read_only = !zeronium_proto::providers::switches_accounts(harness);
+                        let groups: Vec<Value> = provider_groups_on(harness, list)
+                            .into_iter()
+                            .map(|g| {
+                                let rows: Vec<Value> = g.rows.iter().map(|&i| account_value(&list[i])).collect();
+                                Value::record([
+                                    ("id", Value::from(g.provider.as_str())),
+                                    ("name", Value::from(g.name.as_str())),
+                                    ("login", g.login.as_deref().map_or(Value::Nil, Value::from)),
+                                    ("key", g.key.as_deref().map_or(Value::Nil, Value::from)),
+                                    ("read_only", Value::Bool(read_only)),
+                                    ("accounts", Value::List(rows.into())),
+                                ])
+                            })
+                            .collect();
+                        Value::List(groups.into())
+                    });
                 Value::record([
                     ("id", Value::from(id)),
                     ("name", Value::from(h["name"].as_str().unwrap_or(id))),
                     ("groups", groups.unwrap_or(Value::Nil)),
-                    (
-                        "can_add",
-                        Value::Bool(!cloud || harness.is_some_and(|h| !zeronium_proto::providers::cloud_credentials(h).is_empty())),
-                    ),
-                    (
-                        "cloud_note",
-                        harness
-                            .filter(|_| cloud)
-                            .and_then(zeronium_proto::providers::cloud_note)
-                            .map_or(Value::Nil, Value::from),
-                    ),
+                    ("can_add", Value::Bool(true)),
                     (
                         "login_for",
                         logins
@@ -966,9 +935,8 @@ impl Agents {
     fn device_value(&self) -> Value {
         let devices = self.device_accounts.borrow();
         Value::record(devices.iter().map(|(key, device)| {
-            let cloud = key == zeronium_proto::CLOUD_ACCOUNTS_DEVICE;
             let rows = Self::displayed_device_accounts(device);
-            (key.as_str(), device_accounts_value(&rows, cloud))
+            (key.as_str(), device_accounts_value(&rows))
         }))
     }
 
@@ -1412,7 +1380,7 @@ impl Agents {
                 .as_str()
                 .filter(|u| !u.is_empty() && openable(u));
             if let Some(url) = page
-                && let Err(error) = crate::auth::open_sign_in(url)
+                && let Err(error) = crate::host_util::open_browser(url)
             {
                 eprintln!("zeronium-zgx: agents: the browser didn't open: {error}");
             }
@@ -1432,7 +1400,7 @@ impl Agents {
             if let Some(url) = url.filter(|u| !u.is_empty() && openable(u))
                 && opened.as_deref() != Some(url)
             {
-                if let Err(error) = crate::auth::open_sign_in(url) {
+                if let Err(error) = crate::host_util::open_browser(url) {
                     eprintln!("zeronium-zgx: agents: the browser didn't open: {error}");
                 }
                 opened = Some(url.to_string());
@@ -1584,9 +1552,6 @@ impl Agents {
     }
 
     async fn add_key(&self, id: String, provider: String, key: String, name: Option<String>, base_url: Option<String>) -> Result<Value, String> {
-        if self.target.borrow().as_deref() == Some(zeronium_proto::CLOUD_ACCOUNTS_DEVICE) {
-            return self.add_cloud_key(&id, &provider, key.trim(), name, base_url).await;
-        }
         let mut params = json!({ "harness": id, "provider": provider, "name": name, "baseUrl": base_url });
         params[if base_url.is_some() { "endpointKey" } else { "key" }] = json!(key);
         let asked_of = self.target.borrow().clone();
@@ -1599,30 +1564,6 @@ impl Agents {
             Err(error) if engine::outcome(&error) == "offline" => Err("offline".into()),
             Err(error) => Err(error),
         }
-    }
-
-    async fn add_cloud_key(
-        &self,
-        id: &str,
-        group: &str,
-        key: &str,
-        name: Option<String>,
-        base_url: Option<String>,
-    ) -> Result<Value, String> {
-        let provider = cloud_key_provider(id, group).ok_or("Cloud doesn't take that kind of key")?;
-        if key.is_empty() || key.len() > 4096 || key.chars().any(char::is_control) {
-            return Err("That isn't an API key".into());
-        }
-        let mut params = json!({ "provider": provider.as_str(), "name": name, "baseUrl": base_url });
-        params[if base_url.is_some() { "endpointKey" } else { "key" }] = json!(key);
-        engine::get()
-            .call("VaultPutApiKey", params)
-            .await
-            .map_err(|error| if engine::outcome(&error) == "offline" { "offline".into() } else { error })?;
-        self.changed(zeronium_proto::CLOUD_ACCOUNTS_DEVICE);
-        self.invalidate_device_loads(zeronium_proto::CLOUD_ACCOUNTS_DEVICE);
-        self.reconcile(zeronium_proto::CLOUD_ACCOUNTS_DEVICE, true).await;
-        Ok(Value::Nil)
     }
 
     async fn rename(&self, id: String, account: String, name: String) -> Result<Value, String> {
@@ -1876,7 +1817,7 @@ fn banked(summary: &Json, spent: Option<&str>) -> (u64, Vec<Value>) {
     (count, list)
 }
 
-fn account_value(account: &Json, reset: Option<&Reset>, cloud: bool) -> Value {
+fn account_value(account: &Json, reset: Option<&Reset>) -> Value {
     let windows = account["usageWindows"].as_array().cloned().unwrap_or_default();
     let week = windows
         .iter()
@@ -1904,7 +1845,7 @@ fn account_value(account: &Json, reset: Option<&Reset>, cloud: bool) -> Value {
         ("session", Value::from(session)),
         ("week", Value::from(week_used)),
         ("active", Value::Bool(account["active"].as_bool().unwrap_or(false))),
-        ("switchable", Value::Bool(can_switch(account, cloud))),
+        ("switchable", Value::Bool(can_switch(account))),
         ("provider", account["provider"].as_str().map_or(Value::Nil, Value::from)),
         ("key", Value::Bool(account["authKind"].as_str() == Some("api-key"))),
         (
@@ -2050,7 +1991,7 @@ fn mark_switched(accounts: &mut [Json], harness: &str, account: &str) {
     }
 }
 
-fn device_accounts_value(accounts: &[Json], cloud: bool) -> Value {
+fn device_accounts_value(accounts: &[Json]) -> Value {
     let mut by: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
     for account in accounts {
         let Some(harness) = account["harness"].as_str() else { continue };
@@ -2076,7 +2017,7 @@ fn device_accounts_value(accounts: &[Json], cloud: bool) -> Value {
             ("email", Value::from(account_name(account))),
             ("plan", Value::from(account["planLabel"].as_str().unwrap_or(""))),
             ("active", Value::Bool(account["active"].as_bool().unwrap_or(false))),
-            ("can_switch", Value::Bool(can_switch(account, cloud))),
+            ("can_switch", Value::Bool(can_switch(account))),
             ("windows", Value::List(windows.into())),
         ];
         if let Some(provider) = account["provider"].as_str().filter(|_| zeronium_proto::providers::groups_by_provider(id)) {
@@ -2091,9 +2032,9 @@ fn device_accounts_value(accounts: &[Json], cloud: bool) -> Value {
     Value::record(by.into_iter().map(|(harness, rows)| (harness, Value::List(rows.into()))))
 }
 
-fn can_switch(account: &Json, cloud: bool) -> bool {
+fn can_switch(account: &Json) -> bool {
     account["switchable"].as_bool().unwrap_or(false)
-        && (cloud || account["harness"].as_str().and_then(harness_id).is_some_and(zeronium_proto::providers::switches_accounts))
+        && account["harness"].as_str().and_then(harness_id).is_some_and(zeronium_proto::providers::switches_accounts)
 }
 
 fn account_name(account: &Json) -> &str {
@@ -2134,54 +2075,6 @@ fn epoch_secs(s: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn cloud_groups_follow_what_cloud_runs() {
-        let named = |groups: &[Group]| -> Vec<(String, Option<String>, Option<String>)> {
-            groups.iter().map(|g| (g.provider.clone(), g.login.clone(), g.key.clone())).collect()
-        };
-        let row = |group: &str, login: Option<&str>, key: Option<&str>| {
-            (group.to_string(), login.map(String::from), key.map(String::from))
-        };
-        let pi = provider_groups_on(
-            zeronium_proto::HarnessId::Pi,
-            &[json!({ "id": "codex:a", "harness": "pi", "provider": "openai-codex" })],
-            true,
-        );
-        assert_eq!(
-            named(&pi)[..4],
-            [
-                row("openai-codex", Some("ChatGPT"), None),
-                row("anthropic", Some("Claude"), Some("Anthropic")),
-                row("github-copilot", Some("GitHub Copilot"), None),
-                row("openai", None, Some("OpenAI")),
-            ]
-        );
-        assert_eq!(pi[0].rows, [0]);
-        let hermes = provider_groups_on(zeronium_proto::HarnessId::Hermes, &[], true);
-        let logins: Vec<_> = hermes.iter().filter_map(|g| g.login.clone()).collect();
-        assert_eq!(logins, ["ChatGPT", "Nous Portal", "xAI"]);
-        let claude = provider_groups_on(zeronium_proto::HarnessId::ClaudeCode, &[], true);
-        assert_eq!(named(&claude), [row("anthropic", Some("Claude Code"), Some("Anthropic"))]);
-        let muse = provider_groups_on(zeronium_proto::HarnessId::Muse, &[], true);
-        assert_eq!(named(&muse), [row("meta", Some("Muse Code"), Some("Meta"))]);
-        let cursor = provider_groups_on(zeronium_proto::HarnessId::Cursor, &[], true);
-        assert_eq!(named(&cursor), [row("cursor", Some("Cursor"), Some("Cursor"))]);
-    }
-
-    #[test]
-    fn a_cloud_cards_key_is_the_vendor_key_its_group_takes() {
-        use zeronium_proto::VaultProvider as V;
-        assert_eq!(cloud_key_provider("claude-code", "anthropic"), Some(V::AnthropicKey));
-        assert_eq!(cloud_key_provider("pi", "openrouter"), Some(V::OpenrouterKey));
-        assert_eq!(cloud_key_provider("hermes", "gemini"), Some(V::GeminiKey));
-        assert_eq!(cloud_key_provider("opencode", "vercel"), Some(V::AiGatewayKey));
-        assert_eq!(cloud_key_provider("antigravity", "gemini"), Some(V::GeminiKey));
-        assert_eq!(cloud_key_provider("grok", "xai-key"), Some(V::XaiKey));
-        assert_eq!(cloud_key_provider("pi", "openai-codex"), None, "a sign-in's group takes no key");
-        assert_eq!(cloud_key_provider("devin", "devin"), None);
-        assert_eq!(cloud_key_provider("nope", "anthropic"), None);
-    }
 
     #[test]
     fn only_an_agent_whose_logins_changed_has_its_models_looked_up_again() {
@@ -2240,7 +2133,7 @@ mod tests {
             json!({ "id": "b", "harness": "antigravity", "active": true, "switchable": true }),
             json!({ "id": "c", "harness": "hermes", "active": true, "switchable": true, "usageError": "no" }),
             json!({ "id": "d", "harness": "acp.someone", "active": true }),
-        ], false);
+        ]);
         let Value::Map(_) = &value else { panic!("a record") };
         let rows = value.field("claude-code").expect("claude").list().to_vec();
         assert_eq!(rows.len(), 1);
@@ -2254,8 +2147,6 @@ mod tests {
         let hermes = value.field("hermes").expect("hermes").list().to_vec();
         assert!(!hermes[0].field("can_switch").is_some_and(Value::truthy));
         assert_eq!(hermes[0].field("error").map(text).as_deref(), Some("no"));
-        let cloud = device_accounts_value(&[json!({ "id": "c", "harness": "hermes", "active": false, "switchable": true })], true);
-        assert!(cloud.field("hermes").unwrap().list()[0].field("can_switch").is_some_and(Value::truthy));
     }
 
     #[test]
@@ -2290,7 +2181,7 @@ mod tests {
             json!({ "id": "o1", "harness": "pi", "provider": "openai-codex", "active": true, "switchable": true }),
             json!({ "id": "g1", "harness": "pi", "provider": "github-copilot", "active": true, "switchable": true }),
             json!({ "id": "x1", "harness": "grok", "provider": "issuer", "active": true, "switchable": true }),
-        ], false);
+        ]);
         let pi = value.field("pi").expect("pi").list().to_vec();
         assert_eq!(pi[0].field("provider").map(text).as_deref(), Some("openai-codex"));
         assert_eq!(pi[0].field("group").map(text).as_deref(), Some("ChatGPT"));
@@ -2317,20 +2208,20 @@ mod tests {
                 { "label": "Weekly", "usedFraction": 1.4 }
             ]
         });
-        let value = account_value(&account, None, false);
+        let value = account_value(&account, None);
         assert_eq!(value.field("session").and_then(Value::as_f64), Some(0.25));
         assert_eq!(value.field("week").and_then(Value::as_f64), Some(1.0));
         assert_eq!(value.field("plan").map(text).as_deref(), Some("Pro"));
         assert_eq!(value.field("session_resets"), None);
         let timed = account_value(&json!({
             "id": "a3", "usageWindows": [{ "label": "5h", "usedFraction": 1.0, "resetsAt": "2026-11-01T15:45:00Z" }]
-        }), None, false);
+        }), None);
         assert_eq!(timed.field("session_resets").and_then(Value::as_f64), Some(1_793_547_900.0));
         assert_eq!(epoch_secs("1970-01-01T00:00:00Z"), Some(0));
         assert_eq!(epoch_secs("2026-11-01T16:45:00.250+01:00"), Some(1_793_547_900));
         assert_eq!(epoch_secs("2000-02-29T12:00:00-05:30"), Some(951_845_400));
         assert_eq!(epoch_secs("soon"), None);
-        let bare = account_value(&json!({ "id": "a2", "active": false }), None, false);
+        let bare = account_value(&json!({ "id": "a2", "active": false }), None);
         assert_eq!(bare.field("email").map(text).as_deref(), Some("Signed in"));
         assert_eq!(bare.field("week").and_then(Value::as_f64), Some(0.));
         assert_eq!(bare.field("banked"), None);
@@ -2365,7 +2256,7 @@ mod tests {
 
     #[test]
     fn codex_accounts_bank_resets_soonest_first() {
-        let value = account_value(&codex(1000), None, false);
+        let value = account_value(&codex(1000), None);
         assert_eq!(value.field("banked").and_then(Value::as_f64), Some(3.));
         assert_eq!(ids(&value), ["soon", "late", "undated"]);
         let Some(Value::List(list)) = value.field("resets") else { panic!("no resets") };
@@ -2374,7 +2265,7 @@ mod tests {
         assert_eq!(list[1].field("scope"), None);
         assert_eq!(list[2].field("expires"), None);
         assert_eq!(value.field("reset"), None);
-        let none = account_value(&json!({ "id": "x", "codexResetCredits": { "availableCount": 0, "credits": [] } }), None, false);
+        let none = account_value(&json!({ "id": "x", "codexResetCredits": { "availableCount": 0, "credits": [] } }), None);
         assert_eq!(none.field("banked").and_then(Value::as_f64), Some(0.));
         assert!(ids(&none).is_empty());
     }
@@ -2382,17 +2273,17 @@ mod tests {
     #[test]
     fn a_reset_shows_what_it_did_until_fresh_usage_lands() {
         let used = Reset { state: "reset", why: None, credit: "soon".into(), at: 2000, generation: 1 };
-        let value = account_value(&codex(1000), Some(&used), false);
+        let value = account_value(&codex(1000), Some(&used));
         assert_eq!(value.field("session").and_then(Value::as_f64), Some(0.));
         assert_eq!(value.field("week").and_then(Value::as_f64), Some(0.));
         assert_eq!(value.field("banked").and_then(Value::as_f64), Some(2.));
         assert_eq!(ids(&value), ["late", "undated"]);
         assert_eq!(value.field("reset").and_then(|r| r.field("state")).map(text).as_deref(), Some("reset"));
-        let fresh = account_value(&codex(3000), Some(&used), false);
+        let fresh = account_value(&codex(3000), Some(&used));
         assert_eq!(fresh.field("session").and_then(Value::as_f64), Some(1.));
         assert_eq!(fresh.field("banked").and_then(Value::as_f64), Some(3.));
         let failed = Reset { state: "failed", why: Some("mismatch"), credit: "soon".into(), at: 2000, generation: 2 };
-        let value = account_value(&codex(1000), Some(&failed), false);
+        let value = account_value(&codex(1000), Some(&failed));
         assert_eq!(value.field("session").and_then(Value::as_f64), Some(1.));
         assert_eq!(value.field("banked").and_then(Value::as_f64), Some(3.));
         assert_eq!(value.field("reset").and_then(|r| r.field("why")).map(text).as_deref(), Some("mismatch"));
@@ -2887,15 +2778,6 @@ mod tests {
 
 pub(crate) fn shown_target() -> Option<String> {
     AGENTS.with(|a| a.target.borrow().clone())
-}
-
-fn cloud_key_provider(id: &str, group: &str) -> Option<zeronium_proto::VaultProvider> {
-    let harness = harness_id(id)?;
-    let credentials = zeronium_proto::providers::cloud_credentials(harness);
-    credentials
-        .iter()
-        .find(|c| c.vault.is_api_key() && (c.group == group || c.vault.as_str() == group))
-        .map(|c| c.vault)
 }
 
 pub(crate) fn addressed_to_shown(params: Json) -> Json {

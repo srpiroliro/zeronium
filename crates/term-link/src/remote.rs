@@ -45,21 +45,6 @@ pub trait Direct: Send + Sync + 'static {
     }
 }
 
-#[async_trait]
-impl Direct for zeronium_preview::viewer::ViewerPeers {
-    async fn ready(&self, device: &str) -> bool {
-        zeronium_preview::viewer::ViewerPeers::ready(self, device).await
-    }
-    async fn open(&self, device: &str, service: &str) -> anyhow::Result<BoxIo> {
-        Ok(Box::new(
-            zeronium_preview::viewer::ViewerPeers::open(self, device, service).await?,
-        ))
-    }
-    async fn changed(&self) {
-        zeronium_preview::viewer::ViewerPeers::changed(self).await
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TerminalPath {
     Relay,

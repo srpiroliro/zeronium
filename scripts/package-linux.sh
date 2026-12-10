@@ -75,14 +75,6 @@ sys.exit(r.returncode)' "$ENGINE_BIN" "$@"
     echo "$BIN was built with Luau's asserts: LUAU_CXXFLAGS=-DNDEBUG (apps/zgx/.cargo/config.toml) didn't reach it" >&2
     exit 1
   fi
-  STAGING_MARKS='staging\.zeronium\.sh|zeronium-edge-staging|client_01KWD0E9SYPV2WE4QN9TP9DP0W'
-  for bin in "$BIN" "$ENGINE_BIN"; do
-    if LC_ALL=C grep -aqE "$STAGING_MARKS" "$bin"; then
-      echo "$bin carries staging's edge or sign-in client:" >&2
-      LC_ALL=C grep -aoE "$STAGING_MARKS" "$bin" | sort -u >&2
-      exit 1
-    fi
-  done
 elif [[ "$PROFILE" == "release" ]]; then
   CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 LUAU_CXXFLAGS=-DNDEBUG \
     cargo build --release -p zeronium
@@ -483,7 +475,7 @@ install_desktop_entry() {
 install_desktop_entry "$ACTIVE_DEST" "$APP_ROOT" \
   || echo "warn: could not install the desktop entry — Zeronium won't appear in application launchers"
 
-echo "Installed Zeronium $VERSION. It updates itself from now on."
+echo "Installed Zeronium $VERSION."
 case ":$PATH:" in
   *":$HOME/.local/bin:"*) ;;
   *) echo "Add ~/.local/bin to your PATH to run \`zeronium\` from a terminal." ;;

@@ -21,7 +21,7 @@ path = "src/bin/zeronium-engine.rs"
 zeronium-engine.workspace = true
 zeronium-rpc.workspace = true
 zeronium-proto.workspace = true
-zeronium-update.workspace = true
+zeronium-launch.workspace = true
 zeronium-cli.workspace = true
 zeronium-mcp.workspace = true
 zeronium-notify.workspace = true
@@ -33,7 +33,6 @@ libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 open = "5"
-reqwest.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

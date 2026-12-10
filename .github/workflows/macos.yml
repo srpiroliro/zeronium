@@ -61,14 +61,14 @@ jobs:
       - name: Build tests and the binaries
         run: |
           cargo nextest run --config-file scripts/ci/nextest.toml --no-run --locked \
-            -p zeronium-update -p zeronium-preview -p zeronium-text -p zeronium \
+            -p zeronium-preview -p zeronium-text -p zeronium \
             --lib --bins --tests
-      - name: Updater, preview, CoreText and command-line tests
+      - name: Preview, CoreText and command-line tests
         run: |
           cargo nextest run --config-file scripts/ci/nextest.toml --no-fail-fast --locked \
-            -p zeronium-update -p zeronium-preview -p zeronium-text -p zeronium \
+            -p zeronium-preview -p zeronium-text -p zeronium \
             --lib --bins --tests \
-            -E 'package(zeronium-update) | package(zeronium-preview) | binary_id(zeronium-text::coretext) | binary_id(zeronium::cli)'
+            -E 'package(zeronium-preview) | binary_id(zeronium-text::coretext) | binary_id(zeronium::cli)'
       - name: Compiler cache stats
         if: always()
         run: sccache --show-stats || true

@@ -1122,29 +1122,6 @@ impl SessionsEngine {
         })?
     }
 
-    pub fn run_counts(&self) -> crate::runner::RunCounts {
-        let (active, waiting) = {
-            let statuses = lock(&self.inner.statuses);
-            (
-                statuses.values().filter(|s| is_active(s)).count(),
-                statuses
-                    .values()
-                    .filter(|s| s.status == SessionStatus::AwaitingInput)
-                    .count(),
-            )
-        };
-        crate::runner::RunCounts {
-            active,
-            waiting,
-            background: self.background_count()
-                + self
-                    .inner
-                    .delegations
-                    .get()
-                    .map_or(0, |d| d.parents_expecting(Utc::now())),
-        }
-    }
-
     pub fn background_count(&self) -> usize {
         let parked: Vec<String> = lock(&self.inner.runs)
             .iter()
@@ -3844,12 +3821,6 @@ impl Inner {
         ))
     }
 
-    pub(super) async fn refresh_mcp_servers_for_run(&self) {
-        if let Some(mcp_servers) = self.mcp_servers.get() {
-            mcp_servers.refresh_for_run().await;
-        }
-    }
-
     #[cfg(test)]
     pub(super) fn inject_mcp_cli_env(
         &self,
@@ -5961,7 +5932,6 @@ async fn drive_run(
             taken = inner.take_warm(&chat_id, harness_id) => taken,
         }
     };
-    inner.refresh_mcp_servers_for_run().await;
     let expected_access = request.effective_access();
     let expected_tools_mode = inner.zeronium_tools_mode_for_access(harness_id, expected_access);
     let expected_extra_mcp_key = inner.expected_extra_mcp_key(harness_id, &request);
@@ -6208,46 +6178,6 @@ async fn drive_run(
     let mut entry_id = new_id();
     let mut segment_started = now_ms();
     let mut writer: Option<SegmentWriter<'_>> = None;
-    if crate::runner::setup_pending() {
-        let user_id = resume_state.user_message_id.clone();
-        entry_id = zeronium_proto::cloud_setup_entry_id(&user_id);
-        let sent_at = doc_ref.read_entries().ok().and_then(|entries| {
-            entries
-                .iter()
-                .find(|entry| entry.id == user_id)
-                .map(|entry| entry.created_at)
-        });
-        let waited = sent_at.map(|sent| {
-            std::time::Duration::from_millis(now_ms().saturating_sub(sent).max(0) as u64)
-        });
-        let mut changes = crate::runner::watch_setup();
-        loop {
-            let (parts, done) = crate::runner::setup_snapshot(&user_id, waited);
-            folded = parts;
-            if let Err(err) = sync_segment(
-                doc_ref,
-                &mut writer,
-                &entry_id,
-                &device_id,
-                segment_started,
-                &folded,
-                false,
-            ) {
-                tracing::warn!(chat = %chat_id, error = %err, "cloud setup steps write failed");
-            }
-            if done {
-                break;
-            }
-            tokio::select! {
-                changed = changes.changed() => if changed.is_err() { break },
-                _ = controls.interrupt.cancelled() => break,
-            }
-        }
-        if let (Some(writer), Some(sent)) = (writer.as_mut(), sent_at) {
-            writer.count_duration_from(sent);
-        }
-        crate::runner::mark_setup_shown();
-    }
     let prepared = if let Some(refused) = auto_unavailable(&request, harness.access_modes()) {
         Err(refused)
     } else if harness_id == HarnessId::Cursor {
@@ -6336,7 +6266,6 @@ async fn drive_run(
                 match prepared {
                     Ok(()) if resume_state.idle => harness.start_idle(wire_request, controls).await,
                     Ok(()) => {
-                        crate::wake_trace::mark(crate::wake_trace::Stage::AgentSpawn);
                         let res = match warm.take() {
                             Some(taken) => {
                                 harness.run_warm(&taken.key, wire_request, controls).await
@@ -6820,7 +6749,6 @@ async fn drive_run(
                 next = stream.next() => match next {
                     Some(Ok(event)) => {
                         let started = matches!(event, AgentEvent::SessionStarted { .. });
-                        crate::wake_trace::note_agent_event(started);
                         let report = started
                             || matches!(
                                 event,
@@ -9120,7 +9048,6 @@ mod tests {
             crate::EngineProfile::local(temp.path()).unwrap(),
             Arc::new(registry),
             HarnessId::Codex,
-            None,
         )
         .unwrap();
         core.workspace
@@ -9297,7 +9224,6 @@ mod tests {
             crate::doc_host::DocHostConfig {
                 device_id: "dev-test".into(),
                 default_harness: HarnessId::Mock,
-                edge: None,
             },
         );
         let handle = host.open("chat-sub-flush--sub--t1").unwrap();
@@ -9369,7 +9295,7 @@ mod tests {
         }));
         let dir = tempfile::tempdir().unwrap();
         let core =
-            crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None)
+            crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock)
                 .unwrap();
         let chat = "chat-sink-spin";
         core.sessions
@@ -9431,7 +9357,7 @@ mod tests {
         }));
         let dir = tempfile::tempdir().unwrap();
         let core =
-            crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None)
+            crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock)
                 .unwrap();
         let chat = "chat-lanes";
         core.sessions
@@ -9828,7 +9754,7 @@ mod tests {
         })));
         let dir = tempfile::tempdir().unwrap();
         let core =
-            crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None)
+            crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock)
                 .unwrap();
         core.sessions
             .dispatch(chat, HarnessId::Mock, request(), None)
@@ -9900,7 +9826,7 @@ mod tests {
         }));
         let dir = tempfile::tempdir().unwrap();
         let core =
-            crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None)
+            crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock)
                 .unwrap();
         core.sessions
             .dispatch(chat, HarnessId::Mock, request(), None)
@@ -10154,7 +10080,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let profile = crate::profile::EngineProfile::local(dir.path()).unwrap();
-        let manager = crate::mcp_servers::McpServers::new(&profile, dir.path(), "host", None);
+        let manager = crate::mcp_servers::McpServers::new(&profile, dir.path(), "host");
         manager
             .upsert_server(zeronium_proto::UpsertMcpServerRequest {
                 id: Some("docs".into()),
@@ -10387,7 +10313,6 @@ mod tests {
             crate::doc_host::DocHostConfig {
                 device_id: "host".into(),
                 default_harness: HarnessId::Mock,
-                edge: None,
             },
         );
         sessions.set_doc_host(doc_host.clone());
@@ -10598,7 +10523,6 @@ mod tests {
             crate::doc_host::DocHostConfig {
                 device_id: "dev-test".into(),
                 default_harness: HarnessId::Mock,
-                edge: None,
             },
         );
         let registry = Arc::new(HarnessRegistry::new());

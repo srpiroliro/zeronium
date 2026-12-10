@@ -2,19 +2,13 @@ pub mod daemon;
 mod env;
 pub mod logging;
 pub mod paths;
-pub mod update_cli;
 
 use clap::{CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 
 pub use env::{
-    DEFAULT_EDGE_URL, DEFAULT_IPC_PORT, DEFAULT_PEER_PORT, DEFAULT_WORKOS_CLIENT_ID,
-    edge_url_from_env, ipc_port_from, ipc_port_from_env, peer_port_from_env,
-    workos_client_id_from_env,
+    DEFAULT_IPC_PORT, DEFAULT_PEER_PORT, ipc_port_from, ipc_port_from_env, peer_port_from_env,
 };
-pub use logging::{
-    ErrorLogRecord, RotatingLog, init_logging, long_running_setup, open_log_file,
-    set_error_log_sink, should_capture_error_log,
-};
+pub use logging::{RotatingLog, init_logging, long_running_setup, open_log_file};
 
 #[derive(Parser)]
 #[command(
@@ -32,9 +26,6 @@ struct Cli {
         help = "Open with Zeronium's own interface, whatever template is in use (as holding Alt, or ⌥ on a Mac, as Zeronium opens does)."
     )]
     safe_mode: bool,
-    #[cfg(windows)]
-    #[arg(long, hide = true)]
-    wait_for_exit: Option<u32>,
 }
 
 #[derive(Subcommand)]
@@ -60,21 +51,12 @@ enum Command {
         #[command(subcommand)]
         command: PeerCommand,
     },
-    #[command(about = "Legacy WorkOS login (disabled in zeronium; use `zeronium pair` instead).")]
-    Login,
-    #[command(about = "Legacy WorkOS logout (no-op in zeronium).")]
-    Logout,
     #[command(about = "Show local device, direct peer transport, and engine status.")]
     Status,
     #[command(
-        about = "Live sync introspection from the running engine: per-room connection state, last pushed-frame/ack ages, rejoin/probe/resync counters."
+        about = "Live sync introspection from the running engine."
     )]
     Sync,
-    #[command(
-        hide = true,
-        about = "Cloud sleep handshake: ask the running engine to start no new work. Exits 0 when quiesced, 75 when busy (a turn in flight, a message waiting) — the edge then keeps the machine awake."
-    )]
-    Quiesce,
     #[cfg(target_os = "linux")]
     #[command(about = "Trigger an Appshot in the running headed instance (desktop shortcut fallback).")]
     Appshot,
@@ -109,28 +91,6 @@ enum Command {
     Daemon {
         #[command(subcommand)]
         command: DaemonCommand,
-    },
-    #[command(
-        about = "Check for a newer release and apply it (download → verify → swap → service restart). `--check` only reports (exits 1 when one is available)."
-    )]
-    Update {
-        #[arg(long)]
-        check: bool,
-    },
-    #[command(
-        name = "update-watchdog",
-        hide = true,
-        about = "Watches a new version while it proves itself after an update: started by the old version just before it hands over."
-    )]
-    UpdateWatchdog,
-    #[command(
-        name = "discover-models",
-        hide = true,
-        about = "An agent's models, discovered now with the credentials this process's environment points it at, as JSON on stdout: what a Cloud sign-in on this computer keeps as the new account's (started by the engine)."
-    )]
-    DiscoverModels {
-        #[arg(help = "The agent (`antigravity`, `grok`, …).")]
-        harness: String,
     },
 }
 
@@ -454,18 +414,14 @@ pub enum EngineCommand {
         json: bool,
     },
     Peer(PeerCommand),
-    Login,
-    Logout,
     Status,
     Sync,
-    Quiesce,
     Mcp,
     McpServers(McpCommand),
     McpPool(Vec<String>),
     Tool(Vec<String>),
     Plugin(PluginCommand),
     Template(TemplateCommand),
-    DiscoverModels(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -497,27 +453,12 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
         Err(error) => error.exit(),
     };
     if engines == Engines::Helper && cli.command.as_ref().is_some_and(Command::runs_engine) {
-        #[cfg(windows)]
-        if matches!(&cli.command, Some(Command::Headless) | Some(Command::Engine)) {
-            zeronium_update::windows::cleanup_previous_image();
-        }
         let exe = match std::env::current_exe() {
             Ok(exe) => exe,
             Err(error) => return Launch::Done(Err(error.into())),
         };
         let error = zeronium_launch::exec_helper(&exe, std::env::args_os().skip(1));
         return Launch::Done(Err(anyhow::anyhow!("couldn't start the engine: {error}")));
-    }
-    #[cfg(windows)]
-    if let Some(pid) = cli.wait_for_exit {
-        if let Err(error) = zeronium_update::windows::wait_for_exit(pid) {
-            return Launch::Done(Err(error));
-        }
-    } else if matches!(
-        &cli.command,
-        None | Some(Command::Headless) | Some(Command::Engine)
-    ) {
-        zeronium_update::windows::cleanup_previous_image();
     }
     let long_running = matches!(&cli.command, None | Some(Command::Headless));
     let mode = if cli.command.is_some() {
@@ -536,7 +477,6 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
                         | Command::Tool { .. }
                         | Command::Plugin { .. }
                         | Command::Template { .. }
-                        | Command::DiscoverModels { .. }
                 )
             ),
         );
@@ -556,11 +496,8 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
             engine(EngineCommand::Pair { ttl_secs, label, json })
         }
         Some(Command::Peer { command }) => engine(EngineCommand::Peer(command)),
-        Some(Command::Login) => engine(EngineCommand::Login),
-        Some(Command::Logout) => engine(EngineCommand::Logout),
         Some(Command::Status) => engine(EngineCommand::Status),
         Some(Command::Sync) => engine(EngineCommand::Sync),
-        Some(Command::Quiesce) => engine(EngineCommand::Quiesce),
         Some(Command::Mcp { command: None }) => engine(EngineCommand::Mcp),
         Some(Command::Mcp { command: Some(McpCommand::Servers { args }) }) => {
             let mut full = vec!["servers".to_owned()];
@@ -584,17 +521,10 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
         }
         Some(Command::Mcp { command: Some(command) }) => engine(EngineCommand::McpServers(command)),
         Some(Command::Tool { args }) => engine(EngineCommand::Tool(args)),
-        Some(Command::DiscoverModels { harness }) => engine(EngineCommand::DiscoverModels(harness)),
         Some(Command::Plugin { command }) => engine(EngineCommand::Plugin(command)),
         Some(Command::Template { command }) => engine(EngineCommand::Template(command)),
         #[cfg(target_os = "linux")]
         Some(Command::Appshot) => Launch::Appshot,
-        Some(Command::Update { check }) => Launch::Done(
-            tokio::runtime::Runtime::new()
-                .map_err(anyhow::Error::from)
-                .and_then(|runtime| runtime.block_on(update_cli::update(&edge_url_from_env(), check))),
-        ),
-        Some(Command::UpdateWatchdog) => Launch::Done(zeronium_update::transaction::run_watchdog()),
         Some(Command::Daemon { command }) => Launch::Done(match command {
             DaemonCommand::Install => daemon::install(&paths::data_dir()),
             DaemonCommand::Uninstall => daemon::uninstall(),
@@ -617,19 +547,15 @@ impl Command {
             | Self::Engine
             | Self::Pair { .. }
             | Self::Peer { .. }
-            | Self::Login
-            | Self::Logout
             | Self::Status
             | Self::Sync
-            | Self::Quiesce
             | Self::Mcp { .. }
             | Self::Tool { .. }
             | Self::Plugin { .. }
-            | Self::Template { .. }
-            | Self::DiscoverModels { .. } => true,
+            | Self::Template { .. } => true,
             #[cfg(target_os = "linux")]
             Self::Appshot => false,
-            Self::Update { .. } | Self::UpdateWatchdog | Self::Daemon { .. } => false,
+            Self::Daemon { .. } => false,
         }
     }
 }
@@ -705,11 +631,8 @@ mod tests {
             &["peer", "route-add"],
             &["peer", "route-remove"],
             &["peer", "retry"],
-            &["login"],
-            &["logout"],
             &["status"],
             &["sync"],
-            &["quiesce"],
             &["mcp"],
             &["mcp", "list"],
             &["mcp", "add"],
@@ -719,7 +642,6 @@ mod tests {
             &["plugin", "export"],
             &["template", "use"],
             &["daemon", "install"],
-            &["update"],
         ] {
             assert!(
                 paths.iter().any(|path| path == expected),
@@ -741,11 +663,8 @@ mod tests {
             &["engine"],
             &["pair"],
             &["peer", "list"],
-            &["login"],
-            &["logout"],
             &["status"],
             &["sync"],
-            &["quiesce"],
             &["mcp"],
             &["plugin", "list"],
             &["plugin", "export", "focus"],
@@ -753,7 +672,7 @@ mod tests {
         ] {
             assert!(parse(args).unwrap().runs_engine(), "{args:?}");
         }
-        for args in [&["update", "--check"][..], &["daemon", "status"]] {
+        for args in [&["daemon", "status"][..]] {
             assert!(!parse(args).unwrap().runs_engine(), "{args:?}");
         }
         assert!(parse(&[]).is_none());

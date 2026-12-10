@@ -9,7 +9,7 @@ pub fn install(host: &ScriptHost) {
     host.async_action("favicon.fetch", |arg| {
         let previewing = crate::plugins::preview::current().is_some();
         async move {
-        let url = arg.field("url").map(crate::auth::text).unwrap_or_default();
+        let url = arg.field("url").map(crate::host_util::text).unwrap_or_default();
         if previewing {
             return Ok(Value::Nil);
         }

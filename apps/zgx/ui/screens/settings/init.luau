@@ -1,10 +1,8 @@
--- Settings' pages: General, Appearance, Notifications and Profile (yours, your account included); Providers (this Mac's agents), Devices and Projects (the folders
+-- Settings' pages: General, Appearance, Notifications, Providers, Devices, Projects, and About.
 
 local settings = require("@app/screens/shell/settings")
 local route = require("@app/screens/shell/route")
-local auth = require("@account/auth")
 local search = require("@app/screens/settings/search")
-local store = require("@app/screens/settings/store")
 require("@app/screens/settings/chimes")
 
 local general = require("@app/screens/settings/general")
@@ -22,9 +20,6 @@ local shortcuts = require("@app/screens/settings/shortcuts")
 local voice = require("@app/screens/settings/voice")
 local appshots = require("@app/screens/settings/appshots")
 local about = require("@app/screens/settings/about")
-local cloud_page = require("@app/screens/settings/cloud")
-local billing_page = require("@app/screens/settings/billing")
-local cloud = require("@account/cloud")
 
 type Module = { ID: string, TITLE: string, view: () -> Node }
 
@@ -71,38 +66,6 @@ settings.add {
 	view = about.view,
 }
 
-settings.extra("cloud", function(): { any }
-	if not cloud.offered() then
-		return {}
-	end
-	return {
-		{ id = cloud_page.ID, title = cloud_page.TITLE, icon = "cloud", group = "Cloud", view = cloud_page.view, private = true },
-		{ id = billing_page.ID, title = billing_page.TITLE, icon = "wallet", group = "Cloud", view = billing_page.view, private = true },
-	}
-end)
-ui.effect(function()
-	if cloud.offered() then
-		search.index(cloud_page.ID, ui.t("settings.cloud.title"), cloud_page.TERMS, cloud_page.ROWS)
-		search.index(billing_page.ID, ui.t("settings.billing.title"), billing_page.TERMS, billing_page.ROWS)
-	else
-		search.unindex(cloud_page.ID)
-		search.unindex(billing_page.ID)
-	end
-end)
-local cloud_for = ui.state("settings_cloud_for", "")
-ui.effect(function()
-	local u = auth.user:get()
-	if auth.state:get() == "signed_in" and u then
-		if cloud_for:peek() ~= u.id or cloud.now:peek().phase == "unknown" then
-			cloud_for:set(u.id)
-			cloud.load()
-		end
-	elseif cloud_for:peek() ~= "" then
-		cloud_for:set("")
-		cloud.forget()
-	end
-end)
-
 settings.head(search.Field, {
 	replaces = function(): boolean
 		return search.query:get() ~= ""
@@ -113,21 +76,6 @@ ui.effect(function()
 	local r = route.current:get()
 	if r.name == "settings" and (r.page == "account" or r.page == "profile" or r.page == "members" or r.page == "cloud" or r.page == "billing") then
 		route.settings("devices")
-	end
-end)
-
-local asked_me = ui.state("settings_me_asked_for", "")
-ui.effect(function()
-	local u = auth.user:get()
-	if u and asked_me:peek() ~= u.id then
-		asked_me:set(u.id)
-		store.load_me()
-	end
-end)
-
-ui.effect(function()
-	if auth.state:get() == "signed_out" then
-		store.forget()
 	end
 end)
 

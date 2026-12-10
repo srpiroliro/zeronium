@@ -6,7 +6,6 @@ local function open(): any
 	local app = mount("plugin_settings_fixture.luau")
 	app:resize(1200, 1000)
 	app:frames(30)
-	app:command("settings_stub.sign_in")
 	app:command("shell.settings")
 	app:frames(20)
 	return app

@@ -333,7 +333,7 @@ pub fn tag_attachments(list: Value, shots: &[Shown]) -> Value {
     let tagged: Vec<Value> = items
         .iter()
         .map(|item| {
-            let src = item.field("src").map(crate::auth::text).unwrap_or_default();
+            let src = item.field("src").map(crate::host_util::text).unwrap_or_default();
             let (Some(shot), Value::Map(fields)) = (shots.iter().find(|s| s.image == src), item) else {
                 return item.clone();
             };
@@ -552,7 +552,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             if let Some(Value::Bool(on)) = arg.field("recording") {
                 p.recording = *on;
             }
-            let combo = arg.field("shortcut").map(crate::auth::text).unwrap_or_default();
+            let combo = arg.field("shortcut").map(crate::host_util::text).unwrap_or_default();
             if !combo.is_empty() {
                 p.shortcut = combo;
             }
@@ -564,7 +564,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     host.action("appshots.refresh", move |_| me.publish());
     let me = shots.clone();
     host.action("appshots.request", move |arg| {
-        let which = arg.field("which").map(crate::auth::text).unwrap_or_default();
+        let which = arg.field("which").map(crate::host_util::text).unwrap_or_default();
         let text = which == "text";
         let first = {
             let mut p = me.prefs.borrow_mut();

@@ -28,10 +28,8 @@ Produces `target/package/zeronium-<version>-linux-<arch>.tar.gz` containing:
   session's `PATH`)
 - `zeronium.png` — 1024×1024 Zeronium app icon (`scripts/make-app-icons.py`)
 - `install.sh` — installs into `~/.zeronium/app/<version>` behind a `current`
-  symlink (the curl installer's layout, which the in-app updater manages),
-  links `~/.local/bin/zeronium` to it, and writes the desktop entry and icon under
-  `$XDG_DATA_HOME` (default `~/.local/share`). The curl installer does the same
-  from the extracted tarball; `scripts/test-linux-desktop-entry.sh` checks both
+  symlink, links `~/.local/bin/zeronium` to it, and writes the desktop entry and icon under
+  `$XDG_DATA_HOME` (default `~/.local/share`). `scripts/test-linux-desktop-entry.sh` checks the layout
 
 Without `ZGX_VERSION` / `ZGX_ENGINE`, `scripts/package-linux.sh` packages the
 standalone `apps/zeronium` CLI/engine binaries (`PROFILE=debug` for a fast CI
@@ -55,7 +53,7 @@ Produces, under `target/package-zgx/`:
   `Contents/MacOS/Zeronium Engine` (the engine helper), and
   `Contents/Resources/{ui,plugins-builtin,zeronium.icns,Assets.car,licenses}`
 - `zeronium-<version>-macos-<arch>.dmg` — distributable disk image
-- `zeronium-<version>-macos-<arch>-app.tar.gz` — auto-updater archive
+- `zeronium-<version>-macos-<arch>-app.tar.gz` — compressed `.app` archive
 
 The script runs `scripts/macos-app-icon.sh` (`Assets.car` from
 `dist/macos/Zeronium.icon` on Xcode 26+, plus `zeronium.icns` from
@@ -72,7 +70,6 @@ $env:LUAU_CXXFLAGS = '-DNDEBUG'
 cargo build --release --locked -p zeronium --bin zeronium
 $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
 ./scripts/package-windows.ps1 `
-  -ReleasesUrl https://zeronium.sh/releases `
   -ZgxVersion $version `
   -ZgxEngine "$PWD\target\release\zeronium.exe"
 ```
@@ -82,10 +79,8 @@ Produces, under `target/package/`:
 - `zeronium-<version>-windows-<arch>-setup.exe` — the per-user installer built
   from `dist/windows/zeronium.iss` with Inno Setup 6
 - `zeronium-<version>-windows-<arch>.zip` — the portable package containing
-  `zeronium.exe`, `zeronium-update.json`, and `beta\<version>\{ui,plugins-builtin,engine\zeronium.exe}`
-- `zeronium-<version>-windows-<arch>.exe` — the standalone executable for legacy
-  in-place updaters (on first run it fetches the matching zip to populate its
-  version folder; omitted on beta builds)
+  `zeronium.exe` and `beta\<version>\{ui,plugins-builtin,engine\zeronium.exe}`
+- `zeronium-<version>-windows-<arch>.exe` — the standalone executable (omitted on beta builds)
 
 Omitting `-ZgxVersion` / `-ZgxEngine` packages the standalone `apps/zeronium`
 CLI/engine binary (exercised by Windows CI installer/CLI smoke tests via

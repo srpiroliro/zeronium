@@ -624,7 +624,7 @@ fn check_for_updates_and_settings_lead_the_application_menu() {
         .collect();
     assert_eq!(
         shown,
-        ["Check for Updates… [shell.check_updates]", "—", "Settings [shell.settings] ⌘"],
+        ["Settings [shell.settings] ⌘"],
         "{shown:?}"
     );
     let file = menu("File").expect("no File menu");
@@ -632,8 +632,4 @@ fn check_for_updates_and_settings_lead_the_application_menu() {
         !file.entries.iter().any(|e| matches!(e, zgx_desktop::AppMenuEntry::Item { action, .. } if action.0 == "shell.settings")),
         "Settings is still in File"
     );
-    let mut w = w;
-    assert!(w.app.host.run_command("shell.check_updates"), "no shell.check_updates command");
-    w.app.frames(20);
-    assert_eq!(w.route(), "/settings/about", "Check for Updates… didn't open About & updates");
 }

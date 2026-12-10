@@ -154,10 +154,6 @@ function M.paste_image(): any
 	return ui.call("chat.paste_image", nil)
 end
 
-function M.remove_held(id: string, item: string, message: string?): any
-	return ui.call("chat.remove_held", { id = id, item = item, message = message })
-end
-
 function M.retry(id: string, message: string)
 	quietly(ui.call("chat.retry", { id = id, message = message }))
 end

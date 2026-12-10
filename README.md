@@ -14,36 +14,28 @@ Download the latest release for your platform from [GitHub Releases](https://git
 - **Windows** — `zeronium-<version>-windows-x86_64-setup.exe`
 - **Linux** — `zeronium-<version>-linux-<arch>.tar.gz`, then run its `install.sh`
 
-No account or network connection is needed; sessions stay on your device. The desktop app is built on [zgx](https://zgx.zeron.sh) (native Rust with a hot-reloading Luau UI supporting plugins, templates, and themes) and updates itself.
+No account or network connection is needed; sessions stay on your device. The desktop app is built on [zgx](https://zgx.zeron.sh) (native Rust with a hot-reloading Luau UI supporting plugins, templates, and themes).
 
 ## Headless (CLI)
 
-For servers and other machines without a display, such as a VPS that keeps agents running after you close your laptop. Linux only:
+For servers and other machines without a display, such as a VPS that keeps agents running after you close your laptop. Download the Linux tarball from [GitHub Releases](https://github.com/srpiroliro/zeronium/releases/latest) and run its `install.sh`, or build from source with `cargo build --release -p zeronium`.
 
 ```bash
-curl -fsSL https://zeronium.sh/install.sh | sh
-zeronium status
-```
-
-The installer starts the engine as a background service that survives reboots.
-
-```bash
-zeronium status      # local/synced mode and engine status
-zeronium update      # update to the latest release
+zeronium status      # local/P2P mode and engine status
 zeronium daemon start|stop|restart|status
 ```
 
-## Multi-device sync (optional)
+## Multi-device sync (direct P2P)
 
-Sign in to start an agent on one device and follow or drive it from another:
+Pair devices directly over LAN or Tailscale (mTLS QUIC / TLS-over-TCP, with zero central servers or accounts):
 
 ```bash
-zeronium daemon stop
-zeronium login        # or: zeronium logout to return to local-only
-zeronium daemon start
+zeronium pair                    # print a one-time pairing URI / QR code
+zeronium peer add <pairing-uri>  # pair another machine directly
+zeronium peer list
 ```
 
-Devices signed in to the same account can read and write each other's workspace files, so only sign in devices you trust. Existing local sessions are never uploaded.
+Paired devices can read and write each other's workspace files and run agents remotely, so only pair devices you trust. Existing local sessions are never uploaded to any third-party server.
 
 ## Sponsors
 

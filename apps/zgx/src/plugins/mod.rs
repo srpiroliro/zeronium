@@ -40,7 +40,7 @@ use serde_json::{Value as Json, json};
 use zgx_desktop::{TaskSpawner, WindowContext, WindowFactory};
 use zgx_script::{Capability, Plugin, ScriptHost, Shared, Value};
 
-use crate::auth::text;
+use crate::host_util::text;
 use crate::engine::{
     self,
     rpc::{Rpc, Watch},
@@ -333,16 +333,12 @@ fn connect(b: &Rc<Bridge>, rpc: &Rpc) {
         let me = Rc::downgrade(b);
         let rpc_for_builtin = rpc.clone();
         b.tasks.spawn(async move {
-            let asked = crate::auth::after_setup(|| {
-                let builtin = builtin.clone();
-                let params = if dev {
-                    json!({ "dir": builtin, "dev": true })
-                } else {
-                    json!({ "dir": builtin })
-                };
-                async move { call("SetBuiltinPlugins", params).await }
-            });
-            match asked.await {
+            let params = if dev {
+                json!({ "dir": builtin, "dev": true })
+            } else {
+                json!({ "dir": builtin })
+            };
+            match call("SetBuiltinPlugins", params).await {
                 Ok(reply) => {
                     if let Some(b) = me.upgrade()
                         && b.connection_gen.get() == next_gen
@@ -2328,14 +2324,8 @@ impl Bridge {
     }
 
     fn wait_for_setup(self: &Rc<Self>, again: crate::engine::rpc::Again) {
-        if self.state.get() != "setup" {
-            eprintln!("zeronium-zgx: plugins: waiting for the account's setup to be finished");
-            self.state.set("setup");
-            self.publish_page();
-        }
         let me = Rc::downgrade(self);
         self.tasks.spawn(async move {
-            crate::auth::set_up().await;
             let Some(b) = me.upgrade() else { return };
             if b.state.get() == "setup" {
                 b.state.set("loading");
@@ -4290,7 +4280,7 @@ pub fn slug(name: &str) -> String {
 }
 
 async fn template_call(method: &str, params: Json) -> Result<Json, String> {
-    crate::auth::after_setup(|| call(method, params.clone())).await
+    call(method, params).await
 }
 
 async fn call(method: &str, params: Json) -> Result<Json, String> {

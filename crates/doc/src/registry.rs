@@ -18,8 +18,6 @@ pub const KIND_PREFERENCES: &str = "preferences";
 pub const SIDEBAR_PINS_STATE_ID: &str = "sidebarPins";
 pub const KIND_SIDEBAR_PINS: &str = "sidebarPins";
 pub const KIND_REPOSITORY_LOOKS: &str = "repositoryLooks";
-mod cloud_agents;
-pub use cloud_agents::{CloudAgentChoice, CloudAgentChoices, KIND_CLOUD_AGENTS};
 mod op_budget;
 mod repository_looks;
 mod row_cache;

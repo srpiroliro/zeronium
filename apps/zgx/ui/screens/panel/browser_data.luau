@@ -2,29 +2,7 @@
 
 local M = {}
 
-local auth: any = nil
-do
-	local ok, found = pcall(function(): any
-		return (require :: any)("@account/auth")
-	end)
-	if ok then
-		auth = found
-	end
-end
-
 function M.profile(): string?
-	local ok, account = pcall(function(): any
-		return if auth and auth.account then auth.account:get() else nil
-	end)
-	if ok and type(account) == "table" then
-		if account.state == "restoring" then
-			return nil
-		end
-		local user = account.user
-		if type(user) == "table" and type(user.id) == "string" and user.id ~= "" then
-			return `zeronium-{user.id}`
-		end
-	end
 	return "zeronium-local"
 end
 

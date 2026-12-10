@@ -22,14 +22,12 @@ search.index(M.ID, ui.t("settings.general.title"), ui.t("settings.general.terms"
 	{ key = "close_panel", title = ui.t("settings.general.close_panel.label"), terms = ui.t("settings.general.close_panel.terms") },
 	{ key = "keep_running", title = ui.t("settings.general.keep_running.label"), terms = ui.t("settings.general.keep_running.terms") },
 	{ key = "hide_emails", title = ui.t("settings.general.hide_emails.label"), section = ui.t("settings.general.privacy"), terms = ui.t("settings.general.hide_emails.terms") },
-	{ key = "keep_chats_local", title = ui.t("settings.general.keep_chats_local.label"), section = ui.t("settings.general.privacy"), terms = ui.t("settings.general.keep_chats_local.terms") },
-	{ key = "error_reporting", title = ui.t("settings.general.error_reporting.label"), section = ui.t("settings.general.privacy"), terms = ui.t("settings.general.error_reporting.terms") },
 	{ key = "thread_naming", title = ui.t("settings.general.thread_naming.label"), terms = ui.t("settings.general.thread_naming.terms") },
 	{ key = "worktrees", title = ui.t("settings.general.worktrees.label"), section = ui.t("settings.general.git"), terms = ui.t("settings.general.worktrees.terms") },
 	{ key = "commit_credit", title = ui.t("settings.general.commit_credit.label"), section = ui.t("settings.general.git"), terms = ui.t("settings.general.commit_credit.terms") },
 })
 
-type Credit = { enabled: boolean, cloud: boolean? }
+type Credit = { enabled: boolean }
 type Worktrees = {
 	settings: { useCustomDirectory: boolean?, customDirectory: string? },
 	defaultDirectory: string?,
@@ -66,41 +64,7 @@ local function load(name: string, method: string, into: State<any>)
 	end)
 end
 
-local keep_local = ui.state("settings_keep_chats_local", nil :: boolean?)
-type ErrorReporting = { enabled: boolean, envDisabled: boolean? }
-local error_reporting = ui.state("settings_error_reporting", nil :: ErrorReporting?)
-
-local function set_keep_local(on: boolean)
-	local before = keep_local:peek()
-	keep_local:set(on)
-	host.call("account.keep_chats_local", on):after(function() end, function(err: any)
-		keep_local:set(before)
-		toast.show { title = ui.t("settings.engine.couldnt_save"):get(), body = says(err.message):get(), tone = "danger" }
-	end)
-end
-
-local function set_error_reporting(on: boolean)
-	local before = error_reporting:peek()
-	error_reporting:set({ enabled = on, envDisabled = if before then before.envDisabled else false })
-	host.call("errors.set", on):after(function(v: any)
-		if type(v) == "table" then
-			error_reporting:set({ enabled = v.enabled == true, envDisabled = v.envDisabled == true })
-		end
-	end, function(err: any)
-		error_reporting:set(before)
-		toast.show { title = ui.t("settings.engine.couldnt_save"):get(), body = says(err.message):get(), tone = "danger" }
-	end)
-end
-
 local function load_all()
-	host.call("account.keeps_chats_local"):after(function(on: any)
-		keep_local:set(on == true)
-	end, function() end)
-	host.call("errors.get"):after(function(v: any)
-		if type(v) == "table" then
-			error_reporting:set({ enabled = v.enabled == true, envDisabled = v.envDisabled == true })
-		end
-	end, function() end)
 	load("credit", "GetCommitCredit", credit)
 	load("worktrees", "GetWorktreeSettings", worktrees)
 	load("titles", "GetTitleSettings", titles)
@@ -304,30 +268,6 @@ function M.view(): Node
 					description = ui.t("settings.general.hide_emails.description"),
 					control = ds.Switch { value = prefs.hide_emails, label = ui.t("settings.general.hide_emails.label") },
 				}),
-				row("keep_chats_local", {
-					label = ui.t("settings.general.keep_chats_local.label"),
-					description = ui.t("settings.general.keep_chats_local.description"),
-					control = engine_switch(ui.t("settings.general.keep_chats_local.label"), function(): boolean?
-						return keep_local:get()
-					end, set_keep_local),
-				}),
-				row("error_reporting", {
-					label = ui.t("settings.general.error_reporting.label"),
-					description = function()
-						local e = error_reporting:get()
-						if e and e.envDisabled then
-							return ui.t("settings.general.error_reporting.env"):get()
-						end
-						return ui.t("settings.general.error_reporting.description"):get()
-					end,
-					control = engine_switch(ui.t("settings.general.error_reporting.label"), function(): boolean?
-						local e = error_reporting:get()
-						return if e then (e.enabled and not e.envDisabled) else nil
-					end, set_error_reporting, function()
-						local e = error_reporting:get()
-						return e == nil or e.envDisabled == true
-					end),
-				}),
 			},
 		},
 		ds.Settings.Section {
@@ -408,19 +348,15 @@ function M.view(): Node
 						if not c then
 							return ui.t("common.loading"):get()
 						end
-						return if c.cloud
-							then ui.t("settings.general.commit_credit.cloud"):get()
-							else ui.t("settings.general.commit_credit.on"):get()
+						return ui.t("settings.general.commit_credit.on"):get()
 					end,
 					control = engine_switch(ui.t("settings.general.commit_credit.label"), function()
 						local c = credit:get()
 						return if c then c.enabled else nil
 					end, function(on: boolean)
-						local c = credit:peek()
-						change("credit", credit, { enabled = on, cloud = if c then c.cloud else false }, "SetCommitCredit", { enabled = on })
+						change("credit", credit, { enabled = on }, "SetCommitCredit", { enabled = on })
 					end, function()
-						local c = credit:get()
-						return c == nil or c.cloud == true
+						return credit:get() == nil
 					end),
 				}),
 			},

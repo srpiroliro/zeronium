@@ -266,12 +266,6 @@ pub fn load_key_checked(data_dir: &Path) -> std::io::Result<Option<SigningKey>> 
     }
 }
 
-pub fn device_link_proof(data_dir: &Path, target: &str, conn_id: &str, ts: i64) -> Option<(String, String)> {
-    let key = load_key(data_dir)?;
-    let message = zeronium_rpc::caller_proof_message(target, conn_id, ts);
-    Some((key.public(), key.sign(message.as_bytes())))
-}
-
 static KEY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn load_or_create_key(data_dir: &Path) -> Result<SigningKey, String> {
@@ -284,7 +278,7 @@ fn load_or_create_locked(data_dir: &Path) -> Result<SigningKey, String> {
         return Ok(key);
     }
     let (key, der) = SigningKey::generate()?;
-    crate::runner::write_private_atomic(&data_dir.join(KEY_FILE), &der)
+    crate::write_private_atomic(&data_dir.join(KEY_FILE), &der)
         .map_err(|_| "Couldn't save this device's signing key".to_string())?;
     Ok(key)
 }

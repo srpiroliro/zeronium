@@ -7,7 +7,7 @@ use zgx_desktop::{WindowContext, WindowHandle, WindowOptions};
 use zgx_script::{ScriptHost, Shared, Value};
 
 use super::{Bridge, json_value, remote};
-use crate::auth::text;
+use crate::host_util::text;
 use crate::engine;
 
 const SIZE: (f64, f64) = (460., 540.);

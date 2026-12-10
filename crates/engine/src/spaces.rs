@@ -343,17 +343,6 @@ fn apply_probe(inner: &Arc<SpacesSyncInner>, space_id: &str, probe: GitProbe) {
     };
     let repository_id = repository_id.unwrap_or_else(|| current.repository_id.clone());
     let github_repo = github_repo.unwrap_or_else(|| current.github_repo.clone());
-    if let (Some(repo), Some(id)) = (github_repo.as_deref(), repository_id.as_deref()) {
-        match inner.workspace.align_cloud_spaces(repo, id) {
-            Ok(0) => {}
-            Ok(moved) => {
-                tracing::info!(space = %space_id, moved, "cloud projects grouped with this clone")
-            }
-            Err(err) => {
-                tracing::warn!(space = %space_id, error = %err, "spaces: cloud project grouping failed")
-            }
-        }
-    }
     if current.git_detected == detected
         && current.checkout_id == checkout_id
         && current.repository_id == repository_id
@@ -472,8 +461,6 @@ mod tests {
                 platform: "linux".into(),
                 org_id: "org".into(),
                 user_id: "user".into(),
-                edge: None,
-                local_only: false,
             },
         )
         .unwrap();

@@ -79,10 +79,10 @@ final class IPadLayoutTests: XCTestCase {
         app.buttons["sidebar-settings"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         snapshot(app, "ipad-settings")
-        let signOut = app.staticTexts["Sign Out"].firstMatch
-        for _ in 0..<5 where !signOut.isHittable { app.swipeUp() }
-        signOut.tap()
-        XCTAssertTrue(app.staticTexts["Sign out?"].waitForExistence(timeout: 5), "sign-out sheet shows as a popover")
+        let leaveDemo = app.staticTexts["Leave Demo"].firstMatch
+        for _ in 0..<5 where !leaveDemo.isHittable { app.swipeUp() }
+        leaveDemo.tap()
+        XCTAssertTrue(app.staticTexts["Leave Demo?"].waitForExistence(timeout: 5), "leave-demo sheet shows as a popover")
         XCTAssertEqual(app.state, .runningForeground)
     }
 }

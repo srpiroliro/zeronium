@@ -557,10 +557,6 @@ impl DocsStore {
         self.outbox_changed.subscribe()
     }
 
-    pub(crate) fn note_sync_jobs_changed(&self) {
-        self.sync_jobs_changed.send_modify(|v| *v = v.wrapping_add(1));
-    }
-
     fn note_outbox_changed(&self, doc_id: &str) {
         {
             let mut docs = self
@@ -634,14 +630,6 @@ impl DocsStore {
         entries: &[(&str, &[u8], bool)],
     ) -> Result<(), StoreError> {
         store_blocking(|| self.enqueue_chat_outbox_entries_blocking(doc_id, entries))
-    }
-
-    #[cfg(feature = "mock-server")]
-    pub fn exec_sql_for_test(&self, sql: &str) -> Result<(), StoreError> {
-        store_blocking(|| {
-            self.conn().execute_batch(sql)?;
-            Ok(())
-        })
     }
 
     pub(crate) fn retry_conn<T>(

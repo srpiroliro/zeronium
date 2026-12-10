@@ -152,7 +152,6 @@ jobs:
         run: |
           app="$RUNNER_TEMP/Zeronium.xcarchive/Products/Applications/Zeronium.app"
           codesign --force --sign - --entitlements apps/ios/Zeronium.entitlements "$app"
-          codesign -d --entitlements :- "$app" | grep -q aps-environment
 
       - name: Upload to TestFlight
         run: |

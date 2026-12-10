@@ -15,9 +15,7 @@ local menu_specimen = ui.state("test_place_menu_specimen", false)
 local bare = ui.state("test_place_bare", false)
 local picture = ui.state("test_place_picture", "plate-1-night")
 local usage = ui.state("test_place_usage", { tokens = 408389, window = 1000000 } :: Composer.Usage?)
-local reach_default = ui.state("test_place_reach_default", "devices" :: string?)
 local fixed = ui.state("test_place_fixed", nil :: Composer.Fixed?)
-local reach_picked = ui.state("test_place_reach_picked", nil :: string?)
 
 ui.effect(function()
 	ui.theme.follow_system(false)
@@ -141,15 +139,8 @@ return ui.column {
 			checkout = ui.state("test_place_checkout", "worktree" :: string?),
 			branch = ui.state("test_place_branch", "zeronium/create-readme-update-for-onboarding" :: string?),
 			branches = BRANCHES,
-			reach = ui.state("test_place_reach", nil :: string?),
-			reach_default = function(): string?
-				return reach_default:get()
-			end,
 			branch_fixed = function(): Composer.Fixed?
 				return fixed:get()
-			end,
-			on_reach = function(r: string)
-				reach_picked:set(r)
 			end,
 			context = function(): number
 				local u = usage:get()

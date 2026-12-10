@@ -264,7 +264,7 @@ fn work_handed_over_shows_a_line_per_chat() {
 #[test]
 fn work_handed_over_says_how_each_chat_stands() {
     let dir = std::env::temp_dir().join(format!("zeronium-layout-demo-{}", std::process::id()));
-    let mut config = zeronium_client::ClientConfig::new("https://edge.invalid", &dir);
+    let mut config = zeronium_client::ClientConfig::new(&dir);
     config.device_id = "layout-test".into();
     let client = zeronium_client::Client::new(
         config,

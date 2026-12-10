@@ -24,7 +24,7 @@ foreach ($d in $data, $home_, "$home_\AppData\Roaming", "$home_\AppData\Local", 
 
 $vars = @{
   ZERONIUM_DATA_DIR = $data; ZERONIUM_IPC_PORT = "$Port"
-  ZERONIUM_EDGE_URL = "http://127.0.0.1:1"; ZERONIUM_DISABLE_NOTIFICATIONS = "1"; ZERONIUM_AUTO_UPDATE = "0"
+  ZERONIUM_DISABLE_NOTIFICATIONS = "1"
   ZERONIUM_NO_LOGIN_SHELL = "1"
   USERPROFILE = $home_; HOME = $home_
   APPDATA = "$home_\AppData\Roaming"; LOCALAPPDATA = "$home_\AppData\Local"

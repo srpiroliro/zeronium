@@ -48,13 +48,13 @@ end
 
 test("on the shelf it has its project's icon, and keeps it brought back", function()
 	local app = open(true)
-	expect(app:has(`{OLD} >> "A"`)).to_be(true)
+	expect(app:has(`{OLD} >> "Atlas"`)).to_be(true)
 	press(app, "Unarchive")
-	expect(app:has(`{OLD} >> "A"`)).to_be(true)
+	expect(app:has(`{OLD} >> "Atlas"`)).to_be(true)
 	app = open(false)
-	expect(app:has(`{OLD} >> "A"`)).to_be(true)
+	expect(app:has(`{OLD} >> "Atlas"`)).to_be(true)
 	press(app, "Unarchive")
-	expect(app:has(`{OLD} >> "A"`)).to_be(false)
+	expect(app:has(`{OLD} >> "Atlas"`)).to_be(false)
 end)
 
 test("on the shelf its second line says its project", function()

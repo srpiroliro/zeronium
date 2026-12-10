@@ -84,20 +84,20 @@ pub const MAX_SEND_BYTES: usize = 64 * 1024;
 pub const MAX_CALL_BYTES: usize = 1024 * 1024;
 pub const BUILTIN_AUTHOR: &str = "zeronium";
 
-fn check_real_file_typed(path: &Path) -> Result<(), zeronium_update::PackageVerifyError> {
+fn check_real_file_typed(path: &Path) -> Result<(), zeronium_launch::package::PackageVerifyError> {
     match std::fs::symlink_metadata(path) {
-        Ok(_) if zeronium_update::is_real_file(path) => Ok(()),
-        Ok(_) => Err(zeronium_update::PackageVerifyError::Integrity(format!(
+        Ok(_) if zeronium_launch::package::is_real_file(path) => Ok(()),
+        Ok(_) => Err(zeronium_launch::package::PackageVerifyError::Integrity(format!(
             "{} is not a real file",
             path.display()
         ))),
-        Err(err) if zeronium_update::is_transient_io_error(&err) => {
-            Err(zeronium_update::PackageVerifyError::Transient(format!(
+        Err(err) if zeronium_launch::package::is_transient_io_error(&err) => {
+            Err(zeronium_launch::package::PackageVerifyError::Transient(format!(
                 "{}: {err}",
                 path.display()
             )))
         }
-        Err(err) => Err(zeronium_update::PackageVerifyError::Integrity(format!(
+        Err(err) => Err(zeronium_launch::package::PackageVerifyError::Integrity(format!(
             "{}: {err}",
             path.display()
         ))),
@@ -171,67 +171,67 @@ pub(super) fn builtins_inventory_digest(
 /// binary before trusting any built-in plugin, then enforces per-file digest
 /// verification and fails closed on any mismatch.
 ///
-/// Returns a typed [`zeronium_update::PackageVerifyError`] distinguishing
+/// Returns a typed [`zeronium_launch::package::PackageVerifyError`] distinguishing
 /// confirmed tampering/corruption from transient OS read errors (e.g. Windows
 /// sharing violations or temporary permission locks).
 fn verify_packaged_builtin_package(
     resource_root: &Path,
     os: &str,
     engine_version: &str,
-) -> Result<BuiltinRoot, zeronium_update::PackageVerifyError> {
+) -> Result<BuiltinRoot, zeronium_launch::package::PackageVerifyError> {
     packaged_layout_matches_typed(resource_root, os, engine_version)?;
-    let Some(manifest) = zeronium_update::verify_packaged_resources(
+    let Some(manifest) = zeronium_launch::package::verify_packaged_resources(
         resource_root,
-        zeronium_update::ManifestPolicy::Required,
+        zeronium_launch::package::ManifestPolicy::Required,
     )?
     else {
-        return Err(zeronium_update::PackageVerifyError::Integrity(format!(
+        return Err(zeronium_launch::package::PackageVerifyError::Integrity(format!(
             "missing required {}",
-            zeronium_update::PACKAGE_MANIFEST_FILE
+            zeronium_launch::package::PACKAGE_MANIFEST_FILE
         )));
     };
     if manifest.engine_version.trim() != engine_version {
-        return Err(zeronium_update::PackageVerifyError::Integrity(format!(
+        return Err(zeronium_launch::package::PackageVerifyError::Integrity(format!(
             "package manifest engine_version {:?} does not match {engine_version:?}",
             manifest.engine_version.trim()
         )));
     }
     if EMBEDDED_BUILTIN_PLUGINS_DIGEST.is_empty() {
-        return Err(zeronium_update::PackageVerifyError::Integrity(
+        return Err(zeronium_launch::package::PackageVerifyError::Integrity(
             "engine binary lacks embedded built-in plugins digest".into(),
         ));
     }
     let manifest_builtins_digest = builtins_inventory_digest(&manifest.builtins_sha256);
     if manifest_builtins_digest != EMBEDDED_BUILTIN_PLUGINS_DIGEST {
-        return Err(zeronium_update::PackageVerifyError::Integrity(format!(
+        return Err(zeronium_launch::package::PackageVerifyError::Integrity(format!(
             "package manifest built-ins digest {manifest_builtins_digest} does not match embedded engine digest"
         )));
     }
     let candidate = resource_root.join("plugins-builtin");
     let canonical_root = std::fs::canonicalize(resource_root).map_err(|e| {
-        if zeronium_update::is_transient_io_error(&e) {
-            zeronium_update::PackageVerifyError::Transient(e.to_string())
+        if zeronium_launch::package::is_transient_io_error(&e) {
+            zeronium_launch::package::PackageVerifyError::Transient(e.to_string())
         } else {
-            zeronium_update::PackageVerifyError::Integrity(e.to_string())
+            zeronium_launch::package::PackageVerifyError::Integrity(e.to_string())
         }
     })?;
     let canonical_candidate = std::fs::canonicalize(&candidate).map_err(|e| {
-        if zeronium_update::is_transient_io_error(&e) {
-            zeronium_update::PackageVerifyError::Transient(e.to_string())
+        if zeronium_launch::package::is_transient_io_error(&e) {
+            zeronium_launch::package::PackageVerifyError::Transient(e.to_string())
         } else {
-            zeronium_update::PackageVerifyError::Integrity(e.to_string())
+            zeronium_launch::package::PackageVerifyError::Integrity(e.to_string())
         }
     })?;
     if !canonical_candidate.starts_with(&canonical_root) {
-        return Err(zeronium_update::PackageVerifyError::Integrity(
+        return Err(zeronium_launch::package::PackageVerifyError::Integrity(
             "plugins-builtin escapes packaged resource root".into(),
         ));
     }
     let dir_identity = snapshot::dir_identity_nofollow(&candidate).map_err(|e| {
-        if zeronium_update::is_transient_io_error(&e) {
-            zeronium_update::PackageVerifyError::Transient(e.to_string())
+        if zeronium_launch::package::is_transient_io_error(&e) {
+            zeronium_launch::package::PackageVerifyError::Transient(e.to_string())
         } else {
-            zeronium_update::PackageVerifyError::Integrity(e.to_string())
+            zeronium_launch::package::PackageVerifyError::Integrity(e.to_string())
         }
     })?;
     let allowlist: HashSet<String> = manifest.builtins.keys().cloned().collect();
@@ -253,7 +253,7 @@ fn verify_packaged_builtin_package(
             .get(manifest::MANIFEST_FILE)
             .cloned()
             .ok_or_else(|| {
-                zeronium_update::PackageVerifyError::Integrity(format!(
+                zeronium_launch::package::PackageVerifyError::Integrity(format!(
                     "package manifest missing digest for {id}/{}",
                     manifest::MANIFEST_FILE
                 ))
@@ -306,7 +306,7 @@ fn detect_bundled_install_for(
             if !bundle.extension().is_some_and(|e| e == "app") {
                 return None;
             }
-            if !zeronium_update::is_real_file(&macos.join("zeronium")) {
+            if !zeronium_launch::package::is_real_file(&macos.join("zeronium")) {
                 return None;
             }
             let resource_root = contents.join("Resources");
@@ -332,9 +332,7 @@ fn detect_bundled_install_for(
                 return None;
             }
             let install_dir = beta_dir.parent()?;
-            if !zeronium_update::is_real_file(&install_dir.join("zeronium.exe"))
-                || !zeronium_update::is_real_file(&install_dir.join("zeronium-update.json"))
-            {
+            if !zeronium_launch::package::is_real_file(&install_dir.join("zeronium.exe")) {
                 return None;
             }
             Some(BundledInstallSpec {
@@ -349,9 +347,9 @@ fn detect_bundled_install_for(
                 return None;
             }
             let dir = exe.parent()?;
-            let has_explicit_marker = zeronium_update::is_real_file(&dir.join("zgx-package"));
-            let has_desktop_markers = zeronium_update::is_real_file(&dir.join("zeronium"))
-                && zeronium_update::is_real_file(&dir.join("zeronium.desktop"));
+            let has_explicit_marker = zeronium_launch::package::is_real_file(&dir.join("zgx-package"));
+            let has_desktop_markers = zeronium_launch::package::is_real_file(&dir.join("zeronium"))
+                && zeronium_launch::package::is_real_file(&dir.join("zeronium.desktop"));
             // Distinguish zgx Linux desktop packages from legacy (non-zgx)
             // Linux packages built without `ZGX_VERSION`, which also ship
             // `zeronium`, `zeronium-engine`, and `zeronium.desktop` but no zgx assets.
@@ -361,7 +359,7 @@ fn detect_bundled_install_for(
             // integrity failure rather than falling back to non-packaged mode.
             let has_zgx_assets = dir.join("ui").exists()
                 || dir.join("plugins-builtin").exists()
-                || dir.join(zeronium_update::PACKAGE_MANIFEST_FILE).exists();
+                || dir.join(zeronium_launch::package::PACKAGE_MANIFEST_FILE).exists();
             if !(has_explicit_marker || (has_desktop_markers && has_zgx_assets)) {
                 return None;
             }
@@ -399,45 +397,45 @@ fn packaged_layout_matches_typed(
     resource_root: &Path,
     os: &str,
     engine_version: &str,
-) -> Result<(), zeronium_update::PackageVerifyError> {
+) -> Result<(), zeronium_launch::package::PackageVerifyError> {
     match os {
         "macos" => {
             let Some("Resources") = resource_root.file_name().and_then(|n| n.to_str()) else {
-                return Err(zeronium_update::PackageVerifyError::Integrity(
+                return Err(zeronium_launch::package::PackageVerifyError::Integrity(
                     "macOS resource root must be Contents/Resources".into(),
                 ));
             };
             let Some(contents) = resource_root.parent() else {
-                return Err(zeronium_update::PackageVerifyError::Integrity(
+                return Err(zeronium_launch::package::PackageVerifyError::Integrity(
                     "macOS resource root has no Contents parent".into(),
                 ));
             };
             if contents.file_name().and_then(|n| n.to_str()) != Some("Contents") {
-                return Err(zeronium_update::PackageVerifyError::Integrity(
+                return Err(zeronium_launch::package::PackageVerifyError::Integrity(
                     "macOS resource root parent must be Contents".into(),
                 ));
             }
             let Some(bundle) = contents.parent() else {
-                return Err(zeronium_update::PackageVerifyError::Integrity(
+                return Err(zeronium_launch::package::PackageVerifyError::Integrity(
                     "macOS Contents has no .app bundle".into(),
                 ));
             };
             if !bundle.extension().is_some_and(|e| e == "app") {
-                return Err(zeronium_update::PackageVerifyError::Integrity(
+                return Err(zeronium_launch::package::PackageVerifyError::Integrity(
                     "macOS bundle must end in .app".into(),
                 ));
             }
             check_real_file_typed(&contents.join("MacOS").join("zeronium"))?;
-            match zeronium_update::bundle_engine_version_checked(bundle)? {
+            match zeronium_launch::package::bundle_engine_version_checked(bundle)? {
                 Some(ver) if ver.trim() == engine_version => Ok(()),
-                _ => Err(zeronium_update::PackageVerifyError::Integrity(
+                _ => Err(zeronium_launch::package::PackageVerifyError::Integrity(
                     "macOS Info.plist engine version does not match".into(),
                 )),
             }
         }
         "windows" => {
             let Some(beta_dir) = resource_root.parent() else {
-                return Err(zeronium_update::PackageVerifyError::Integrity(
+                return Err(zeronium_launch::package::PackageVerifyError::Integrity(
                     "Windows version folder has no beta parent".into(),
                 ));
             };
@@ -445,17 +443,16 @@ fn packaged_layout_matches_typed(
                 .file_name()
                 .is_some_and(|n| n.eq_ignore_ascii_case("beta"))
             {
-                return Err(zeronium_update::PackageVerifyError::Integrity(
+                return Err(zeronium_launch::package::PackageVerifyError::Integrity(
                     "Windows resource root parent must be beta".into(),
                 ));
             }
             let Some(install_dir) = beta_dir.parent() else {
-                return Err(zeronium_update::PackageVerifyError::Integrity(
+                return Err(zeronium_launch::package::PackageVerifyError::Integrity(
                     "Windows beta folder has no install root".into(),
                 ));
             };
             check_real_file_typed(&install_dir.join("zeronium.exe"))?;
-            check_real_file_typed(&install_dir.join("zeronium-update.json"))?;
             check_real_file_typed(&resource_root.join("engine").join("zeronium.exe"))?;
             Ok(())
         }
@@ -510,7 +507,7 @@ fn resolve_builtin_registration(
     bundled_package: Option<&BuiltinRoot>,
     existing_packaged: Option<&PackagedBuiltinSpec>,
 ) -> Result<BuiltinRoot, String> {
-    if !dir.is_absolute() || !zeronium_update::is_real_dir(dir) {
+    if !dir.is_absolute() || !zeronium_launch::package::is_real_dir(dir) {
         return Err("Zeronium's own plugins: that isn't a real folder".into());
     }
     if dev_mode {
@@ -585,7 +582,7 @@ fn resolve_builtin_registration(
     let resource_root = dir
         .parent()
         .ok_or_else(|| "Zeronium's own plugins: packaged folder has no resource root".to_string())?;
-    match zeronium_update::read_package_manifest_checked(resource_root) {
+    match zeronium_launch::package::read_package_manifest_checked(resource_root) {
         Ok(Some(_)) => {}
         Ok(None) | Err(_) => {
             return Err("Zeronium's own plugins: package manifest is missing or invalid".into());
@@ -616,7 +613,7 @@ fn discover_bundled_install() -> (Option<BundledInstallSpec>, Option<BuiltinRoot
     let Some(install) = detect_bundled_install_for(
         &canonical,
         std::env::consts::OS,
-        zeronium_update::current_version(),
+        zeronium_launch::current_version(),
     ) else {
         return (None, None);
     };
@@ -1451,7 +1448,7 @@ fn sign_folder_in_pinned_dir(
     dir.write_regular_in_root_io(MANIFEST_FILE, &bytes)
         .map_err(|err| {
             let msg = format!("Couldn't write its zeronium-plugin.json: {err}");
-            if zeronium_update::is_transient_io_error(&err) {
+            if zeronium_launch::package::is_transient_io_error(&err) {
                 SignPinnedError::Transient(msg)
             } else {
                 SignPinnedError::Permanent(msg)
@@ -1647,7 +1644,7 @@ impl Plugins {
             initial_reserved_builtins.extend(spec.allowlist.iter().cloned());
         } else if bundled_install.is_some() {
             initial_reserved_builtins.extend(
-                zeronium_update::REQUIRED_BUILTIN_PLUGINS
+                zeronium_launch::package::REQUIRED_BUILTIN_PLUGINS
                     .iter()
                     .map(|id| (*id).to_owned()),
             );
@@ -1805,10 +1802,6 @@ impl Plugins {
 
     pub fn set_links(&self, links: Arc<zeronium_rpc::LinkCache>) {
         *lock(&self.inner.links) = Some(links);
-    }
-
-    pub fn attach_auth(&self, _auth: crate::Auth) {
-        // Zeronium runs local-first without an upstream Edge key directory (DIV-002).
     }
 
     fn account(&self) -> Option<String> {
@@ -2807,10 +2800,10 @@ impl Plugins {
                     }
                     builtin_root = slot.clone();
                 }
-                Err(zeronium_update::PackageVerifyError::Transient(msg)) => {
+                Err(zeronium_launch::package::PackageVerifyError::Transient(msg)) => {
                     startup_install_err = Some(BuiltinScanError::Transient(msg));
                 }
-                Err(zeronium_update::PackageVerifyError::Integrity(msg)) => {
+                Err(zeronium_launch::package::PackageVerifyError::Integrity(msg)) => {
                     startup_install_err = Some(BuiltinScanError::Integrity(msg));
                 }
             }
@@ -2830,7 +2823,7 @@ impl Plugins {
                             }
                             Err(err)
                                 if err.kind() == std::io::ErrorKind::NotFound
-                                    || zeronium_update::is_transient_io_error(&err) =>
+                                    || zeronium_launch::package::is_transient_io_error(&err) =>
                             {
                                 return Err(BuiltinScanError::Transient(err.to_string()));
                             }
@@ -2846,10 +2839,10 @@ impl Plugins {
                             &spec.engine_version,
                         ) {
                             return Err(match err {
-                                zeronium_update::PackageVerifyError::Transient(msg) => {
+                                zeronium_launch::package::PackageVerifyError::Transient(msg) => {
                                     BuiltinScanError::Transient(msg)
                                 }
-                                zeronium_update::PackageVerifyError::Integrity(msg) => {
+                                zeronium_launch::package::PackageVerifyError::Integrity(msg) => {
                                     BuiltinScanError::Integrity(msg)
                                 }
                             });
@@ -2860,10 +2853,10 @@ impl Plugins {
                             &spec.engine_version,
                         ) {
                             Ok(v) => v,
-                            Err(zeronium_update::PackageVerifyError::Transient(msg)) => {
+                            Err(zeronium_launch::package::PackageVerifyError::Transient(msg)) => {
                                 return Err(BuiltinScanError::Transient(msg));
                             }
-                            Err(zeronium_update::PackageVerifyError::Integrity(msg)) => {
+                            Err(zeronium_launch::package::PackageVerifyError::Integrity(msg)) => {
                                 return Err(BuiltinScanError::Integrity(msg));
                             }
                         };
@@ -2888,14 +2881,14 @@ impl Plugins {
                                 )));
                             }
                             match std::fs::symlink_metadata(d) {
-                                Ok(_) if zeronium_update::is_real_dir(d) => {}
+                                Ok(_) if zeronium_launch::package::is_real_dir(d) => {}
                                 Ok(_) => {
                                     return Err(BuiltinScanError::Integrity(format!(
                                         "linked or non-directory entry in packaged plugins-builtin: {}",
                                         d.display()
                                     )));
                                 }
-                                Err(err) if zeronium_update::is_transient_io_error(&err) => {
+                                Err(err) if zeronium_launch::package::is_transient_io_error(&err) => {
                                     return Err(BuiltinScanError::Transient(err.to_string()));
                                 }
                                 Err(err) => {
@@ -3113,7 +3106,7 @@ impl Plugins {
             reserved_builtin_ids.extend(spec.allowlist.iter().cloned());
         } else if self.inner.bundled_install.is_some() {
             reserved_builtin_ids.extend(
-                zeronium_update::REQUIRED_BUILTIN_PLUGINS
+                zeronium_launch::package::REQUIRED_BUILTIN_PLUGINS
                     .iter()
                     .map(|id| (*id).to_owned()),
             );
@@ -3185,7 +3178,7 @@ impl Plugins {
                                     && inspected.files == *expected_file_hashes
                             },
                         );
-                        if !zeronium_update::is_real_dir(&inspected.dir) || !files_ok || !digests_ok {
+                        if !zeronium_launch::package::is_real_dir(&inspected.dir) || !files_ok || !digests_ok {
                             tracing::warn!(
                                 plugin = %inspected.folder,
                                 "plugins: packaged built-in inspection did not match registered inventory or digests; rejecting built-in scan"
@@ -3915,7 +3908,7 @@ impl Plugins {
         if !self.try_reload_unreadable_state_locked(&io) {
             return Err(failed(STATE_UNREADABLE_ERROR));
         }
-        if zeronium_update::is_real_dir(&self.inner.plugins_dir) {
+        if zeronium_launch::package::is_real_dir(&self.inner.plugins_dir) {
             self.inner.user_root_initialized.store(true, Ordering::SeqCst);
             return Ok(());
         }
@@ -3942,7 +3935,7 @@ impl Plugins {
         if !self.try_reload_unreadable_state_locked(&io) {
             return Err(failed(STATE_UNREADABLE_ERROR));
         }
-        if zeronium_update::is_real_dir(&self.inner.plugins_dir) {
+        if zeronium_launch::package::is_real_dir(&self.inner.plugins_dir) {
             self.inner.user_root_initialized.store(true, Ordering::SeqCst);
             return Ok(());
         }
@@ -4142,7 +4135,7 @@ impl Plugins {
             let root = snapshot::PinnedRoot::open_existing(&self.inner.plugins_dir).map_err(|err| {
                 if err.kind() == std::io::ErrorKind::NotFound {
                     PinnedUserRootError::NotFound
-                } else if zeronium_update::is_transient_io_error(&err) {
+                } else if zeronium_launch::package::is_transient_io_error(&err) {
                     PinnedUserRootError::Transient(err.to_string())
                 } else {
                     PinnedUserRootError::Invalid(err.to_string())
@@ -5546,7 +5539,7 @@ impl Plugins {
                             dev,
                             allow_dev,
                             std::env::consts::OS,
-                            zeronium_update::current_version(),
+                            zeronium_launch::current_version(),
                             bundled_install.as_ref(),
                             bundled_package.as_ref(),
                             existing_packaged.as_ref(),
@@ -5696,7 +5689,7 @@ impl Plugins {
                 if !builtin {
                     self.ensure_state_readable()?;
                 }
-                if !zeronium_update::is_real_dir(&self.inner.plugins_dir) {
+                if !zeronium_launch::package::is_real_dir(&self.inner.plugins_dir) {
                     return Err(failed(PLUGINS_ROOT_UNAVAILABLE_ERROR));
                 }
                 let removed = self.inner.plugins_dir.join(REMOVED_DIR);
@@ -5704,7 +5697,7 @@ impl Plugins {
                     Ok(()) => {}
                     Err(err)
                         if err.kind() == std::io::ErrorKind::AlreadyExists
-                            && zeronium_update::is_real_dir(&removed) => {}
+                            && zeronium_launch::package::is_real_dir(&removed) => {}
                     Err(_) => return Err(failed("Couldn't remove it")),
                 }
                 std::fs::rename(&dir, removed.join(format!("{}-{}", p.id, now_secs())))

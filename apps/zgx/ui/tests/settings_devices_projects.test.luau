@@ -5,7 +5,6 @@ local function open(page: string, before: { string }?): any
 	local app = mount("shell_fixture.luau")
 	app:resize(1200, 900)
 	app:frames(30)
-	app:command("settings_stub.sign_in")
 	for _, c in before or {} do
 		app:command(c)
 	end

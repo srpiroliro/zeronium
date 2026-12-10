@@ -54,9 +54,6 @@ where
 pub struct Engine {
     config: Result<Config, manager::Refusal>,
     rpc: RefCell<Option<Rpc>>,
-    scope: RefCell<Option<String>>,
-    signed_in: Cell<bool>,
-    restarting: Cell<bool>,
     listeners: RefCell<Vec<Listener>>,
     answered: Cell<bool>,
     down_since: Cell<Instant>,
@@ -108,8 +105,7 @@ impl Drop for Supervising {
 
 impl Engine {
     fn new() -> Self {
-        let account = crate::auth::endpoint();
-        let config = Config::from_env(&account.edge, &account.client, account.port);
+        let config = Config::from_env();
         match &config {
             Ok(config) => eprintln!("zeronium-zgx: engine: {}", config.describe()),
             Err(why) => eprintln!("zeronium-zgx: engine: refused ({why}); nothing that needs it works"),
@@ -117,9 +113,6 @@ impl Engine {
         Self {
             config,
             rpc: RefCell::default(),
-            scope: RefCell::default(),
-            signed_in: Cell::new(false),
-            restarting: Cell::new(false),
             listeners: RefCell::default(),
             answered: Cell::new(false),
             down_since: Cell::new(Instant::now()),
@@ -229,46 +222,6 @@ impl Engine {
         rpc.call(method, params).await
     }
 
-    pub fn session(&self, signed_in: bool) {
-        self.signed_in.set(signed_in);
-        self.follow_session();
-    }
-
-    pub fn keeps_chats_local(&self) -> bool {
-        self.data_dir().is_some_and(|dir| zeronium_proto::keeps_chats_local(&dir))
-    }
-
-    pub fn keep_chats_local(&self, on: bool) -> Result<(), String> {
-        let dir = self.data_dir().ok_or("offline")?;
-        zeronium_proto::set_keep_chats_local(&dir, on).map_err(|error| error.to_string())?;
-        self.follow_session();
-        Ok(())
-    }
-
-    fn follow_session(&self) {
-        let scope = self.scope.borrow().clone();
-        let keep_local = self.keeps_chats_local();
-        if self.restarting.get() || !manager::needs_restart(scope.as_deref(), self.signed_in.get(), keep_local) {
-            return;
-        }
-        let Some(rpc) = self.rpc.borrow().clone() else {
-            return;
-        };
-        self.restarting.set(true);
-        if keep_local {
-            eprintln!("zeronium-zgx: engine: chats kept on this device; starting it again on the local workspace");
-        } else {
-            eprintln!("zeronium-zgx: engine: signed in on a local workspace; starting it again to sync");
-        }
-        self.spawn(async move {
-            if let Err(error) = rpc.call("StopEngine", json!({})).await
-                && error != "closed"
-            {
-                eprintln!("zeronium-zgx: engine: didn't stop: {error}");
-            }
-        });
-    }
-
     async fn supervise(self: Rc<Self>) {
         let _supervising = Supervising(self.clone());
         let Ok(config) = &self.config else {
@@ -294,15 +247,6 @@ impl Engine {
                     self.answered.set(true);
                     eprintln!("zeronium-zgx: engine: connected");
                     *self.rpc.borrow_mut() = Some(rpc.clone());
-                    self.scope.borrow_mut().take();
-                    self.restarting.set(false);
-                    let (me, info) = (self.clone(), rpc.clone());
-                    self.spawn(async move {
-                        if let Ok(answer) = info.call("EngineInfo", json!({})).await {
-                            *me.scope.borrow_mut() = answer["workspaceScope"].as_str().map(Into::into);
-                            me.follow_session();
-                        }
-                    });
                     let listeners = self.listeners.borrow().clone();
                     for listener in listeners {
                         listener(&rpc);

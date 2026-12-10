@@ -234,17 +234,6 @@ fn a_row_leaving_the_outbox_is_the_queues_to_show() {
 }
 
 #[test]
-fn only_a_cloud_chat_on_an_engine_that_knows_the_store_goes_through_it() {
-    let knows = json!(["message-queue-v1", "attachment-store-v1"]);
-    let older = json!(["message-queue-v1"]);
-    assert!(store_takes_files(Some("cloud-machine"), &knows));
-    assert!(!store_takes_files(Some("cloud-machine"), &older));
-    assert!(!store_takes_files(Some("cloud-machine"), &Json::Null));
-    assert!(!store_takes_files(Some("desktop-at-home"), &knows));
-    assert!(!store_takes_files(None, &knows));
-}
-
-#[test]
 fn a_stored_file_is_named_the_way_the_engine_resolves_it() {
     let (reference, transfer) = stored_file("u1", "/Users/me/shots/a b.png");
     assert_eq!(reference, "pending://u1/a b.png");

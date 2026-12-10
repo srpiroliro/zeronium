@@ -1,15 +1,12 @@
--- Where a new chat works, as the shipping app's new-chat location picker has it (crates/ui pickers.rs, composer.rs; crates/proto view.rs `checkout_plan`): the dev
+-- Where a new chat works: the device, project, checkout mode, and branch.
 
 local sessions = require("@account/sessions")
-local cloud = require("@account/cloud")
 local route = require("@app/screens/shell/route")
-local cloud_projects = require("@app/screens/shell/cloud_projects")
 local store = require("@app/screens/chat/store")
 
 local M = {}
 
 M.NO_PROJECT = "none"
-M.CLOUD = "cloud"
 local ONLINE_WINDOW = 70
 
 M.remembered = ui.persist("chat_where", {
@@ -33,7 +30,6 @@ export type Plan = {
 	branch: string?,
 	cwd: string?,
 	worktree: boolean,
-	cloud: boolean?,
 }
 
 local function ago(seconds: number): string
@@ -96,36 +92,14 @@ function M.bind(c: Choices)
 		end
 		return nil
 	end
-	local function lives_on_cloud(p: sessions.Project?): boolean
-		return p ~= nil and string.sub(p.device, 1, 6) == "cloud-"
-	end
-	local function cloud_repo(p: sessions.Project?): cloud.Repo?
-		if not p then
-			return nil
-		end
-		local found = cloud.reaches(p.github)
-		if not found and lives_on_cloud(p) and p.github and cloud.on() then
-			return { name = p.github :: string, private = false, pushed = 0 }
-		end
-		return found
-	end
-	local function on_cloud(): boolean
-		return c.device:get() == M.CLOUD
-	end
 	local function on_device(device: string?): { sessions.Project }
 		local out = {}
 		for _, p in sessions.projects:get() do
-			if if device == M.CLOUD then cloud_repo(p) ~= nil else p.device == device then
+			if p.device == device then
 				table.insert(out, p)
 			end
 		end
 		return out
-	end
-	local function cloud_offered(): boolean
-		if not cloud.on() then
-			return false
-		end
-		return #on_device(M.CLOUD) > 0
 	end
 
 	local devices = ui.computed(function(): { any }
@@ -144,9 +118,6 @@ function M.bind(c: Choices)
 					else ui.t("chat.where.device.offline"):get(),
 			})
 		end
-		if cloud_offered() then
-			table.insert(out, { value = M.CLOUD, label = "Cloud", cloud = true })
-		end
 		return out
 	end)
 
@@ -154,36 +125,7 @@ function M.bind(c: Choices)
 		local out = {}
 		local chosen = c.project:get()
 		local list = on_device(c.device:get())
-		local copies: { [string]: { sessions.Project } } = {}
-		if c.device:get() == M.CLOUD then
-			for _, p in list do
-				if lives_on_cloud(p) then
-					local key = cloud_projects.key(p)
-					copies[key] = copies[key] or {}
-					table.insert(copies[key], p)
-				end
-			end
-		end
-		local listed: { [string]: boolean } = {}
 		for _, p in list do
-			local key = if lives_on_cloud(p) then cloud_projects.key(p) else nil
-			local group = if key then copies[key] else nil
-			if group then
-				if listed[key :: string] then
-					continue
-				end
-				listed[key :: string] = true
-				local lead = cloud_projects.lead(group)
-				local value = lead.id
-				for _, q in group do
-					if q.id == chosen then
-						value = q.id
-					end
-				end
-				local l = route.look(lead.id) or { hue = route.hue(lead.id) }
-				table.insert(out, { value = value, label = lead.name, hue = l.hue, src = l.src, emoji = l.emoji, project = lead.id, plain = not lead.git or nil })
-				continue
-			end
 			local l = route.look(p.id) or { hue = route.hue(p.id) }
 			table.insert(out, { value = p.id, label = p.name, hue = l.hue, src = l.src, emoji = l.emoji, project = p.id, plain = not p.git or nil })
 		end
@@ -213,26 +155,8 @@ function M.bind(c: Choices)
 			return
 		end
 		local p = project_row(c.project:get())
-		if lives_on_cloud(p) then
-			if cloud_repo(p) and c.device:peek() ~= M.CLOUD then
-				c.device:set(M.CLOUD)
-			end
-			return
-		end
-		if c.device:peek() == M.CLOUD and cloud_repo(p) then
-			return
-		end
 		if p and p.device ~= c.device:peek() and device_row(p.device) then
 			c.device:set(p.device)
-		end
-	end)
-	ui.effect(function()
-		if not c.active() or not on_cloud() or cloud.now:get().phase ~= "ready" then
-			return
-		end
-		if not cloud_offered() then
-			local p = project_row(c.project:peek())
-			c.device:set(if p and device_row(p.device) then p.device else sessions.now:peek().here)
 		end
 	end)
 	ui.effect(function()
@@ -240,7 +164,7 @@ function M.bind(c: Choices)
 			return
 		end
 		local d = c.device:get()
-		if d and (device_row(d) or d == M.CLOUD) then
+		if d and device_row(d) then
 			return
 		end
 		local last = M.remembered:peek().device
@@ -261,7 +185,7 @@ function M.bind(c: Choices)
 		local here = on_device(d)
 		local function there(id: string?): boolean
 			if id == M.NO_PROJECT then
-				return d ~= M.CLOUD
+				return true
 			end
 			for _, p in here do
 				if p.id == id then
@@ -308,14 +232,6 @@ function M.bind(c: Choices)
 			return
 		end
 		local r = M.remembered:peek()
-		if d == M.CLOUD then
-			if p and p ~= M.NO_PROJECT and project_row(p) and r.projects[M.CLOUD] ~= p then
-				local next = table.clone(r.projects)
-				next[M.CLOUD] = p
-				M.remembered:set { device = r.device, projects = next }
-			end
-			return
-		end
 		if not device_row(d) then
 			return
 		end
@@ -347,26 +263,6 @@ function M.bind(c: Choices)
 			end
 		end
 		local p = project_row(id)
-		local repo = if on_cloud() then cloud_repo(p) else nil
-		if p and repo then
-			local key = `cloud|{repo.name}`
-			local was = refs:peek()
-			if was.key == key and (was.state == "ready" or was.state == "error" or (was.state == "loading" and asked == key)) then
-				return
-			end
-			asked = key
-			refs:set { key = key, state = "loading", list = {} }
-			cloud.branches(repo.name, repo.branch):after(function(list: any)
-				if refs:peek().key == key then
-					refs:set { key = key, state = "ready", list = list or {} }
-				end
-			end, function()
-				if refs:peek().key == key then
-					refs:set { key = key, state = "error", list = {} }
-				end
-			end)
-			return
-		end
 		if not p or not p.git then
 			if refs:peek().key ~= "" then
 				refs:set { key = "", state = "idle", list = {} }
@@ -434,7 +330,7 @@ function M.bind(c: Choices)
 					label = ref.name,
 					icon = "git-branch",
 					tag = if ref.current
-						then ui.t(if on_cloud() then "chat.where.branch.default" else "chat.where.branch.current"):get()
+						then ui.t("chat.where.branch.current"):get()
 						elseif ref.worktree then ui.t("chat.where.branch.worktree"):get()
 						else nil,
 				})
@@ -451,9 +347,6 @@ function M.bind(c: Choices)
 		elseif r.state == "away" then
 			return { title = ui.t("chat.where.branches_empty.offline"), hint = ui.t("chat.where.branches_empty.offline_hint") }
 		elseif r.state == "error" then
-			if on_cloud() then
-				return { title = ui.t("chat.where.branches_empty.error"), hint = ui.t("chat.where.branches_empty.error_cloud_hint") }
-			end
 			return { title = ui.t("chat.where.branches_empty.error"), hint = ui.t("chat.where.branches_empty.error_hint") }
 		end
 		return { title = ui.t("chat.where.branches_empty.none"), hint = ui.t("chat.where.branches_empty.none_hint") }
@@ -470,9 +363,6 @@ function M.bind(c: Choices)
 				return ui.t("chat.where.blocked.project_gone"):get()
 			end
 		end
-		if on_cloud() and (id == nil or id == M.NO_PROJECT) then
-			return ui.t("chat.where.blocked.cloud_needs_project"):get()
-		end
 		return nil
 	end)
 	local function plan(): Plan
@@ -481,9 +371,6 @@ function M.bind(c: Choices)
 			return { project = nil, device = c.device:peek(), branch = nil, cwd = nil, worktree = false }
 		end
 		local name = c.branch:peek()
-		if c.device:peek() == M.CLOUD and cloud_repo(p) then
-			return { project = p.id, device = nil, branch = name, cwd = nil, worktree = false, cloud = true }
-		end
 		if c.checkout:peek() == "worktree" and p.git then
 			return { project = p.id, device = p.device, branch = name, cwd = p.path, worktree = true }
 		end

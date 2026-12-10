@@ -197,7 +197,6 @@ mod tests {
             dir.path(),
             Arc::new(crate::HarnessRegistry::new()),
             zeronium_proto::HarnessId::Mock,
-            None,
         )
         .unwrap();
         let published = |core: &crate::EngineCore| {

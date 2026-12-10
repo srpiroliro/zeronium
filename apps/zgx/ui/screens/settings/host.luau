@@ -1,4 +1,4 @@
--- Settings' calls to the host (src/settings.rs, src/auth.rs, src/agents.rs), through one place, so a fixture can answer them as the host would (ui/settings_stub.l
+-- Settings' calls to the host (src/settings.rs, src/agents.rs), through one place, so a fixture can answer them as the host would (ui/settings_stub.luau).
 
 local M = {}
 

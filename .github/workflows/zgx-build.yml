@@ -11,10 +11,6 @@ on:
         description: Which to build.
         type: string
         default: macos linux windows
-      windows-feed:
-        description: zeronium-update.json's releases_url for Windows installs.
-        type: string
-        required: true
 
 permissions:
   contents: read
@@ -219,12 +215,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'the engine failed to build' }
           "ZGX_ENGINE=$((Resolve-Path -LiteralPath './target/release/zeronium.exe').Path)" >> $env:GITHUB_ENV
       - name: package installer and portable app
-        env:
-          FEED: ${{ inputs.windows-feed }}
-        run: ./scripts/package-windows.ps1 -ReleasesUrl $env:FEED -ZgxVersion $env:ZGX_VERSION -ZgxEngine $env:ZGX_ENGINE
+        run: ./scripts/package-windows.ps1 -ZgxVersion $env:ZGX_VERSION -ZgxEngine $env:ZGX_ENGINE
       - name: inspect the package
-        env:
-          FEED: ${{ inputs.windows-feed }}
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'unpacked'
           Expand-Archive -LiteralPath "target/package/zeronium-$env:ZGX_VERSION-windows-x86_64.zip" -DestinationPath $dir
@@ -234,12 +226,10 @@ jobs:
           $files = "$dir/beta/$env:ZGX_VERSION"
           $engine = (& "$files/engine/zeronium.exe" --version | Out-String).Trim()
           if ($engine -ne "zeronium $env:ZGX_VERSION") { throw "the engine says '$engine'" }
-          foreach ($path in @("$files/ui/app.luau", "$files/plugins-builtin", "$dir/zeronium-update.json")) {
+          foreach ($path in @("$files/ui/app.luau", "$files/plugins-builtin")) {
             if (-not (Test-Path -LiteralPath $path)) { throw "no $path in the package" }
           }
           if (Test-Path -LiteralPath "$files/ui/tests") { throw 'the tests are in the package' }
-          $feed = (Get-Content -Raw "$dir/zeronium-update.json" | ConvertFrom-Json).releases_url
-          if ($feed -ne $env:FEED) { throw "the feed is $feed" }
           $standalone = "target/package/zeronium-$env:ZGX_VERSION-windows-x86_64.exe"
           if (-not $beta) {
             if ((Get-FileHash $standalone).Hash -ne (Get-FileHash "$dir/zeronium.exe").Hash) { throw 'the standalone .exe is not the zip''s' }

@@ -199,7 +199,7 @@ fn assemble(dir: &Path, stage: &Arc<Stage>, parent_persistent: bool) -> EngineCo
             stage: stage.clone(),
         }));
     }
-    let core = EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None).unwrap();
+    let core = EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock).unwrap();
     core.sessions.delegations().set_timing(fast());
     core.sessions.set_no_ipc_port();
     core

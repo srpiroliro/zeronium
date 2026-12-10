@@ -26,7 +26,7 @@
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>sh.zeronium.ios.auth</string>
+			<string>sh.zeronium.ios</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>zeronium</string>
@@ -63,7 +63,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Take photos to attach to messages.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Terminals connect straight to your computer on the same network, so typing shows up without a round trip through the cloud.</string>
+	<string>Connect directly to your paired computers on the local network.</string>
 	<key>UILaunchScreen</key>
 	<dict>
 		<key>UIColorName</key>

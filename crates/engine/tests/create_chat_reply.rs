@@ -14,7 +14,6 @@ async fn a_chat_made_in_a_project_names_the_projects_device() {
         &tmp.path().join("data"),
         Arc::new(HarnessRegistry::new()),
         HarnessId::Mock,
-        None,
     )
     .expect("engine core assembles");
     let rpc = zeronium_rpc::memory_client(core.rpc_service());
@@ -45,7 +44,6 @@ async fn a_chat_made_on_a_device_names_it() {
         &tmp.path().join("data"),
         Arc::new(HarnessRegistry::new()),
         HarnessId::Mock,
-        None,
     )
     .expect("engine core assembles");
     let rpc = zeronium_rpc::memory_client(core.rpc_service());

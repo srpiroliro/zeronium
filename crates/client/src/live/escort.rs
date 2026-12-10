@@ -20,10 +20,6 @@ pub(crate) struct StashMeta {
     pub host_device_id: String,
     pub name: String,
     pub created_at_ms: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message_id: Option<String>,
-    #[serde(default)]
-    pub via_store: bool,
 }
 
 pub(crate) struct Escorts {
@@ -68,67 +64,6 @@ impl Escorts {
         Some((meta, bytes))
     }
 
-    fn load_meta(&self, upload_id: &str) -> Option<StashMeta> {
-        serde_json::from_slice(&std::fs::read(self.meta(upload_id)).ok()?).ok()
-    }
-
-    pub(crate) fn keep_for(&self, upload_id: &str, message_id: &str) {
-        let Some(mut meta) = self.load_meta(upload_id) else {
-            return;
-        };
-        meta.message_id = Some(message_id.to_owned());
-        if let Err(err) = std::fs::write(
-            self.meta(upload_id),
-            serde_json::to_vec(&meta).unwrap_or_default(),
-        ) {
-            tracing::warn!(upload = %upload_id, %err, "attachment stash not updated");
-        }
-    }
-
-    pub(crate) fn kept_for_chat(&self, chat_id: &str) -> Vec<(String, String)> {
-        let Ok(entries) = std::fs::read_dir(&self.dir) else {
-            return Vec::new();
-        };
-        entries
-            .filter_map(|e| e.ok())
-            .filter_map(|e| {
-                let name = e.file_name().to_string_lossy().into_owned();
-                let id = name.strip_suffix(".json")?.to_owned();
-                let meta = self.load_meta(&id)?;
-                (meta.chat_id == chat_id && meta.via_store)
-                    .then_some(meta.message_id)
-                    .flatten()
-                    .map(|message| (message, id))
-            })
-            .collect()
-    }
-
-    pub(crate) fn remove_stored(&self, upload_id: &str) {
-        if self.load_meta(upload_id).is_some_and(|meta| meta.via_store) {
-            self.remove(upload_id);
-        }
-    }
-
-    pub(crate) fn stored(&self, upload_id: &str) -> bool {
-        self.load_meta(upload_id).is_some_and(|meta| meta.via_store)
-    }
-
-    pub(crate) fn send_by_peer(&self, inner: &Arc<ClientInner>, upload_id: &str) {
-        let Some(mut meta) = self.load_meta(upload_id) else {
-            return;
-        };
-        meta.via_store = false;
-        meta.created_at_ms = now_ms();
-        if let Err(err) = std::fs::write(
-            self.meta(upload_id),
-            serde_json::to_vec(&meta).unwrap_or_default(),
-        ) {
-            tracing::warn!(upload = %upload_id, %err, "attachment stash not updated");
-            return;
-        }
-        self.spawn(inner, upload_id);
-    }
-
     pub(crate) fn pending_for(&self, chat_id: &str) -> Vec<String> {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return Vec::new();
@@ -140,7 +75,7 @@ impl Escorts {
                 let id = name.strip_suffix(".json")?.to_owned();
                 let meta: StashMeta =
                     serde_json::from_slice(&std::fs::read(e.path()).ok()?).ok()?;
-                (meta.chat_id == chat_id && !meta.via_store).then_some(id)
+                (meta.chat_id == chat_id).then_some(id)
             })
             .collect()
     }
@@ -151,9 +86,7 @@ impl Escorts {
         };
         for entry in entries.filter_map(|e| e.ok()) {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if let Some(id) = name.strip_suffix(".json")
-                && self.load_meta(id).is_some_and(|meta| !meta.via_store)
-            {
+            if let Some(id) = name.strip_suffix(".json") {
                 self.spawn(inner, id);
             }
         }
@@ -226,7 +159,8 @@ async fn run(
             Ok(path) => {
                 tracing::info!(upload = %upload_id, %path, "attachment escorted");
                 live.escorts.remove(upload_id);
-                inner.nudge_host(&meta.chat_id);
+                live.peer_mesh
+                    .ensure_doc_sync(&meta.host_device_id, &meta.chat_id);
                 return;
             }
             Err(err) => {

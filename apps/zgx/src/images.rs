@@ -27,7 +27,7 @@ pub fn install(host: &ScriptHost, platform: Rc<RefCell<Option<PlatformService>>>
 }
 
 fn path_of(arg: &Value) -> Result<String, String> {
-    let path = arg.field("path").map(crate::auth::text).unwrap_or_default();
+    let path = arg.field("path").map(crate::host_util::text).unwrap_or_default();
     if path.is_empty() {
         return Err("no path".into());
     }

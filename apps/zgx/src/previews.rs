@@ -35,7 +35,7 @@ pub fn install(host: &ScriptHost) {
     }
     let me = p.clone();
     host.action("previews.watch", move |arg| {
-        let chat = arg.field("chatId").map(crate::auth::text).unwrap_or_default();
+        let chat = arg.field("chatId").map(crate::host_util::text).unwrap_or_default();
         if chat.is_empty() {
             return;
         }
@@ -209,9 +209,9 @@ mod tests {
         let v = snapshot("c1", &item);
         let Value::List(list) = v.field("services").unwrap() else { panic!("services") };
         assert_eq!(list.len(), 1);
-        assert_eq!(crate::auth::text(&list[0].field("url").unwrap()), "http://web.zeronium.localhost:27800");
+        assert_eq!(crate::host_util::text(&list[0].field("url").unwrap()), "http://web.zeronium.localhost:27800");
         assert!(v.field("ready").unwrap().truthy());
-        assert_eq!(crate::auth::text(&list[0].field("process").unwrap()), "");
+        assert_eq!(crate::host_util::text(&list[0].field("process").unwrap()), "");
     }
 
     #[test]
@@ -226,10 +226,10 @@ mod tests {
             panic!("services")
         };
         assert_eq!(
-            crate::auth::text(&list[0].field("process").unwrap()),
+            crate::host_util::text(&list[0].field("process").unwrap()),
             "python3 -m http.server"
         );
-        assert_eq!(crate::auth::text(&list[0].field("command").unwrap()), "");
+        assert_eq!(crate::host_util::text(&list[0].field("command").unwrap()), "");
     }
 
     #[cfg(target_os = "linux")]
@@ -244,13 +244,13 @@ mod tests {
         let Value::List(list) = v.field("services").unwrap() else {
             panic!("services")
         };
-        assert!(!crate::auth::text(&list[0].field("process").unwrap()).is_empty());
+        assert!(!crate::host_util::text(&list[0].field("process").unwrap()).is_empty());
         let item = json!({ "services": [{ "id": "a", "pid": pid, "cwd": "/nowhere" }] });
         let v = snapshot("c1", &item);
         let Value::List(list) = v.field("services").unwrap() else {
             panic!("services")
         };
-        assert_eq!(crate::auth::text(&list[0].field("process").unwrap()), "");
+        assert_eq!(crate::host_util::text(&list[0].field("process").unwrap()), "");
     }
 
     #[test]

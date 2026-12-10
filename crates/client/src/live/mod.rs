@@ -1,34 +1,22 @@
-pub(crate) mod delivery;
-pub(crate) mod direct;
 pub(crate) mod escort;
-pub(crate) mod held;
-pub(crate) mod path_gate;
 pub(crate) mod peer;
+pub(crate) mod persister;
 pub(crate) mod relay;
-pub(crate) mod room;
-pub(crate) mod urls;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use futures::future::BoxFuture;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use zeronium_doc::{REGISTRY_DOC_ID, RegistryDoc};
-use zeronium_sync::{
-    DocsStore, RegistryClient, RegistryEvent, RegistryTransport, RegistryTuning, SyncError,
-    UrlProvider,
-};
+use zeronium_sync::DocsStore;
 
 use crate::client::ClientInner;
 use crate::error::{ClientError, Result};
 use crate::{lock, now_ms};
 
-pub(crate) const JOIN_RETRY_BASE: Duration = Duration::from_millis(500);
-pub(crate) const JOIN_RETRY_CAP: Duration = Duration::from_secs(16);
-const PRESENCE_INTERVAL: Duration = Duration::from_secs(15);
 const REGISTRY_SAVE_DEBOUNCE: Duration = Duration::from_secs(1);
 const OFFLINE_PARK: Duration = Duration::from_secs(30);
 
@@ -54,122 +42,6 @@ pub(crate) async fn wait_backoff(cancel: &CancellationToken, wait: Duration) -> 
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct Bearer(pub(crate) Weak<ClientInner>);
-
-impl Bearer {
-    pub(crate) async fn get(&self) -> std::result::Result<String, SyncError> {
-        let Some(inner) = self.0.upgrade() else {
-            return Err(SyncError::Closed);
-        };
-        match inner.tokens.bearer().await {
-            Ok(token) => Ok(token),
-            Err(ClientError::Auth(reason)) => Err(SyncError::Auth(reason)),
-            Err(err) => Err(SyncError::TemporarilyUnavailable(err.to_string())),
-        }
-    }
-}
-
-#[async_trait::async_trait]
-impl zeronium_rpc::TokenSource for Bearer {
-    async fn token(&self) -> std::result::Result<String, zeronium_rpc::TokenError> {
-        match self.get().await {
-            Ok(token) => Ok(token),
-            Err(SyncError::Auth(_) | SyncError::Closed) => Err(zeronium_rpc::TokenError::SignedOut),
-            Err(err) => Err(zeronium_rpc::TokenError::TemporarilyUnavailable(
-                err.to_string(),
-            )),
-        }
-    }
-}
-
-struct RegistryUrl {
-    bearer: Bearer,
-    edge: String,
-    org_id: String,
-    device_id: String,
-}
-
-impl UrlProvider for RegistryUrl {
-    fn url(&self) -> BoxFuture<'static, std::result::Result<String, SyncError>> {
-        let bearer = self.bearer.clone();
-        let (edge, org, device) = (
-            self.edge.clone(),
-            self.org_id.clone(),
-            self.device_id.clone(),
-        );
-        Box::pin(async move {
-            let token = bearer.get().await?;
-            Ok(urls::registry_ws(&edge, &org, &token, &device))
-        })
-    }
-}
-
-struct RegistryHttp {
-    bearer: Bearer,
-    edge: String,
-    org_id: String,
-    device_id: String,
-    relay: bool,
-}
-
-fn http_err(err: reqwest::Error) -> SyncError {
-    SyncError::WebSocket(err.to_string())
-}
-
-impl RegistryTransport for RegistryHttp {
-    fn fetch(&self, since: u64) -> BoxFuture<'static, std::result::Result<String, SyncError>> {
-        let bearer = self.bearer.clone();
-        let url = urls::registry_rows(&self.edge, &self.org_id, &self.device_id, since, self.relay);
-        Box::pin(async move {
-            let token = bearer.get().await?;
-            let response = crate::auth::http()
-                .get(url)
-                .bearer_auth(token)
-                .send()
-                .await
-                .map_err(http_err)?;
-            if !response.status().is_success() {
-                return Err(SyncError::Protocol(format!(
-                    "registry pull http {}",
-                    response.status()
-                )));
-            }
-            response.text().await.map_err(http_err)
-        })
-    }
-
-    fn push(&self, body: String) -> BoxFuture<'static, std::result::Result<String, SyncError>> {
-        let bearer = self.bearer.clone();
-        let url = urls::registry_push(&self.edge, &self.org_id, &self.device_id);
-        Box::pin(async move {
-            let token = bearer.get().await?;
-            let response = crate::auth::http()
-                .post(url)
-                .bearer_auth(token)
-                .header("content-type", "application/json")
-                .body(body)
-                .send()
-                .await
-                .map_err(http_err)?;
-            let status = response.status();
-            if matches!(status.as_u16(), 400 | 413) {
-                // The room refused this batch; the body says why.
-                let body = response.text().await.unwrap_or_default();
-                return Err(SyncError::Refused(if body.is_empty() {
-                    format!("registry push http {status}")
-                } else {
-                    body
-                }));
-            }
-            if !status.is_success() {
-                return Err(SyncError::Protocol(format!("registry push http {status}")));
-            }
-            response.text().await.map_err(http_err)
-        })
-    }
-}
-
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RegistryPosture {
     pub connected: bool,
@@ -179,21 +51,13 @@ pub(crate) struct RegistryPosture {
 }
 
 pub(crate) struct LiveBackend {
-    pub(crate) edge: String,
     pub(crate) store: Arc<DocsStore>,
-    registry: Mutex<Option<RegistryClient>>,
-    registry_retry_at: AtomicI64,
-    registry_failure: Mutex<Option<String>>,
     registry_save: Arc<Notify>,
     registry_save_gate: Mutex<()>,
     registry_dirty: Arc<AtomicBool>,
-    last_liveness_probe: AtomicI64,
     pub(crate) relay: relay::Relay,
-    pub(crate) peer_mesh: Option<Arc<peer::ClientPeerMesh>>,
-    pub(crate) direct: std::sync::OnceLock<Option<zeronium_preview::viewer::ViewerPeers>>,
+    pub(crate) peer_mesh: Arc<peer::ClientPeerMesh>,
     pub(crate) escorts: escort::Escorts,
-    pub(crate) held: held::HeldSends,
-    pub(crate) delivery_wake: Arc<Notify>,
     cancel: CancellationToken,
 }
 
@@ -214,147 +78,55 @@ impl LiveBackend {
         Ok((store, registry))
     }
 
-    pub(crate) fn new(inner: &Arc<ClientInner>, store: DocsStore) -> Self {
-        let bearer = Bearer(Arc::downgrade(inner));
-        let edge = inner.config.edge_base().to_owned();
+    pub(crate) fn new(inner: &Arc<ClientInner>, store: DocsStore) -> Result<Self> {
         let store = Arc::new(store);
-        let use_peer = inner.credentials.is_peer() || edge.is_empty();
-        let (peer_mesh, relay) = if use_peer {
-            inner.workspace.mutate(|doc| doc.set_local_only(true));
-            match peer::ClientPeerMesh::start(inner) {
-                Ok(mesh) => {
-                    let relay = relay::Relay::from_peer_node(mesh.node().clone());
-                    (Some(mesh), relay)
-                }
-                Err(err) => {
-                    tracing::error!(error = %err, "failed to start direct peer node in client");
-                    (None, relay::Relay::new(inner, &edge, bearer))
-                }
-            }
-        } else {
-            (None, relay::Relay::new(inner, &edge, bearer))
-        };
-        Self {
+        inner.workspace.mutate(|doc| doc.set_local_only(true));
+        let peer_mesh = peer::ClientPeerMesh::start(inner)
+            .map_err(|err| ClientError::Storage(format!("direct peer node start failed: {err}")))?;
+        let relay = relay::Relay::from_peer_node(peer_mesh.node().clone());
+        Ok(Self {
             relay,
             peer_mesh,
-            direct: std::sync::OnceLock::new(),
             escorts: escort::Escorts::new(&inner.config.data_dir),
-            held: held::HeldSends::default(),
-            delivery_wake: Arc::new(Notify::new()),
-            edge,
             store,
-            registry: Mutex::new(None),
-            registry_retry_at: AtomicI64::new(0),
-            registry_failure: Mutex::new(None),
             registry_save: Arc::new(Notify::new()),
             registry_save_gate: Mutex::new(()),
             registry_dirty: Arc::new(AtomicBool::new(false)),
-            last_liveness_probe: AtomicI64::new(0),
             cancel: inner.cancel.child_token(),
-        }
-    }
-
-    pub(crate) fn bearer(inner: &Arc<ClientInner>) -> Bearer {
-        Bearer(Arc::downgrade(inner))
+        })
     }
 
     pub(crate) fn start(&self, inner: &Arc<ClientInner>) {
-        if self.peer_mesh.is_some() {
-            self.spawn_registry_saver(inner);
-            self.escorts.respawn(inner);
-            self.held.resume(inner);
-            delivery::start(inner, self.delivery_wake.clone(), self.cancel.clone());
-            return;
-        }
-        let path = inner.path_gate();
-        let weak = Arc::downgrade(inner);
-        let cancel = self.cancel.clone();
-        crate::runtime::shared().spawn(async move {
-            tokio::select! {
-                _ = cancel.cancelled() => return,
-                _ = path.ready() => {}
-            }
-            let Some(inner) = weak.upgrade() else { return };
-            if let Some(live) = inner.live() {
-                let _ = live.direct.set(direct::start(&inner));
-            }
-        });
-        self.spawn_registry(inner);
         self.spawn_registry_saver(inner);
         self.escorts.respawn(inner);
-        self.held.resume(inner);
-        delivery::start(inner, self.delivery_wake.clone(), self.cancel.clone());
     }
 
-    pub(crate) fn peer_mesh(&self) -> Option<&Arc<peer::ClientPeerMesh>> {
-        self.peer_mesh.as_ref()
-    }
-
-    pub(crate) fn direct(&self) -> Option<&zeronium_preview::viewer::ViewerPeers> {
-        self.direct.get().and_then(Option::as_ref)
+    pub(crate) fn peer_mesh(&self) -> &Arc<peer::ClientPeerMesh> {
+        &self.peer_mesh
     }
 
     pub(crate) fn stop(&self) {
-        if let Some(mesh) = &self.peer_mesh {
-            mesh.shutdown();
-        }
-        if let Some(direct) = self.direct() {
-            direct.stop();
-        }
+        self.peer_mesh.shutdown();
         self.cancel.cancel();
-        if let Some(client) = lock(&self.registry).take() {
-            crate::runtime::shared().spawn(client.shutdown());
-        }
         self.relay.shutdown();
         self.flush_registry_now_with(None);
     }
 
     pub(crate) fn registry_posture(&self) -> RegistryPosture {
-        if self.peer_mesh.is_some() {
-            return RegistryPosture {
-                connected: !zeronium_sync::wake::path_is_offline(),
-                synced: true,
-                retry_at_ms: None,
-                last_failure: None,
-            };
-        }
-        match lock(&self.registry).as_ref() {
-            Some(client) => {
-                let stats = client.stats();
-                let reconnect = client.reconnect_state();
-                RegistryPosture {
-                    connected: stats.connected,
-                    synced: stats.synced,
-                    retry_at_ms: (reconnect.retry_at_ms > 0).then_some(reconnect.retry_at_ms),
-                    last_failure: reconnect.last_failure,
-                }
-            }
-            None => {
-                let at = self.registry_retry_at.load(Ordering::Acquire);
-                RegistryPosture {
-                    connected: false,
-                    synced: false,
-                    retry_at_ms: (at > 0).then_some(at),
-                    last_failure: lock(&self.registry_failure).clone(),
-                }
-            }
+        RegistryPosture {
+            connected: !zeronium_sync::wake::path_is_offline(),
+            synced: true,
+            retry_at_ms: None,
+            last_failure: None,
         }
     }
 
     pub(crate) fn presence(&self) -> Option<HashMap<String, i64>> {
-        if let Some(mesh) = &self.peer_mesh {
-            return Some(mesh.presence());
-        }
-        lock(&self.registry).as_ref().map(RegistryClient::presence)
+        Some(self.peer_mesh.presence())
     }
 
     pub(crate) fn registry_written(&self) {
-        if let Some(mesh) = &self.peer_mesh {
-            mesh.notify_registry_written();
-        }
-        if let Some(client) = lock(&self.registry).as_ref() {
-            client.nudge();
-        }
+        self.peer_mesh.notify_registry_written();
         self.mark_registry_dirty();
     }
 
@@ -363,60 +135,8 @@ impl LiveBackend {
         self.registry_save.notify_one();
     }
 
-    pub(crate) fn probe_health(&self) {
-        if let Some(mesh) = &self.peer_mesh {
-            mesh.kick();
-            return;
-        }
-        if self.edge.is_empty() {
-            return;
-        }
-        let url = urls::health(&self.edge);
-        crate::runtime::shared().spawn(async move {
-            let ok = crate::auth::http()
-                .get(url)
-                .timeout(Duration::from_secs(3))
-                .send()
-                .await
-                .is_ok_and(|r| r.status().is_success());
-            if ok {
-                zeronium_sync::wake::notify_online();
-            }
-        });
-    }
-
-    pub(crate) fn check_registry_liveness(&self, peers_known: bool) {
-        if !peers_known {
-            return;
-        }
-        let guard = lock(&self.registry);
-        let Some(client) = guard.as_ref() else { return };
-        let stats = client.stats();
-        let now = now_ms();
-        let last_probe = self.last_liveness_probe.load(Ordering::Acquire);
-        if stats.connected
-            && stats.last_pushed_ms > 0
-            && now - stats.last_pushed_ms > 60_000
-            && now - last_probe > 60_000
-        {
-            self.last_liveness_probe.store(now, Ordering::Release);
-            client.probe();
-        }
-    }
-
     pub(crate) fn kick(&self) {
-        if let Some(mesh) = &self.peer_mesh {
-            mesh.kick();
-            return;
-        }
-        if let Some(client) = lock(&self.registry).as_ref() {
-            if client.stats().connected {
-                client.probe();
-            } else {
-                client.redial();
-            }
-        }
-        zeronium_sync::wake::notify_online();
+        self.peer_mesh.kick();
     }
 
     fn flush_registry_now_with(&self, inner: Option<&ClientInner>) {
@@ -473,104 +193,6 @@ impl LiveBackend {
                 .await;
                 if cancel.is_cancelled() {
                     return;
-                }
-            }
-        });
-    }
-
-    fn spawn_registry(&self, inner: &Arc<ClientInner>) {
-        let weak = Arc::downgrade(inner);
-        let cancel = self.cancel.clone();
-        let provider: Arc<dyn UrlProvider> = Arc::new(RegistryUrl {
-            bearer: Self::bearer(inner),
-            edge: self.edge.clone(),
-            org_id: inner.credentials.org_id().to_owned(),
-            device_id: inner.config.device_id.clone(),
-        });
-        let transport: Arc<dyn RegistryTransport> = Arc::new(RegistryHttp {
-            bearer: Self::bearer(inner),
-            edge: self.edge.clone(),
-            org_id: inner.credentials.org_id().to_owned(),
-            device_id: inner.config.device_id.clone(),
-            relay: inner.config.relay_layer,
-        });
-        let doc = inner.workspace.doc().clone();
-        let device_id = inner.config.device_id.clone();
-        let path = inner.path_gate();
-        crate::runtime::shared().spawn(async move {
-            let mut backoff = JOIN_RETRY_BASE;
-            let client = loop {
-                tokio::select! {
-                    _ = cancel.cancelled() => return,
-                    _ = path.ready() => {}
-                }
-                let attempt = RegistryClient::connect_via_transport(
-                    provider.clone(),
-                    doc.clone(),
-                    &device_id,
-                    RegistryTuning::default(),
-                    transport.clone(),
-                );
-                let result = tokio::select! {
-                    _ = cancel.cancelled() => return,
-                    result = tokio::time::timeout(Duration::from_secs(60), attempt) => result,
-                };
-                let failure = match result {
-                    Ok(Ok(client)) => break client,
-                    Ok(Err(err)) => err.to_string(),
-                    Err(_) => "registry join timed out".to_owned(),
-                };
-                let Some(inner) = weak.upgrade() else { return };
-                if let Some(live) = inner.live() {
-                    *lock(&live.registry_failure) = Some(failure);
-                    live.registry_retry_at
-                        .store(now_ms() + backoff.as_millis() as i64, Ordering::Release);
-                }
-                drop(inner);
-                if !wait_backoff(&cancel, backoff).await {
-                    return;
-                }
-                backoff = (backoff * 2).min(JOIN_RETRY_CAP);
-            };
-            client.set_presence(now_ms());
-            let mut events = client.events();
-            {
-                let Some(inner) = weak.upgrade() else { return };
-                let Some(live) = inner.live() else { return };
-                live.registry_retry_at.store(0, Ordering::Release);
-                *lock(&live.registry_failure) = None;
-                *lock(&live.registry) = Some(client);
-                drop(inner);
-            }
-            if let Some(inner) = weak.upgrade() {
-                inner.registry_changed();
-            }
-            let mut beat = tokio::time::interval(PRESENCE_INTERVAL);
-            beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            beat.tick().await;
-            loop {
-                tokio::select! {
-                    _ = cancel.cancelled() => return,
-                    _ = beat.tick() => {
-                        let Some(inner) = weak.upgrade() else { return };
-                        if inner.is_foreground()
-                            && let Some(live) = inner.live()
-                            && let Some(client) = lock(&live.registry).as_ref()
-                        {
-                            client.set_presence(now_ms());
-                        }
-                        inner.presence_changed();
-                    }
-                    event = events.recv() => {
-                        let Some(inner) = weak.upgrade() else { return };
-                        match event {
-                            Ok(RegistryEvent::Applied | RegistryEvent::Connected) => inner.registry_changed(),
-                            Ok(RegistryEvent::Presence) => inner.presence_changed(),
-                            Ok(RegistryEvent::Disconnected) => inner.connectivity_changed(),
-                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => inner.registry_changed(),
-                            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-                        }
-                    }
                 }
             }
         });

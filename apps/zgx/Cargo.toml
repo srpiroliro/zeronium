@@ -51,7 +51,6 @@ zeronium-notify = { path = "../../crates/notify" }
 zeronium-proto = { path = "../../crates/proto" }
 chrono = "0.4"
 serde = "1"
-zeronium-update = { path = "../../crates/update" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 json5 = "0.4"
 zeronium-visual = { path = "../../crates/visual" }

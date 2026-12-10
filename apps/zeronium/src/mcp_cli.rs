@@ -8,7 +8,7 @@ use zeronium_cli::{McpAdd, McpAuth, McpClientArgs, McpCommand};
 use zeronium_proto::{
     CancelMcpAuthRequest, DeleteMcpServerRequest, DisconnectMcpAuthRequest, MCP_CLIENT_REQUIRED,
     McpAuthFlowStatus, McpAuthKind, McpPreset, McpServerStatus, McpServerView, McpServersSnapshot,
-    McpStorage, McpTransport, PollMcpAuthRequest, PollMcpAuthResponse, SetMcpServerEnabledRequest,
+    McpTransport, PollMcpAuthRequest, PollMcpAuthResponse, SetMcpServerEnabledRequest,
     StartMcpAuthRequest, StartMcpAuthResponse, UpsertMcpServerRequest,
 };
 use zeronium_rpc::methods;
@@ -79,7 +79,7 @@ pub async fn run(
                 command: server.command.clone(),
                 args: server.args.clone(),
                 auth_kind: server.auth_kind,
-                local_only: server.storage == McpStorage::Local,
+                local_only: true,
                 account_label: Some(account.to_owned()),
                 ..Default::default()
             };
@@ -173,7 +173,7 @@ impl Mcp {
             .map(str::to_owned);
         let mut request = UpsertMcpServerRequest {
             enabled: Some(true),
-            local_only: !snapshot.vault_available,
+            local_only: true,
             account_label: account.clone(),
             oauth_client_id: app.id.clone(),
             oauth_client_secret: app.secret.clone(),
@@ -277,7 +277,7 @@ impl Mcp {
                 );
             }
             if request.transport != McpTransport::Stdio {
-                request.local_only = first.storage == McpStorage::Local;
+                request.local_only = true;
             }
         }
 
@@ -471,10 +471,7 @@ fn confirm_remove(server: &McpServerView) -> anyhow::Result<bool> {
     if !std::io::stdin().is_terminal() {
         anyhow::bail!("Removing {name} takes a yes: run it again with --yes.");
     }
-    let from = match server.storage {
-        McpStorage::Vault => "from Zeronium Vault, on every device",
-        McpStorage::Local => "from this device",
-    };
+    let from = "from this device";
     print!(
         "Remove {name} {from}? Agents lose {}, and its sign-in goes with it. [y/N] ",
         agent_name(server)
@@ -692,11 +689,8 @@ fn service_name(snapshot: &McpServersSnapshot, server: &McpServerView) -> String
         .map_or_else(|| server.name.clone(), |p| p.name.clone())
 }
 
-fn kept_in(server: &McpServerView) -> &'static str {
-    match server.storage {
-        McpStorage::Vault => "in Zeronium Vault",
-        McpStorage::Local => "on this device",
-    }
+fn kept_in(_server: &McpServerView) -> &'static str {
+    "on this device"
 }
 
 fn status_text(server: &McpServerView) -> &'static str {
@@ -751,10 +745,7 @@ fn list_text(snapshot: &McpServersSnapshot) -> String {
                         server.account_label.clone().unwrap_or_else(|| "-".into()),
                         agent_name(server).to_owned(),
                         status_text(server).to_owned(),
-                        match server.storage {
-                            McpStorage::Vault => "Zeronium Vault".into(),
-                            McpStorage::Local => "this device".into(),
-                        },
+                        "this device".into(),
                         server.id.clone(),
                     ],
                     error,
@@ -812,9 +803,6 @@ fn list_text(snapshot: &McpServersSnapshot) -> String {
                 preset.id, preset.name, preset.description
             ));
         }
-    }
-    if !snapshot.vault_available {
-        out.push_str("\nZeronium Vault isn't available here (sign in to Zeronium for it): servers are kept on this device.\n");
     }
     out
 }
@@ -991,7 +979,6 @@ mod tests {
     fn the_list_groups_a_service_s_accounts_and_offers_what_s_left() {
         let mut servers = servers();
         servers[0].status = McpServerStatus::Connected;
-        servers[0].storage = McpStorage::Vault;
         servers[1].status = McpServerStatus::Error;
         servers[1].last_error = Some("token expired".into());
         servers[2].enabled = false;
@@ -1004,7 +991,6 @@ mod tests {
             ..Default::default()
         };
         let snapshot = McpServersSnapshot {
-            vault_available: true,
             presets: vec![
                 preset("linear", "Linear", false),
                 preset("notion", "Notion", false),
@@ -1017,12 +1003,12 @@ mod tests {
         assert_eq!(
             list_text(&snapshot),
             "\
-SERVICE   ACCOUNT   AGENT NAME       STATUS         KEPT            ID
-Linear    Work      linear_work      connected      Zeronium Vault  linear
-          Personal  linear_personal  error          this device     linear-2
+SERVICE   ACCOUNT   AGENT NAME       STATUS         KEPT         ID
+Linear    Work      linear_work      connected      this device  linear
+          Personal  linear_personal  error          this device  linear-2
           token expired
-Context7  -         context7         off            this device     context7
-Files     -         files            not signed in  this device     files
+Context7  -         context7         off            this device  context7
+Files     -         files            not signed in  this device  files
 
 Add with `zeronium mcp add <id>`:
   notion  Notion: Notion things.
@@ -1030,10 +1016,7 @@ Add with `zeronium mcp add <id>`:
 "
         );
         let empty = McpServersSnapshot::default();
-        assert_eq!(
-            list_text(&empty),
-            "No MCP servers yet.\n\nZeronium Vault isn't available here (sign in to Zeronium for it): servers are kept on this device.\n"
-        );
+        assert_eq!(list_text(&empty), "No MCP servers yet.\n");
     }
 
     #[test]

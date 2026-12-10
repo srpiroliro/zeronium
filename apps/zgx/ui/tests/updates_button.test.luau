@@ -83,40 +83,6 @@ test("the list goes by device, and offers what each row can do", function()
 	expect(app:has('"Offline"')).to_be(true)
 end)
 
-test("another device's Zeronium says when it updates there, and what stopping costs", function()
-	local app = open({
-		{
-			id = "mac:zeronium",
-			device = "mac",
-			device_name = "mac",
-			here = false,
-			connected = true,
-			kind = "zeronium",
-			phase = "available",
-			installed = "1.0",
-			latest = "1.1",
-			active = false,
-		},
-		{
-			id = "metal:zeronium",
-			device = "metal",
-			device_name = "metal",
-			here = false,
-			connected = true,
-			kind = "zeronium",
-			phase = "available",
-			installed = "1.0",
-			latest = "1.1",
-			action = "update",
-			active = false,
-		},
-	})
-	app:click("#updates-button")
-	app:frames(10)
-	expect(app:has('"1.0 → 1.1 · update from that device"')).to_be(true)
-	expect(app:has('role:button "Update · Zeronium"')).to_be(true)
-end)
-
 test("Update all says what it will do first, and what it can't reach", function()
 	local app = open({
 		row("here", "Claude Code", "claude-code", "update"),
@@ -138,30 +104,6 @@ test("Update all says what it will do first, and what it can't reach", function(
 	app:wait('"never shown, only waited past"', { timeout_ms = 200 })
 	app:frames(10)
 	expect(not app:has("#updates-review") or string.find(app:tree("#updates-review"), " hidden", 1, true) ~= nil).to_be(true)
-end)
-
-test("a device that says it can't update from here says why, and offers what to run", function()
-	local app = open({
-		{
-			id = "box:zeronium",
-			device = "box",
-			device_name = "box",
-			here = false,
-			connected = true,
-			kind = "zeronium",
-			phase = "available",
-			installed = "1.0",
-			latest = "1.1",
-			why_not = "It was started by hand",
-			manual_command = "zeronium update",
-			action = "copy",
-			active = false,
-		},
-	})
-	app:click("#updates-button")
-	app:frames(10)
-	expect(app:has('"It was started by hand"')).to_be(true)
-	expect(app:has('role:button "Copy command · Zeronium"')).to_be(true)
 end)
 
 test("an update waiting says why in the engine's words, or its own", function()

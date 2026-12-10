@@ -39,24 +39,24 @@ jobs:
       - name: Build tests
         run: >-
           cargo nextest run --config-file scripts/ci/nextest.toml --no-run --release --locked
-          -p zeronium-harness -p zeronium -p zeronium-update -p zeronium-proto -p zeronium-engine -p zeronium-voice-media
+          -p zeronium-harness -p zeronium -p zeronium-proto -p zeronium-engine -p zeronium-voice-media
           --features zeronium-harness/native-fixture
           --lib --bins
           --test codex_availability --test windows_native --test opencode --test cursor_shim --test pi_rpc
           --test background_engine --test noop_browser
           --test worktree_on_run --test codex_catalog --test codex_login_resolution --test auth
-      - name: Harness, command line, updater and engine tests
+      - name: Harness, command line, and engine tests
         env:
           RUST_BACKTRACE: '1'
         run: >-
           cargo nextest run --config-file scripts/ci/nextest.toml --release --locked --no-fail-fast
-          -p zeronium-harness -p zeronium -p zeronium-update -p zeronium-proto -p zeronium-engine -p zeronium-voice-media
+          -p zeronium-harness -p zeronium -p zeronium-proto -p zeronium-engine -p zeronium-voice-media
           --features zeronium-harness/native-fixture
           --lib --bins
           --test codex_availability --test windows_native --test opencode --test cursor_shim --test pi_rpc
           --test background_engine --test noop_browser
           --test worktree_on_run --test codex_catalog --test codex_login_resolution --test auth
-          -E "package(zeronium-harness) | package(zeronium) | package(zeronium-update) | (package(zeronium-voice-media) & kind(lib)) | (package(zeronium-proto) & test(device_paths)) | (package(zeronium-engine) & (kind(lib) | binary_id(zeronium-engine::codex_catalog) | binary_id(zeronium-engine::codex_login_resolution) | binary_id(zeronium-engine::auth) | (binary_id(zeronium-engine::worktree_on_run) & test(worktree_location_))))"
+          -E "package(zeronium-harness) | package(zeronium) | (package(zeronium-voice-media) & kind(lib)) | (package(zeronium-proto) & test(device_paths)) | (package(zeronium-engine) & (kind(lib) | binary_id(zeronium-engine::codex_catalog) | binary_id(zeronium-engine::codex_login_resolution) | binary_id(zeronium-engine::auth) | (binary_id(zeronium-engine::worktree_on_run) & test(worktree_location_))))"
       - name: Compiler cache stats
         if: always()
         run: |
@@ -84,14 +84,13 @@ jobs:
           LUAU_CXXFLAGS: -DNDEBUG
         run: cargo build --release --locked -p zeronium
       - name: Verify portable and installer packaging
-        run: ./scripts/package-windows.ps1 -ReleasesUrl "https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download"
+        run: ./scripts/package-windows.ps1
       - name: Installer install/uninstall
         run: ./scripts/test-windows-installer.ps1
       - name: CLI startup without HOME
         run: |
           $env:HOME = $null
           $env:ZERONIUM_DATA_DIR = $null
-          $env:ZERONIUM_EDGE_TOKEN = $null
           $env:ZERONIUM_IPC_PORT = '0'
           $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "zeronium smoke O'Brien 日本語"
           $expected = Join-Path $env:LOCALAPPDATA 'Zeronium'

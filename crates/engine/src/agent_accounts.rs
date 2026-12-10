@@ -17,7 +17,6 @@ use zeronium_proto::{
 };
 
 use crate::repos::home_dir;
-use crate::sign_in_catalog::CatalogPublisher;
 use crate::{EngineError, new_id, now_ms};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,7 +131,7 @@ impl AgentAccountsConfig {
             Some(dir) => dir.join(".claude.json"),
             None => home_dir().join(".claude.json"),
         };
-        let keychain = cfg!(target_os = "macos") && !crate::runner::is_cloud_platform();
+        let keychain = cfg!(target_os = "macos");
         Self {
             data_dir: data_dir.to_path_buf(),
             claude_keychain_service: keychain
@@ -301,18 +300,11 @@ impl Detected {
     }
 }
 
-pub type CaptureSink = Arc<
-    dyn Fn(serde_json::Value) -> futures::future::BoxFuture<'static, Result<(), String>>
-        + Send
-        + Sync,
->;
-
 enum LoginFlow {
     Claude {
         verifier: String,
         state: String,
         started_at: Instant,
-        capture: Option<CaptureSink>,
     },
     Spawned {
         harness: HarnessId,
@@ -350,8 +342,6 @@ enum AntigravityPasteState {
     Ready {
         login: Arc<tokio::sync::Mutex<Option<zeronium_harness::acp::AntigravityPasteLogin>>>,
         home: PathBuf,
-        capture: Option<CaptureSink>,
-        catalog: Option<CatalogPublisher>,
     },
     Committing {
         cancelled: Arc<std::sync::atomic::AtomicBool>,
@@ -1736,21 +1726,17 @@ impl AgentAccounts {
     }
 
     async fn start_claude_login(&self) -> AgentLoginStart {
-        self.start_claude_login_with(None).await
-    }
-
-    async fn start_claude_login_with(&self, capture: Option<CaptureSink>) -> AgentLoginStart {
         match tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await {
             Ok(listener) => match listener.local_addr() {
-                Ok(address) => self.start_claude_loopback_login(listener, address.port(), capture),
+                Ok(address) => self.start_claude_loopback_login(listener, address.port()),
                 Err(error) => {
                     tracing::warn!(%error, "Claude login callback has no port; pasting the code instead");
-                    self.start_claude_paste_login_with(capture)
+                    self.start_claude_paste_login()
                 }
             },
             Err(error) => {
                 tracing::warn!(%error, "no loopback port for the Claude login; pasting the code instead");
-                self.start_claude_paste_login_with(capture)
+                self.start_claude_paste_login()
             }
         }
     }
@@ -1759,7 +1745,6 @@ impl AgentAccounts {
         &self,
         listener: tokio::net::TcpListener,
         port: u16,
-        capture: Option<CaptureSink>,
     ) -> AgentLoginStart {
         let login_id = new_id();
         let (verifier, challenge) = pkce_pair();
@@ -1780,13 +1765,7 @@ impl AgentAccounts {
         let outcome_state = task_state.clone();
         let handle = tokio::spawn(async move {
             let outcome = this
-                .finish_claude_loopback_login(
-                    listener,
-                    &state,
-                    &verifier,
-                    &redirect,
-                    capture.as_ref(),
-                )
+                .finish_claude_loopback_login(listener, &state, &verifier, &redirect)
                 .await;
             lock(&outcome_state).outcome = Some(outcome.map_err(|e| e.to_string()));
         });
@@ -1815,7 +1794,6 @@ impl AgentAccounts {
         state: &str,
         verifier: &str,
         redirect: &str,
-        capture: Option<&CaptureSink>,
     ) -> Result<(), EngineError> {
         use tokio::io::AsyncWriteExt as _;
         let (callback, mut browser) = await_claude_callback(&listener, state).await;
@@ -1829,7 +1807,6 @@ impl AgentAccounts {
                     verifier,
                     redirect,
                     CLAUDE_LOOPBACK_SCOPES,
-                    capture,
                 )
                 .await
             }
@@ -1856,12 +1833,7 @@ impl AgentAccounts {
         result
     }
 
-    #[cfg(test)]
     fn start_claude_paste_login(&self) -> AgentLoginStart {
-        self.start_claude_paste_login_with(None)
-    }
-
-    fn start_claude_paste_login_with(&self, capture: Option<CaptureSink>) -> AgentLoginStart {
         let login_id = new_id();
         let (verifier, challenge) = pkce_pair();
         let state = random_url_token();
@@ -1878,7 +1850,6 @@ impl AgentAccounts {
                 verifier,
                 state,
                 started_at: Instant::now(),
-                capture,
             },
         );
         AgentLoginStart {
@@ -2117,533 +2088,6 @@ impl AgentAccounts {
         .await
     }
 
-    pub async fn start_capture_login(
-        &self,
-        harness: HarnessId,
-        provider: Option<&str>,
-        capture: CaptureSink,
-    ) -> Result<AgentLoginStart, EngineError> {
-        self.start_capture_login_with(harness, provider, capture, None)
-            .await
-    }
-
-    pub async fn start_capture_login_with(
-        &self,
-        harness: HarnessId,
-        provider: Option<&str>,
-        capture: CaptureSink,
-        catalog: Option<CatalogPublisher>,
-    ) -> Result<AgentLoginStart, EngineError> {
-        self.sweep_flows();
-        let provider = provider.filter(|p| !p.is_empty());
-        let mut start = match (harness, provider) {
-            (HarnessId::ClaudeCode, _) | (HarnessId::Pi, Some("anthropic")) => {
-                self.reap_spawned_flows(HarnessId::ClaudeCode);
-                self.start_claude_login_with(Some(capture)).await
-            }
-            (HarnessId::Codex, _)
-            | (HarnessId::Pi, None | Some("openai-codex"))
-            | (HarnessId::Opencode, None | Some("openai"))
-            | (HarnessId::Hermes, None | Some("openai-codex")) => {
-                self.start_codex_capture(capture).await?
-            }
-            (HarnessId::Pi | HarnessId::Opencode, Some("github-copilot")) => {
-                self.start_copilot_login_with(HarnessId::Pi, Some(capture))
-                    .await?
-            }
-            (HarnessId::Hermes, Some(which @ ("nous" | "xai-oauth"))) => {
-                self.start_hermes_capture(which, capture).await?
-            }
-            (HarnessId::Cursor, _) => self.start_cursor_capture(capture, catalog).await?,
-            (HarnessId::Grok, _) => self.start_grok_capture(capture, catalog).await?,
-            (HarnessId::Devin, _) => {
-                self.start_devin_login_with(None, Some(capture), catalog)?
-            }
-            (HarnessId::Antigravity, _) => self.start_antigravity_capture(capture, catalog).await?,
-            (HarnessId::Muse, _) => self.start_muse_capture(capture, catalog).await?,
-            (other, _) => {
-                return Err(EngineError::Other(format!(
-                    "{other:?} sign-ins can't be connected to Cloud"
-                )));
-            }
-        };
-        if start.callback_port.is_none() {
-            start.callback_port = loopback_port(&start.url);
-        }
-        Ok(start)
-    }
-
-    async fn start_codex_capture(
-        &self,
-        capture: CaptureSink,
-    ) -> Result<AgentLoginStart, EngineError> {
-        self.reap_spawned_flows(HarnessId::Codex);
-        self.reap_port_flows(oauth::OPENAI_LOOPBACK_PORT);
-        let login_id = new_id();
-        let home = self.login_home(&login_id)?;
-        let shred = ShredOnDrop(home.clone());
-        let cli = lock(&self.inner.cli_overrides)
-            .get(&HarnessId::Codex)
-            .cloned();
-        let mut command = match cli {
-            Some(cli) => {
-                let mut command = zeronium_harness::process::Command::new(cli);
-                command.arg("login").env("CODEX_HOME", &home);
-                command
-            }
-            None => zeronium_harness::codex::login_command(&home).map_err(|err| {
-                EngineError::Other(match err {
-                    zeronium_harness::HarnessError::NotInstalled(hint) => format!(
-                        "The `codex` CLI was not found on this device — install it first. ({hint})"
-                    ),
-                    other => format!("Could not resolve the codex CLI for login: {other}"),
-                })
-            })?,
-        };
-        command
-            .stdin(zeronium_harness::process::Stdio::null())
-            .stdout(zeronium_harness::process::Stdio::piped())
-            .stderr(zeronium_harness::process::Stdio::piped());
-        #[cfg(unix)]
-        if let Some(noop_browser) = ensure_noop_browser(&self.inner.config.root_dir()) {
-            command.env("BROWSER", noop_browser);
-        }
-        let child = zeronium_harness::process::spawn_agent(&mut command).map_err(|err| {
-            EngineError::Other(if err.kind() == std::io::ErrorKind::NotFound {
-                "The `codex` CLI was not found on this device — install it first.".into()
-            } else {
-                format!("Could not start the codex sign-in: {err}")
-            })
-        })?;
-        let (child, output, exit) = wire_login_child(child);
-        let kill = KillOnDrop(child);
-        let url = await_login_url(&output, &exit, scan_openai_url).await;
-        if url.is_empty()
-            && let Some(code) = *lock(&exit)
-        {
-            return Err(EngineError::Other(login_child_failure(code, &output)));
-        }
-        let state = Arc::new(Mutex::new(TaskLoginState {
-            url: (!url.is_empty()).then(|| url.clone()),
-            ..Default::default()
-        }));
-        let task_state = state.clone();
-        let auth_file = home.join("auth.json");
-        let handle = tokio::spawn(async move {
-            let waited = tokio::time::timeout(
-                FLOW_TTL,
-                await_codex_capture(&auth_file, &output, &exit, &task_state),
-            )
-            .await
-            .unwrap_or_else(|_| Err("The sign-in timed out — start again.".into()));
-            if waited.is_ok() {
-                for _ in 0..30 {
-                    if lock(&exit).is_some() {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
-            }
-            drop(kill);
-            drop(shred);
-            let outcome = match waited {
-                Ok(auth) => capture(auth).await,
-                Err(message) => Err(message),
-            };
-            lock(&task_state).outcome = Some(outcome);
-        });
-        lock(&self.inner.flows).insert(
-            login_id.clone(),
-            LoginFlow::Task {
-                harness: HarnessId::Codex,
-                started_at: Instant::now(),
-                state,
-                handle,
-                home: None,
-                port: Some(oauth::OPENAI_LOOPBACK_PORT),
-            },
-        );
-        Ok(AgentLoginStart {
-            login_id,
-            url,
-            mode: AgentLoginMode::Browser,
-            callback_port: None,
-        })
-    }
-
-    async fn start_cursor_capture(
-        &self,
-        capture: CaptureSink,
-        catalog: Option<CatalogPublisher>,
-    ) -> Result<AgentLoginStart, EngineError> {
-        self.reap_spawned_flows(HarnessId::Cursor);
-        let login_id = new_id();
-        let home = self.login_home(&login_id)?;
-        let shred = ShredOnDrop(home.clone());
-        let command = zeronium_harness::cursor::login_command(&home.join("auth.json"))
-            .await
-            .map_err(|e| EngineError::Other(format!("Could not start the Cursor login: {e}")))?;
-        self.start_file_capture(
-            HarnessId::Cursor,
-            login_id,
-            command,
-            shred,
-            scan_cursor_url,
-            cursor_capture,
-            capture,
-            catalog,
-        )
-        .await
-    }
-
-    async fn start_grok_capture(
-        &self,
-        capture: CaptureSink,
-        catalog: Option<CatalogPublisher>,
-    ) -> Result<AgentLoginStart, EngineError> {
-        self.reap_spawned_flows(HarnessId::Grok);
-        let login_id = new_id();
-        let home = self.login_home(&login_id)?;
-        let shred = ShredOnDrop(home.clone());
-        let mut command = self
-            .cli_command(
-                HarnessId::Grok,
-                &["--no-auto-update", "login", "--device-auth"],
-            )
-            .await?;
-        command.env("GROK_HOME", &home);
-        #[cfg(unix)]
-        if let Some(noop) = ensure_noop_browser(&self.inner.config.root_dir()) {
-            command.env("BROWSER", noop);
-        }
-        self.start_file_capture(
-            HarnessId::Grok,
-            login_id,
-            command,
-            shred,
-            stores::scan_grok_url,
-            grok_capture,
-            capture,
-            catalog,
-        )
-        .await
-    }
-
-    async fn start_hermes_capture(
-        &self,
-        provider: &str,
-        capture: CaptureSink,
-    ) -> Result<AgentLoginStart, EngineError> {
-        self.reap_spawned_flows(HarnessId::Hermes);
-        let login_id = new_id();
-        let home = self.login_home(&login_id)?;
-        let shred = ShredOnDrop(home.clone());
-        let mut command = self
-            .cli_command(
-                HarnessId::Hermes,
-                &["auth", "add", provider, "--type", "oauth", "--no-browser"],
-            )
-            .await?;
-        command
-            .env("HERMES_HOME", &home)
-            .env("HERMES_SHARED_AUTH_DIR", home.join("shared"));
-        let read: fn(&Path) -> Result<Option<serde_json::Value>, String> = match provider {
-            "nous" => hermes_nous_capture,
-            _ => hermes_xai_capture,
-        };
-        self.start_file_capture(
-            HarnessId::Hermes,
-            login_id,
-            command,
-            shred,
-            stores::scan_hermes_url,
-            read,
-            capture,
-            None,
-        )
-        .await
-    }
-
-    async fn start_antigravity_capture(
-        &self,
-        capture: CaptureSink,
-        catalog: Option<CatalogPublisher>,
-    ) -> Result<AgentLoginStart, EngineError> {
-        self.reap_spawned_flows(HarnessId::Antigravity);
-        if !self.agent_installed(HarnessId::Antigravity) {
-            if let Err(error) = self.install_agent(HarnessId::Antigravity).await {
-                return Err(EngineError::Other(format!(
-                    "Couldn't install Antigravity's sign-in on this computer: {error}"
-                )));
-            }
-        }
-        let acp = self
-            .acp_harness(HarnessId::Antigravity)
-            .ok_or_else(|| EngineError::Other("Antigravity has no sign-in".into()))?;
-        let login_id = new_id();
-        let home = self.login_home(&login_id)?;
-        if acp.uses_unified_antigravity_cli() {
-            let paste = match acp.start_antigravity_paste_login(&home).await {
-                Ok(paste) => paste,
-                Err(error) => {
-                    let _ = std::fs::remove_dir_all(&home);
-                    return Err(EngineError::Other(error.to_string()));
-                }
-            };
-            let url = paste.url().to_owned();
-            lock(&self.inner.flows).insert(
-                login_id.clone(),
-                LoginFlow::AntigravityPaste {
-                    state: AntigravityPasteState::Ready {
-                        login: Arc::new(tokio::sync::Mutex::new(Some(paste))),
-                        home,
-                        capture: Some(capture),
-                        catalog,
-                    },
-                    started_at: Instant::now(),
-                },
-            );
-            return Ok(AgentLoginStart {
-                login_id,
-                url,
-                mode: AgentLoginMode::PasteCode,
-                callback_port: None,
-            });
-        }
-        let shred = ShredOnDrop(home.clone());
-        #[cfg(unix)]
-        let browser = self
-            .inner
-            .config
-            .private_root()
-            .ok()
-            .and_then(|root| ensure_noop_browser(&root));
-        #[cfg(not(unix))]
-        let browser = None;
-        let options = zeronium_harness::acp::SignInOptions {
-            browser,
-            method: Some("oauth-personal".into()),
-            env: vec![
-                ("GEMINI_HOME".into(), home.clone().into()),
-                ("AGY_ACP_FORCE_FILE_STORAGE".into(), "1".into()),
-            ],
-            url_filter: None,
-        };
-        let state = Arc::new(Mutex::new(TaskLoginState::default()));
-        let task_state = state.clone();
-        let this = self.clone();
-        let handle = tokio::spawn(async move {
-            let progress_state = task_state.clone();
-            let signed_in = acp
-                .sign_in_with(options, move |progress| {
-                    if let zeronium_harness::acp::SignInProgress::OpenBrowser(url) = progress {
-                        lock(&progress_state).url.get_or_insert(url);
-                    }
-                })
-                .await
-                .map_err(|e| e.to_string());
-            let found = signed_in.and_then(|()| {
-                antigravity_capture(&shred.0)?.ok_or_else(|| {
-                    "Antigravity reported a successful sign-in, but saved no Google login."
-                        .to_string()
-                })
-            });
-            let kept = SignInHome::keep(HarnessId::Antigravity, shred, catalog);
-            let outcome = match found {
-                Ok(mut upload) => {
-                    if let Some(email) = this.google_email(&upload["material"]["antigravityToken"]).await {
-                        upload["profile"] = serde_json::json!({ "email": email });
-                    }
-                    capture(upload).await
-                }
-                Err(message) => Err(message),
-            };
-            kept.after_upload(&outcome);
-            lock(&task_state).outcome = Some(outcome);
-        });
-        lock(&self.inner.flows).insert(
-            login_id.clone(),
-            LoginFlow::Task {
-                harness: HarnessId::Antigravity,
-                started_at: Instant::now(),
-                state,
-                handle,
-                home: Some(home),
-                port: None,
-            },
-        );
-        Ok(AgentLoginStart {
-            login_id,
-            url: String::new(),
-            mode: AgentLoginMode::Browser,
-            callback_port: None,
-        })
-    }
-
-    async fn google_userinfo_email(&self, access_token: &str) -> Option<String> {
-        let info = self
-            .inner
-            .http
-            .get(&self.inner.endpoints.google_userinfo)
-            .bearer_auth(access_token)
-            .timeout(HTTP_TIMEOUT)
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status);
-        let info: serde_json::Value = match info {
-            Ok(res) => res.json().await.ok()?,
-            Err(error) => {
-                tracing::warn!(error = %crate::http_error::describe_http_error(error), "Google login: its account didn't say who it is");
-                return None;
-            }
-        };
-        str_field(&info, "email").filter(|email| email.contains('@'))
-    }
-
-    async fn google_email(&self, blob: &serde_json::Value) -> Option<String> {
-        if let (Some(refresh), Some(client_id)) =
-            (str_field(blob, "refresh_token"), str_field(blob, "client_id"))
-        {
-            let form = [
-                ("grant_type", "refresh_token"),
-                ("refresh_token", refresh.as_str()),
-                ("client_id", client_id.as_str()),
-                ("client_secret", blob["client_secret"].as_str().unwrap_or_default()),
-            ];
-            let endpoints = &self.inner.endpoints;
-            let refreshed = self
-                .inner
-                .http
-                .post(&endpoints.google_token)
-                .form(&form)
-                .timeout(HTTP_TIMEOUT)
-                .send()
-                .await
-                .and_then(reqwest::Response::error_for_status);
-            let token: serde_json::Value = match refreshed {
-                Ok(res) => res.json().await.ok()?,
-                Err(error) => {
-                    tracing::warn!(error = %crate::http_error::describe_http_error(error), "Google login: no token to look its account up with");
-                    return None;
-                }
-            };
-            if let Some(email) = token["id_token"]
-                .as_str()
-                .and_then(jwt_claims)
-                .and_then(|claims| str_field(&claims, "email"))
-                .filter(|email| email.contains('@'))
-            {
-                return Some(email);
-            }
-            return self
-                .google_userinfo_email(token["access_token"].as_str()?)
-                .await;
-        }
-        if let Some(access_token) = antigravity_access_token(blob)
-            && let Some(email) = self.google_userinfo_email(&access_token).await
-        {
-            return Some(email);
-        }
-        if is_unified_antigravity_token(blob)
-            && let Some(acp) = self.acp_harness(HarnessId::Antigravity)
-            && acp.uses_unified_antigravity_cli()
-            && let Ok(refreshed) = acp.refresh_antigravity_oauth_token(blob).await
-            && let Some(access_token) = antigravity_access_token(&refreshed)
-        {
-            return self.google_userinfo_email(&access_token).await;
-        }
-        None
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn start_file_capture(
-        &self,
-        harness: HarnessId,
-        login_id: String,
-        mut command: zeronium_harness::process::Command,
-        shred: ShredOnDrop,
-        scan_url: fn(&str) -> Option<String>,
-        read: fn(&Path) -> Result<Option<serde_json::Value>, String>,
-        capture: CaptureSink,
-        catalog: Option<CatalogPublisher>,
-    ) -> Result<AgentLoginStart, EngineError> {
-        command
-            .stdin(zeronium_harness::process::Stdio::null())
-            .stdout(zeronium_harness::process::Stdio::piped())
-            .stderr(zeronium_harness::process::Stdio::piped());
-        let cli = stores::cli_name(harness);
-        let child = zeronium_harness::process::spawn_agent(&mut command).map_err(|err| {
-            EngineError::Other(if err.kind() == std::io::ErrorKind::NotFound {
-                format!("The `{cli}` CLI was not found on this device — install it first.")
-            } else {
-                format!("Could not start the {cli} sign-in: {err}")
-            })
-        })?;
-        let (child, output, exit) = wire_login_child(child);
-        let kill = KillOnDrop(child);
-        let url = await_login_url(&output, &exit, scan_url).await;
-        let state = Arc::new(Mutex::new(TaskLoginState {
-            url: (!url.is_empty()).then(|| url.clone()),
-            ..Default::default()
-        }));
-        let task_state = state.clone();
-        let device_code = matches!(harness, HarnessId::Grok | HarnessId::Hermes);
-        let handle = tokio::spawn(async move {
-            let home = shred.0.clone();
-            let wait = async {
-                loop {
-                    let exited = *lock(&exit);
-                    if let Some(found) = read(&home)? {
-                        return Ok(found);
-                    }
-                    if let Some(code) = exited {
-                        return Err(login_child_failure(code, &output));
-                    }
-                    {
-                        let output = lock(&output);
-                        let mut state = lock(&task_state);
-                        if state.url.is_none() {
-                            state.url = scan_url(&output);
-                        }
-                        if device_code && state.message.is_none() {
-                            state.message = scan_device_code(&output)
-                                .map(|code| format!("Enter the code {code} when asked."));
-                        }
-                    }
-                    tokio::time::sleep(Duration::from_millis(250)).await;
-                }
-            };
-            let waited = tokio::time::timeout(FLOW_TTL, wait)
-                .await
-                .unwrap_or_else(|_| Err("The sign-in timed out — start again.".into()));
-            drop(kill);
-            let kept = SignInHome::keep(harness, shred, catalog);
-            let outcome = match waited {
-                Ok(found) => capture(found).await,
-                Err(message) => Err(message),
-            };
-            kept.after_upload(&outcome);
-            lock(&task_state).outcome = Some(outcome);
-        });
-        lock(&self.inner.flows).insert(
-            login_id.clone(),
-            LoginFlow::Task {
-                harness,
-                started_at: Instant::now(),
-                state,
-                handle,
-                home: None,
-                port: None,
-            },
-        );
-        Ok(AgentLoginStart {
-            login_id,
-            url,
-            mode: AgentLoginMode::Browser,
-            callback_port: None,
-        })
-    }
-
     async fn start_antigravity_login(
         &self,
         requester: Option<&str>,
@@ -2675,8 +2119,6 @@ impl AgentAccounts {
                     state: AntigravityPasteState::Ready {
                         login: Arc::new(tokio::sync::Mutex::new(Some(paste))),
                         home,
-                        capture: None,
-                        catalog: None,
                     },
                     started_at: Instant::now(),
                 },
@@ -2861,9 +2303,8 @@ impl AgentAccounts {
             Some(LoginFlow::Claude {
                 verifier,
                 state,
-                capture,
                 ..
-            }) => Ok((verifier.clone(), state.clone(), capture.clone())),
+            }) => Ok((verifier.clone(), state.clone())),
             Some(LoginFlow::AntigravityPaste { .. }) => Err(()),
             _ => {
                 return Err(EngineError::Other(
@@ -2913,7 +2354,7 @@ impl AgentAccounts {
             }
 
             let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let (login, home, started_at, capture, catalog) = {
+            let (login, home) = {
                 let mut flows = lock(&self.inner.flows);
                 match flows.get_mut(login_id) {
                     Some(LoginFlow::AntigravityPaste {
@@ -2924,8 +2365,7 @@ impl AgentAccounts {
                             "This sign-in is already finishing — wait a moment.".into(),
                         ));
                     }
-                    Some(LoginFlow::AntigravityPaste { state, started_at }) => {
-                        let started_at = *started_at;
+                    Some(LoginFlow::AntigravityPaste { state, .. }) => {
                         let prev = std::mem::replace(
                             state,
                             AntigravityPasteState::Committing {
@@ -2933,12 +2373,7 @@ impl AgentAccounts {
                             },
                         );
                         match prev {
-                            AntigravityPasteState::Ready {
-                                login,
-                                home,
-                                capture,
-                                catalog,
-                            } => (login, home, started_at, capture, catalog),
+                            AntigravityPasteState::Ready { login, home } => (login, home),
                             AntigravityPasteState::Committing { .. } => unreachable!(),
                         }
                     }
@@ -2955,7 +2390,7 @@ impl AgentAccounts {
                 cancelled: cancelled.clone(),
                 active: true,
             };
-            let mut home_guard = PasteHomeGuard(Some(home));
+            let home_guard = PasteHomeGuard(Some(home));
             {
                 let mut guard = login.lock().await;
                 if let Some(paste) = guard.take() {
@@ -2976,7 +2411,7 @@ impl AgentAccounts {
             if cancelled.load(std::sync::atomic::Ordering::Acquire) {
                 return Err(EngineError::Other("Sign-in cancelled.".into()));
             }
-            let mut upload = antigravity_capture(home_guard.path())
+            let upload = antigravity_capture(home_guard.path())
                 .map_err(EngineError::Other)?
                 .ok_or_else(|| {
                     EngineError::Other(
@@ -2984,123 +2419,45 @@ impl AgentAccounts {
                             .into(),
                     )
                 })?;
-            if let Some(capture) = capture {
-                if let Some(email) = self
-                    .google_email(&upload["material"]["antigravityToken"])
-                    .await
-                {
-                    upload["profile"] = serde_json::json!({ "email": email });
-                }
-                // Atomically verify ownership under `flows` before dispatching `capture`
-                // so a cancelled or replaced flow can never upload credentials.
-                let still_owned = {
-                    let flows = lock(&self.inner.flows);
-                    !cancelled.load(std::sync::atomic::Ordering::Acquire)
-                        && matches!(
-                            flows.get(login_id),
-                            Some(LoginFlow::AntigravityPaste {
-                                state: AntigravityPasteState::Committing { cancelled: cur },
-                                ..
-                            }) if Arc::ptr_eq(cur, &cancelled)
-                        )
-                };
-                if !still_owned {
-                    return Err(EngineError::Other("Sign-in cancelled.".into()));
-                }
-                let outcome = capture(upload).await;
-                if outcome.is_ok() {
-                    drop(flow_guard);
-                    if let Some(shred) = home_guard.into_shred() {
-                        let kept = SignInHome::keep(HarnessId::Antigravity, shred, catalog);
-                        kept.after_upload(&outcome);
-                    }
-                    return self.list(false).await;
-                }
-                // Upload failed transiently after the OAuth exchange succeeded: restore the
-                // flow to a retryable state ONLY if it was not cancelled while uploading.
-                let restored = {
-                    let mut flows = lock(&self.inner.flows);
-                    let still_current = !cancelled.load(std::sync::atomic::Ordering::Acquire)
-                        && matches!(
-                            flows.get(login_id),
-                            Some(LoginFlow::AntigravityPaste {
-                                state: AntigravityPasteState::Committing { cancelled: cur },
-                                ..
-                            }) if Arc::ptr_eq(cur, &cancelled)
-                        );
-                    if still_current {
-                        if let Some(home) = home_guard.disarm() {
-                            flows.insert(
-                                login_id.to_owned(),
-                                LoginFlow::AntigravityPaste {
-                                    state: AntigravityPasteState::Ready {
-                                        login,
-                                        home,
-                                        capture: Some(capture),
-                                        catalog,
-                                    },
-                                    started_at,
-                                },
-                            );
-                            flow_guard.active = false;
-                            true
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    }
-                };
-                if !restored && cancelled.load(std::sync::atomic::Ordering::Acquire) {
-                    return Err(EngineError::Other("Sign-in cancelled.".into()));
-                }
-                if let Err(err) = outcome {
-                    if restored && !err.to_ascii_lowercase().contains("try again") {
-                        return Err(EngineError::Other(format!("{err} — try again.")));
-                    }
-                    return Err(EngineError::Other(err));
-                }
-            } else {
-                let token = upload["material"]["antigravityToken"].clone();
-                drop(home_guard);
-                if cancelled.load(std::sync::atomic::Ordering::Acquire) {
-                    return Err(EngineError::Other("Sign-in cancelled.".into()));
-                }
-                let email = self.antigravity_email(&token).await;
-                let detected = antigravity_file_login(&token, email).ok_or_else(|| {
-                    EngineError::Other("Antigravity saved a Google login zeronium can't read.".into())
-                })?;
-                // Keep the committing flow registered while waiting for the ops lock so
-                // cancel_login can still cancel this save before it commits.
-                let ops = self.inner.ops.lock().await;
-                let claimed = {
-                    let mut flows = lock(&self.inner.flows);
-                    let is_mine = !cancelled.load(std::sync::atomic::Ordering::Acquire)
-                        && matches!(
-                            flows.get(login_id),
-                            Some(LoginFlow::AntigravityPaste {
-                                state: AntigravityPasteState::Committing { cancelled: cur },
-                                ..
-                            }) if Arc::ptr_eq(cur, &cancelled)
-                        );
-                    if is_mine {
-                        flows.remove(login_id);
-                        flow_guard.active = false;
-                        true
-                    } else {
-                        false
-                    }
-                };
-                if !claimed {
-                    return Err(EngineError::Other("Sign-in cancelled.".into()));
-                }
-                self.save_new_login_locked(&ops, HarnessId::Antigravity, &detected)
-                    .await?;
-                drop(ops);
+            let token = upload["material"]["antigravityToken"].clone();
+            drop(home_guard);
+            if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(EngineError::Other("Sign-in cancelled.".into()));
             }
+            let email = self.antigravity_email(&token).await;
+            let detected = antigravity_file_login(&token, email).ok_or_else(|| {
+                EngineError::Other("Antigravity saved a Google login zeronium can't read.".into())
+            })?;
+            // Keep the committing flow registered while waiting for the ops lock so
+            // cancel_login can still cancel this save before it commits.
+            let ops = self.inner.ops.lock().await;
+            let claimed = {
+                let mut flows = lock(&self.inner.flows);
+                let is_mine = !cancelled.load(std::sync::atomic::Ordering::Acquire)
+                    && matches!(
+                        flows.get(login_id),
+                        Some(LoginFlow::AntigravityPaste {
+                            state: AntigravityPasteState::Committing { cancelled: cur },
+                            ..
+                        }) if Arc::ptr_eq(cur, &cancelled)
+                    );
+                if is_mine {
+                    flows.remove(login_id);
+                    flow_guard.active = false;
+                    true
+                } else {
+                    false
+                }
+            };
+            if !claimed {
+                return Err(EngineError::Other("Sign-in cancelled.".into()));
+            }
+            self.save_new_login_locked(&ops, HarnessId::Antigravity, &detected)
+                .await?;
+            drop(ops);
             return self.list(false).await;
         }
-        let (verifier, expected_state, capture) = kind.unwrap();
+        let (verifier, expected_state) = kind.unwrap();
         let (auth_code, state) = match trimmed.split_once('#') {
             Some((c, s)) => (c.to_string(), s.to_string()),
             None => (trimmed.to_string(), expected_state.clone()),
@@ -3122,7 +2479,6 @@ impl AgentAccounts {
             &verifier,
             CLAUDE_REDIRECT,
             CLAUDE_SCOPES,
-            capture.as_ref(),
         )
         .await?;
         self.remove_flow(login_id);
@@ -3138,7 +2494,6 @@ impl AgentAccounts {
         verifier: &str,
         redirect: &str,
         default_scopes: &str,
-        capture: Option<&CaptureSink>,
     ) -> Result<(), EngineError> {
         let token = self
             .inner
@@ -3242,17 +2597,6 @@ impl AgentAccounts {
         }
         if let (Some(sub), Some(map)) = (subscription_type, oauth.as_object_mut()) {
             map.insert("subscriptionType".into(), serde_json::json!(sub));
-        }
-        if let Some(capture) = capture {
-            let profile = serde_json::json!({
-                "email": email,
-                "displayName": display_name,
-                "organization": org_name,
-                "plan": claude_plan(org_type.as_deref(), rate_tier.as_deref()),
-            });
-            return capture(serde_json::json!({ "credential": oauth, "profile": profile }))
-                .await
-                .map_err(EngineError::Other);
         }
         let mut oauth_account = serde_json::json!({
             "accountUuid": account_uuid,
@@ -3840,6 +3184,81 @@ impl AgentAccounts {
             }
         }
         Some(detected)
+    }
+
+    async fn google_userinfo_email(&self, access_token: &str) -> Option<String> {
+        let info = self
+            .inner
+            .http
+            .get(&self.inner.endpoints.google_userinfo)
+            .bearer_auth(access_token)
+            .timeout(HTTP_TIMEOUT)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status);
+        let info: serde_json::Value = match info {
+            Ok(res) => res.json().await.ok()?,
+            Err(error) => {
+                tracing::warn!(%error, "Google login: its account didn't say who it is");
+                return None;
+            }
+        };
+        str_field(&info, "email").filter(|email| email.contains('@'))
+    }
+
+    async fn google_email(&self, blob: &serde_json::Value) -> Option<String> {
+        if let (Some(refresh), Some(client_id)) =
+            (str_field(blob, "refresh_token"), str_field(blob, "client_id"))
+        {
+            let form = [
+                ("grant_type", "refresh_token"),
+                ("refresh_token", refresh.as_str()),
+                ("client_id", client_id.as_str()),
+                ("client_secret", blob["client_secret"].as_str().unwrap_or_default()),
+            ];
+            let endpoints = &self.inner.endpoints;
+            let refreshed = self
+                .inner
+                .http
+                .post(&endpoints.google_token)
+                .form(&form)
+                .timeout(HTTP_TIMEOUT)
+                .send()
+                .await
+                .and_then(reqwest::Response::error_for_status);
+            let token: serde_json::Value = match refreshed {
+                Ok(res) => res.json().await.ok()?,
+                Err(error) => {
+                    tracing::warn!(%error, "Google login: no token to look its account up with");
+                    return None;
+                }
+            };
+            if let Some(email) = token["id_token"]
+                .as_str()
+                .and_then(jwt_claims)
+                .and_then(|claims| str_field(&claims, "email"))
+                .filter(|email| email.contains('@'))
+            {
+                return Some(email);
+            }
+            return self
+                .google_userinfo_email(token["access_token"].as_str()?)
+                .await;
+        }
+        if let Some(access_token) = antigravity_access_token(blob)
+            && let Some(email) = self.google_userinfo_email(&access_token).await
+        {
+            return Some(email);
+        }
+        if is_unified_antigravity_token(blob)
+            && let Some(acp) = self.acp_harness(HarnessId::Antigravity)
+            && acp.uses_unified_antigravity_cli()
+            && let Ok(refreshed) = acp.refresh_antigravity_oauth_token(blob).await
+            && let Some(access_token) = antigravity_access_token(&refreshed)
+        {
+            return self.google_userinfo_email(&access_token).await;
+        }
+        None
     }
 
     async fn antigravity_email(&self, token: &serde_json::Value) -> Option<String> {
@@ -4866,7 +4285,7 @@ impl AgentAccounts {
     }
 
     async fn claude_key_usage(&self, slot: &Slot) -> Result<UsageSnapshot, ProbeError> {
-        let base = crate::cloud_client::claude_base_url(true, slot.credentials["baseUrl"].as_str())
+        let base = api_keys::claude_base_url(true, slot.credentials["baseUrl"].as_str())
             .map_err(|_| ProbeError::UntrustedEndpoint)?
             .ok_or(ProbeError::NoCredentials { why: NoCredentials::ApiKey })?;
         let key = slot.credentials["key"].as_str()
@@ -5405,15 +4824,6 @@ mod keychain {
         let cancel_sup = cancel.clone();
         let (result_tx, result_rx) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
-            if crate::runner::is_cloud_platform() {
-                let _ = result_tx.send(ExecOutput {
-                    code: None,
-                    stdout: String::new(),
-                    stderr: "a Cloud device has no keychain".into(),
-                    timed_out: false,
-                });
-                return;
-            }
             use tokio::io::AsyncReadExt;
             let Ok(mut child) = tokio::process::Command::new(security_bin())
                 .args(&owned_args)
@@ -5859,9 +5269,6 @@ mod keychain {
         target: &KeychainItemTarget,
         json: &str,
     ) -> WriteExistingResult {
-        if crate::runner::is_cloud_platform() {
-            return WriteExistingResult::Failed("a Cloud device has no keychain".into());
-        }
         match lookup_target(service).await {
             TargetLookup::Present(current) if current == *target => {}
             TargetLookup::Present(_) | TargetLookup::Absent => {
@@ -6373,10 +5780,9 @@ async fn read_json_settled(file: &Path) -> Option<serde_json::Value> {
 
 use zeronium_harness::model_context::KeychainItemTarget;
 #[cfg_attr(not(any(target_os = "macos", test)), allow(unused_imports))]
-use zeronium_harness::model_context::{
-    parse_keychain_item_target, parse_keychain_path,
-    resolve_claude_keychain_account as resolve_keychain_account,
-};
+use zeronium_harness::model_context::{parse_keychain_item_target, parse_keychain_path};
+#[cfg(test)]
+use zeronium_harness::model_context::resolve_claude_keychain_account as resolve_keychain_account;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CredentialSource {
@@ -7362,148 +6768,6 @@ fn login_child_failure(code: Option<i32>, output: &Mutex<String>) -> String {
     zeronium_harness::redact::redact_output(&last)
 }
 
-async fn await_codex_capture(
-    auth_file: &Path,
-    output: &Mutex<String>,
-    exit: &Mutex<Option<Option<i32>>>,
-    state: &Mutex<TaskLoginState>,
-) -> Result<serde_json::Value, String> {
-    let complete = |auth: &serde_json::Value| {
-        let tokens = auth.get("tokens")?;
-        ["id_token", "access_token", "refresh_token"]
-            .iter()
-            .all(|k| {
-                tokens
-                    .get(k)
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|v| !v.is_empty())
-            })
-            .then_some(())
-    };
-    loop {
-        let exited = *lock(exit);
-        if let Some(auth) = read_json(auth_file) {
-            if complete(&auth).is_some() {
-                return Ok(auth);
-            }
-            if auth.get("OPENAI_API_KEY").is_some() && auth.get("tokens").is_none() {
-                return Err(
-                    "Codex signed in with an API key, which Cloud can't refresh — sign \
-                            in with ChatGPT, or save the key as an OpenAI API key instead."
-                        .into(),
-                );
-            }
-        }
-        if let Some(code) = exited {
-            return Err(login_child_failure(code, output));
-        }
-        {
-            let mut state = lock(state);
-            if state.url.is_none() {
-                state.url = scan_openai_url(&lock(output));
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
-}
-
-fn cursor_capture(home: &Path) -> Result<Option<serde_json::Value>, String> {
-    let Some(auth) = read_json(&home.join("auth.json")) else {
-        return Ok(None);
-    };
-    let Some(key) = str_field(&auth, "apiKey") else {
-        return Ok(None);
-    };
-    let mut material = serde_json::json!({ "key": key });
-    if let Some(expires_at) = auth.get("apiKeyExpiresAtMs").and_then(|v| v.as_i64()) {
-        material["expiresAt"] = serde_json::json!(expires_at);
-    }
-    let mut upload = serde_json::json!({ "provider": "cursor-key", "material": material });
-    if let Some(email) = str_field(&auth, "email") {
-        upload["profile"] = serde_json::json!({ "email": email });
-    }
-    Ok(Some(upload))
-}
-
-fn grok_capture(home: &Path) -> Result<Option<serde_json::Value>, String> {
-    let Some(auth) = read_json(&home.join("auth.json")) else {
-        return Ok(None);
-    };
-    let Some(detected) = stores::parse_grok_auth(auth) else {
-        return Ok(None);
-    };
-    let (Some(entry), Some(scope)) = (detected.credentials, detected.store_key) else {
-        return Ok(None);
-    };
-    if str_field(&entry, "refresh_token").is_none() {
-        return Ok(None);
-    }
-    let mut profile = serde_json::Map::new();
-    let email = &detected.profile.email;
-    if email.contains('@') {
-        profile.insert("email".into(), serde_json::json!(email));
-    }
-    if let Some(name) = &detected.profile.display_name {
-        profile.insert("displayName".into(), serde_json::json!(name));
-    }
-    if let Some(plan) = &detected.profile.plan {
-        profile.insert("plan".into(), serde_json::json!(plan));
-    }
-    Ok(Some(serde_json::json!({
-        "provider": "grok",
-        "material": { "grokAuth": entry, "scope": scope },
-        "profile": profile,
-    })))
-}
-
-fn jwt_email(token: Option<&str>) -> Option<String> {
-    let claims = jwt_claims(token?)?;
-    str_field(&claims, "email").filter(|email| email.contains('@'))
-}
-
-fn email_profile(email: Option<String>) -> serde_json::Value {
-    match email {
-        Some(email) => serde_json::json!({ "email": email }),
-        None => serde_json::json!({}),
-    }
-}
-
-fn hermes_nous_capture(home: &Path) -> Result<Option<serde_json::Value>, String> {
-    let Some(auth) = read_json(&home.join("auth.json")) else {
-        return Ok(None);
-    };
-    let record = &auth["providers"]["nous"];
-    if str_field(record, "access_token").is_none() || str_field(record, "refresh_token").is_none()
-    {
-        return Ok(None);
-    }
-    let email = jwt_email(record["access_token"].as_str());
-    Ok(Some(serde_json::json!({
-        "provider": "nous",
-        "material": { "nousAuth": record },
-        "profile": email_profile(email),
-    })))
-}
-
-fn hermes_xai_capture(home: &Path) -> Result<Option<serde_json::Value>, String> {
-    let Some(auth) = read_json(&home.join("auth.json")) else {
-        return Ok(None);
-    };
-    let record = &auth["providers"]["xai-oauth"];
-    let tokens = &record["tokens"];
-    if str_field(tokens, "access_token").is_none() || str_field(tokens, "refresh_token").is_none()
-    {
-        return Ok(None);
-    }
-    let email = jwt_email(tokens["id_token"].as_str())
-        .or_else(|| jwt_email(tokens["access_token"].as_str()));
-    Ok(Some(serde_json::json!({
-        "provider": "xai-oauth",
-        "material": { "xaiOauth": record },
-        "profile": email_profile(email),
-    })))
-}
-
 fn antigravity_capture(home: &Path) -> Result<Option<serde_json::Value>, String> {
     if let Some(blob) = read_json(&zeronium_harness::acp::antigravity_oauth_token_file(home))
         && is_unified_antigravity_token(&blob)
@@ -7525,72 +6789,12 @@ fn antigravity_capture(home: &Path) -> Result<Option<serde_json::Value>, String>
     })))
 }
 
-pub(crate) fn muse_capture(file: &Path) -> Option<serde_json::Value> {
-    let auth = read_json(file)?;
-    let login = muse_login_record(&auth)?;
-    let mut profile = serde_json::Map::new();
-    if let Some(email) = str_field(login, "user_email").filter(|e| e.contains('@')) {
-        profile.insert("email".into(), serde_json::json!(email));
-    }
-    if let Some(name) = str_field(login, "user_full_name") {
-        profile.insert("displayName".into(), serde_json::json!(name));
-    }
-    Some(serde_json::json!({
-        "provider": "muse",
-        "material": { "museAuth": auth },
-        "profile": profile,
-    }))
-}
-
-fn muse_login_record(auth: &serde_json::Value) -> Option<&serde_json::Value> {
-    let meta = &auth["providers"]["meta"];
-    if str_field(meta, "access_token").is_some() {
-        return Some(meta);
-    }
-    fn find(value: &serde_json::Value, depth: usize) -> Option<&serde_json::Value> {
-        let map = value.as_object()?;
-        if map
-            .get("access_token")
-            .and_then(|v| v.as_str())
-            .is_some_and(|t| !t.is_empty())
-        {
-            return Some(value);
-        }
-        if depth == 0 {
-            return None;
-        }
-        map.values().find_map(|v| find(v, depth - 1))
-    }
-    find(auth, 3)
-}
-
 struct KillOnDrop(Arc<Mutex<Option<zeronium_harness::process::Child>>>);
 
 impl Drop for KillOnDrop {
     fn drop(&mut self) {
         if let Some(child) = lock(&self.0).as_mut() {
             let _ = child.start_kill();
-        }
-    }
-}
-
-enum SignInHome {
-    Shredded,
-    Kept(HarnessId, ShredOnDrop, CatalogPublisher),
-}
-
-impl SignInHome {
-    fn keep(harness: HarnessId, shred: ShredOnDrop, catalog: Option<CatalogPublisher>) -> Self {
-        match catalog.filter(|_| crate::sign_in_catalog::discovers_at_sign_in(harness)) {
-            Some(catalog) => Self::Kept(harness, shred, catalog),
-            None => Self::Shredded,
-        }
-    }
-
-    fn after_upload(self, outcome: &Result<(), String>) {
-        if let (Self::Kept(harness, shred, catalog), Ok(())) = (self, outcome) {
-            let env = crate::sign_in_catalog::home_env(harness, &shred.0);
-            crate::sign_in_catalog::discover_then_publish(harness, env, shred, Some(catalog));
         }
     }
 }
@@ -7910,6 +7114,7 @@ fn stage_file_atomic(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
 
     #[test]
     fn a_start_retries_format_errors_only() {
@@ -7925,236 +7130,6 @@ mod tests {
         let entries = retry_format_errors(entries);
         assert_eq!(entries["schema"].retry_at, None);
         assert!(entries["limited"].retry_at.is_some());
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_sign_in_home_stays_only_for_its_new_accounts_models() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let home = |name: &str| {
-            let home = dir.path().join(name);
-            std::fs::create_dir_all(&home).unwrap();
-            std::fs::write(home.join("auth.json"), "{}").unwrap();
-            home
-        };
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(HarnessId, Vec<String>)>();
-        let publisher: CatalogPublisher = Arc::new(move |harness, models: Vec<zeronium_proto::Model>| {
-            let tx = tx.clone();
-            Box::pin(async move {
-                let _ = tx.send((harness, models.into_iter().map(|m| m.id).collect()));
-            })
-        });
-
-        let plain = home("plain");
-        let kept = SignInHome::keep(HarnessId::Grok, ShredOnDrop(plain.clone()), None);
-        assert!(!plain.exists(), "no publisher: gone before the upload");
-        kept.after_upload(&Ok(()));
-
-        let hermes = home("hermes");
-        let _kept = SignInHome::keep(HarnessId::Hermes, ShredOnDrop(hermes.clone()), Some(publisher.clone()));
-        assert!(!hermes.exists(), "Hermes reaches several providers: nothing to discover");
-
-        let failed = home("failed");
-        let kept = SignInHome::keep(HarnessId::Grok, ShredOnDrop(failed.clone()), Some(publisher.clone()));
-        assert!(failed.exists(), "kept through the upload");
-        kept.after_upload(&Err("refused".into()));
-        assert!(!failed.exists(), "a failed upload: gone, nothing discovered");
-
-        let grok = home("grok");
-        let script = dir.path().join("engine");
-        std::fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\n[ \"$GROK_HOME\" = \"{}\" ] && [ -f \"$GROK_HOME/auth.json\" ] && echo '[{{\"id\":\"grok-4.7\",\"label\":\"Grok 4.7\"}}]'\n",
-                grok.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        crate::sign_in_catalog::test_exe::set(Some(script));
-        let kept = SignInHome::keep(HarnessId::Grok, ShredOnDrop(grok.clone()), Some(publisher));
-        kept.after_upload(&Ok(()));
-        let published = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap().unwrap();
-        crate::sign_in_catalog::test_exe::set(None);
-        assert_eq!(published, (HarnessId::Grok, vec!["grok-4.7".to_string()]));
-        assert!(!grok.exists(), "gone once discovery ended");
-        assert!(rx.try_recv().is_err(), "nothing else was published");
-    }
-    use super::*;
-
-    #[tokio::test]
-    async fn antigravity_paste_login_single_commit_and_retry_on_upload_failure() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        let dir = tempfile::tempdir().unwrap();
-        let config = AgentAccountsConfig::isolated(&dir.path().join("root"));
-        let endpoints = ProbeEndpoints {
-            google_userinfo: "http://127.0.0.1:1/userinfo".into(),
-            google_token: "http://127.0.0.1:1/token".into(),
-            allow_slot_refresh: false,
-            ..ProbeEndpoints::default()
-        };
-        let accounts = AgentAccounts::with_endpoints(config, endpoints, Default::default());
-
-        let paste_home = dir.path().join("paste-home");
-        let oauth_file = zeronium_harness::acp::antigravity_oauth_token_file(&paste_home);
-        std::fs::create_dir_all(oauth_file.parent().unwrap()).unwrap();
-        std::fs::write(
-            &oauth_file,
-            serde_json::json!({
-                "token": {
-                    "access_token": "ya29.paste",
-                    "token_type": "Bearer",
-                    "refresh_token": "1//paste-rt",
-                    "expiry": "2099-01-01T00:00:00Z"
-                },
-                "auth_method": "consumer"
-            })
-            .to_string(),
-        )
-        .unwrap();
-
-        let attempts = Arc::new(AtomicUsize::new(0));
-        let entered = Arc::new(tokio::sync::Notify::new());
-        let release = Arc::new(tokio::sync::Notify::new());
-        let attempts_cb = attempts.clone();
-        let entered_cb = entered.clone();
-        let release_cb = release.clone();
-        let capture: CaptureSink = Arc::new(move |_upload| {
-            let attempts = attempts_cb.clone();
-            let entered = entered_cb.clone();
-            let release = release_cb.clone();
-            Box::pin(async move {
-                let n = attempts.fetch_add(1, Ordering::SeqCst);
-                if n == 0 {
-                    entered.notify_one();
-                    release.notified().await;
-                    return Err("vault temporarily unavailable".into());
-                }
-                Ok(())
-            })
-        });
-
-        let login_id = "paste-single-commit";
-        lock(&accounts.inner.flows).insert(
-            login_id.into(),
-            LoginFlow::AntigravityPaste {
-                state: AntigravityPasteState::Ready {
-                    login: Arc::new(tokio::sync::Mutex::new(None)),
-                    home: paste_home.clone(),
-                    capture: Some(capture),
-                    catalog: None,
-                },
-                started_at: Instant::now(),
-            },
-        );
-
-        let accounts_1 = accounts.clone();
-        let first = tokio::spawn(async move { accounts_1.complete_login(login_id, "code-1").await });
-        entered.notified().await;
-
-        // While the first commit is in flight, a second complete_login gets a non-terminal
-        // busy error instead of a terminal "expired" error.
-        let second_err = accounts
-            .complete_login(login_id, "code-1")
-            .await
-            .expect_err("overlapping commit must be rejected");
-        assert!(
-            second_err.to_string().contains("already finishing")
-                && !second_err.to_string().contains("expired"),
-            "overlapping commit must return non-terminal busy error: {second_err}"
-        );
-
-        // Release first commit to fail upload -> flow returns to retryable state.
-        release.notify_one();
-        let first_err = first.await.unwrap().expect_err("first upload failed");
-        assert!(first_err.to_string().contains("temporarily unavailable"), "{first_err}");
-        assert!(paste_home.exists(), "captured home kept for upload retry");
-
-        // Retry succeeds once, shreds home, and removes flow.
-        accounts
-            .complete_login(login_id, "code-1")
-            .await
-            .expect("retry upload succeeds");
-        assert_eq!(attempts.load(Ordering::SeqCst), 2);
-        assert!(!paste_home.exists(), "home shredded after successful commit");
-        assert!(lock(&accounts.inner.flows).get(login_id).is_none());
-    }
-
-    #[tokio::test]
-    async fn antigravity_paste_cancel_during_blocked_upload_does_not_restore_flow() {
-        let dir = tempfile::tempdir().unwrap();
-        let config = AgentAccountsConfig::isolated(&dir.path().join("root"));
-        let accounts = AgentAccounts::new(config);
-
-        let paste_home = dir.path().join("paste-home-cancel");
-        let oauth_file = zeronium_harness::acp::antigravity_oauth_token_file(&paste_home);
-        std::fs::create_dir_all(oauth_file.parent().unwrap()).unwrap();
-        std::fs::write(
-            &oauth_file,
-            serde_json::json!({
-                "token": {
-                    "access_token": "ya29.cancel-test",
-                    "token_type": "Bearer",
-                    "refresh_token": "1//cancel-rt",
-                    "expiry": "2099-01-01T00:00:00Z"
-                },
-                "auth_method": "consumer"
-            })
-            .to_string(),
-        )
-        .unwrap();
-
-        let entered = Arc::new(tokio::sync::Notify::new());
-        let release = Arc::new(tokio::sync::Notify::new());
-        let entered_c = entered.clone();
-        let release_c = release.clone();
-        let capture: CaptureSink = Arc::new(move |_upload| {
-            let entered = entered_c.clone();
-            let release = release_c.clone();
-            Box::pin(async move {
-                entered.notify_one();
-                release.notified().await;
-                Err("vault temporarily unavailable".into())
-            })
-        });
-
-        let login_id = "paste-cancel-inflight";
-        lock(&accounts.inner.flows).insert(
-            login_id.into(),
-            LoginFlow::AntigravityPaste {
-                state: AntigravityPasteState::Ready {
-                    login: Arc::new(tokio::sync::Mutex::new(None)),
-                    home: paste_home.clone(),
-                    capture: Some(capture),
-                    catalog: None,
-                },
-                started_at: Instant::now(),
-            },
-        );
-
-        let accounts_1 = accounts.clone();
-        let in_flight =
-            tokio::spawn(async move { accounts_1.complete_login(login_id, "code-1").await });
-        entered.notified().await;
-
-        // Cancel while capture upload is blocked.
-        accounts.cancel_login(login_id);
-        assert!(lock(&accounts.inner.flows).get(login_id).is_none());
-
-        // Release capture with a transient failure: flow MUST NOT be restored and home MUST be shredded.
-        release.notify_one();
-        let err = in_flight.await.unwrap().expect_err("cancelled commit errors");
-        assert!(err.to_string().contains("cancelled"), "{err}");
-        assert!(
-            lock(&accounts.inner.flows).get(login_id).is_none(),
-            "cancelled paste login must not be re-inserted on upload failure"
-        );
-        assert!(
-            !paste_home.exists(),
-            "captured OAuth home must be shredded when cancelled during upload"
-        );
     }
 
     #[tokio::test]
@@ -8462,8 +7437,6 @@ mod tests {
                 state: AntigravityPasteState::Ready {
                     login: Arc::new(tokio::sync::Mutex::new(None)),
                     home: paste_home.clone(),
-                    capture: None,
-                    catalog: None,
                 },
                 started_at: Instant::now(),
             },
@@ -8985,104 +7958,6 @@ mod tests {
         assert_eq!(str_field(&merged.credentials, "client_secret").as_deref(), Some("csec-new"));
     }
 
-    #[tokio::test]
-    async fn antigravity_cloud_paste_cancel_before_upload_prevents_capture_dispatch() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let entered_userinfo = Arc::new(tokio::sync::Notify::new());
-        let release_userinfo = Arc::new(tokio::sync::Notify::new());
-        let entered_c = entered_userinfo.clone();
-        let release_c = release_userinfo.clone();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            if let Ok((mut sock, _)) = listener.accept().await {
-                let mut buf = [0u8; 4096];
-                let _ = sock.read(&mut buf).await;
-                entered_c.notify_one();
-                release_c.notified().await;
-                let body = r#"{"email":"cloud@example.com"}"#;
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = sock.write_all(resp.as_bytes()).await;
-                let _ = sock.flush().await;
-            }
-        });
-
-        let dir = tempfile::tempdir().unwrap();
-        let config = AgentAccountsConfig::isolated(&dir.path().join("root"));
-        let endpoints = ProbeEndpoints {
-            google_userinfo: format!("http://{addr}/userinfo"),
-            ..Default::default()
-        };
-        let accounts = AgentAccounts::with_endpoints(config, endpoints, Default::default());
-
-        let paste_home = dir.path().join("paste-cloud-cancel-before-upload");
-        let oauth_file = zeronium_harness::acp::antigravity_oauth_token_file(&paste_home);
-        std::fs::create_dir_all(oauth_file.parent().unwrap()).unwrap();
-        std::fs::write(
-            &oauth_file,
-            serde_json::json!({
-                "token": {
-                    "access_token": "ya29.cloud-cancel",
-                    "token_type": "Bearer",
-                    "refresh_token": "1//cloud-cancel-rt",
-                    "expiry": "2099-01-01T00:00:00Z"
-                },
-                "auth_method": "consumer"
-            })
-            .to_string(),
-        )
-        .unwrap();
-
-        let uploads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let uploads_c = uploads.clone();
-        let capture: CaptureSink = Arc::new(move |_upload| {
-            uploads_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Box::pin(async move { Ok(()) })
-        });
-
-        let login_id = "paste-cloud-cancel-before-capture";
-        lock(&accounts.inner.flows).insert(
-            login_id.into(),
-            LoginFlow::AntigravityPaste {
-                state: AntigravityPasteState::Ready {
-                    login: Arc::new(tokio::sync::Mutex::new(None)),
-                    home: paste_home.clone(),
-                    capture: Some(capture),
-                    catalog: None,
-                },
-                started_at: Instant::now(),
-            },
-        );
-
-        let accounts_1 = accounts.clone();
-        let task = tokio::spawn(async move { accounts_1.complete_login(login_id, "code-1").await });
-        entered_userinfo.notified().await;
-
-        // Simulate the exact race where the flow is removed from `flows` (even before any
-        // out-of-lock flag update could occur) AND cancel_login runs during google_email.
-        accounts.cancel_login(login_id);
-        release_userinfo.notify_one();
-
-        let err = task
-            .await
-            .unwrap()
-            .expect_err("cancelled cloud paste login must fail before upload");
-        assert!(err.to_string().contains("cancelled"), "{err}");
-        assert_eq!(
-            uploads.load(std::sync::atomic::Ordering::SeqCst),
-            0,
-            "cancelled cloud paste login must never dispatch capture(upload)"
-        );
-        assert!(
-            !paste_home.exists(),
-            "captured home must be shredded when cancelled before upload"
-        );
-        server.abort();
-    }
 
     #[cfg(target_os = "macos")]
     static SECURITY_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -11740,422 +10615,6 @@ mod login_tests {
         assert!(!routes.is_registered(&remote.login_id));
     }
 
-    fn recording_sink(
-        fail: Option<&'static str>,
-    ) -> (CaptureSink, Arc<Mutex<Vec<serde_json::Value>>>) {
-        let got = Arc::new(Mutex::new(Vec::new()));
-        let log = got.clone();
-        let sink: CaptureSink = Arc::new(move |value| {
-            let log = log.clone();
-            Box::pin(async move {
-                lock(&log).push(value);
-                fail.map_or(Ok(()), |message| Err(message.to_string()))
-            })
-        });
-        (sink, got)
-    }
-
-    async fn poll_until_settled_slowly(accounts: &AgentAccounts, login_id: &str) -> AgentLoginPoll {
-        for _ in 0..200 {
-            let poll = accounts.poll_login(login_id).await.unwrap();
-            if poll.status != AgentLoginStatus::Pending {
-                return poll;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        panic!("login never settled");
-    }
-
-    fn no_sign_in_homes_left(root: &Path) -> bool {
-        std::fs::read_dir(config(root).root_dir())
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .all(|e| !e.file_name().to_string_lossy().starts_with(".login-"))
-            })
-            .unwrap_or(true)
-    }
-
-    #[tokio::test]
-    async fn claude_capture_hands_off_tokens_without_touching_this_device() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (token_url, _server) = token_server().await;
-        let accounts = loopback_accounts(tmp.path(), token_url);
-        let (sink, captured) = recording_sink(None);
-        let start = accounts
-            .start_capture_login(HarnessId::ClaudeCode, None, sink)
-            .await
-            .unwrap();
-        assert_eq!(start.mode, AgentLoginMode::Browser);
-        let port = start.callback_port.unwrap();
-        let state = reqwest::Url::parse(&start.url)
-            .unwrap()
-            .query_pairs()
-            .find(|(k, _)| k == "state")
-            .unwrap()
-            .1
-            .into_owned();
-        let response = browser_get(port, &format!("/callback?code=good-code&state={state}")).await;
-        assert!(response.starts_with("HTTP/1.1 302"), "{response}");
-        let poll = poll_until_settled(&accounts, &start.login_id).await;
-        assert_eq!(poll.status, AgentLoginStatus::Done, "{:?}", poll.message);
-
-        let captured = lock(&captured).clone();
-        assert_eq!(captured.len(), 1);
-        let credential = &captured[0]["credential"];
-        assert_eq!(credential["accessToken"], "access");
-        assert_eq!(credential["refreshToken"], "refresh");
-        assert!(credential["expiresAt"].as_i64().unwrap() > now_ms());
-        assert!(
-            credential["scopes"]
-                .as_array()
-                .is_some_and(|s| !s.is_empty())
-        );
-        assert!(captured[0]["profile"].is_object());
-        let config = config(tmp.path());
-        assert!(!config.claude_creds_file().exists());
-        assert!(!config.claude_config_file.exists());
-        assert!(accounts.read_slots(HarnessId::ClaudeCode).is_empty());
-        let snapshot = accounts.list(false).await.unwrap();
-        assert!(
-            !snapshot
-                .accounts
-                .iter()
-                .any(|a| a.harness == HarnessId::ClaudeCode)
-        );
-    }
-
-    #[tokio::test]
-    async fn claude_capture_keeps_the_live_login_and_reports_upload_failures() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (token_url, _server) = token_server().await;
-        let accounts = loopback_accounts(tmp.path(), token_url);
-        write_live_claude(tmp.path(), "acct-bob", "bob@example.com", "bob-token");
-        accounts.list(false).await.unwrap();
-        let live_before = std::fs::read_to_string(config(tmp.path()).claude_creds_file()).unwrap();
-        let slots_before = accounts.read_slots(HarnessId::ClaudeCode).len();
-
-        let (sink, captured) = recording_sink(Some("The vault refused that sign-in."));
-        let start = accounts
-            .start_capture_login(HarnessId::ClaudeCode, None, sink)
-            .await
-            .unwrap();
-        let state = reqwest::Url::parse(&start.url)
-            .unwrap()
-            .query_pairs()
-            .find(|(k, _)| k == "state")
-            .unwrap()
-            .1
-            .into_owned();
-        let page = browser_get(
-            start.callback_port.unwrap(),
-            &format!("/callback?code=good-code&state={state}"),
-        )
-        .await;
-        assert!(page.starts_with("HTTP/1.1 400"), "{page}");
-        assert!(page.contains("The vault refused that sign-in."), "{page}");
-        let poll = poll_until_settled(&accounts, &start.login_id).await;
-        assert_eq!(poll.status, AgentLoginStatus::Error);
-        assert_eq!(
-            poll.message.as_deref(),
-            Some("The vault refused that sign-in.")
-        );
-        assert_eq!(lock(&captured).len(), 1);
-        assert_eq!(
-            std::fs::read_to_string(config(tmp.path()).claude_creds_file()).unwrap(),
-            live_before,
-            "the live login is never rewritten"
-        );
-        assert_eq!(
-            accounts.read_slots(HarnessId::ClaudeCode).len(),
-            slots_before
-        );
-    }
-
-    #[cfg(unix)]
-    fn fake_codex(root: &Path, auth_json: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        let script = root.join("fake-codex");
-        std::fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\n\
-                 echo 'Starting local login server on http://localhost:1455.' >&2\n\
-                 echo 'https://auth.openai.com/oauth/authorize?response_type=code&state=s' >&2\n\
-                 sleep 0.3\n\
-                 printf '%s' '{auth_json}' > \"$CODEX_HOME/auth.json\"\n\
-                 sleep 0.2\n"
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        script
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn codex_capture_uploads_auth_json_and_shreds_the_throwaway_home() {
-        let tmp = tempfile::tempdir().unwrap();
-        let accounts = AgentAccounts::new(config(tmp.path()));
-        accounts.override_cli(
-            HarnessId::Codex,
-            fake_codex(
-                tmp.path(),
-                r#"{"tokens":{"id_token":"id","access_token":"at","refresh_token":"rt","account_id":"acct"},"last_refresh":"2026-10-01T00:00:00Z"}"#,
-            ),
-        );
-        let (sink, captured) = recording_sink(None);
-        let start = accounts
-            .start_capture_login(HarnessId::Codex, None, sink)
-            .await
-            .unwrap();
-        assert!(
-            start.url.starts_with("https://auth.openai.com/"),
-            "{}",
-            start.url
-        );
-        let poll = poll_until_settled_slowly(&accounts, &start.login_id).await;
-        assert_eq!(poll.status, AgentLoginStatus::Done, "{:?}", poll.message);
-
-        let captured = lock(&captured).clone();
-        assert_eq!(captured.len(), 1);
-        assert_eq!(captured[0]["tokens"]["refresh_token"], "rt");
-        assert!(no_sign_in_homes_left(tmp.path()));
-        assert!(!config(tmp.path()).codex_auth_file().exists());
-        assert!(accounts.read_slots(HarnessId::Codex).is_empty());
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn codex_capture_refuses_an_api_key_login() {
-        let tmp = tempfile::tempdir().unwrap();
-        let accounts = AgentAccounts::new(config(tmp.path()));
-        accounts.override_cli(
-            HarnessId::Codex,
-            fake_codex(tmp.path(), r#"{"OPENAI_API_KEY":"sk-test"}"#),
-        );
-        let (sink, captured) = recording_sink(None);
-        let start = accounts
-            .start_capture_login(HarnessId::Codex, None, sink)
-            .await
-            .unwrap();
-        let poll = poll_until_settled_slowly(&accounts, &start.login_id).await;
-        assert_eq!(poll.status, AgentLoginStatus::Error);
-        assert!(poll.message.unwrap().contains("API key"));
-        assert!(lock(&captured).is_empty(), "nothing is uploaded");
-        assert!(no_sign_in_homes_left(tmp.path()));
-    }
-
-    #[cfg(unix)]
-    fn fake_login_cli(
-        root: &Path,
-        name: &str,
-        home_var: &str,
-        url: &str,
-        contents: &str,
-    ) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        let script = root.join(name);
-        std::fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\n\
-                 echo 'Open {url} and enter the code ABCD-EFGH' >&2\n\
-                 sleep 0.3\n\
-                 printf '%s' '{contents}' > \"${home_var}/auth.json\"\n\
-                 sleep 0.2\n"
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        script
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn grok_capture_uploads_the_token_set_and_leaves_this_device_alone() {
-        let tmp = tempfile::tempdir().unwrap();
-        let accounts = AgentAccounts::new(config(tmp.path()));
-        let auth = r#"{"https://auth.x.ai::client-1":{"key":"at","refresh_token":"rt","expires_at":"2030-01-01T00:00:00Z","oidc_issuer":"https://auth.x.ai","oidc_client_id":"client-1","user_id":"u1","email":"ada@x.ai","first_name":"Ada","subscription_tier":"SUBSCRIPTION_TIER_SUPER_GROK"}}"#;
-        accounts.override_cli(
-            HarnessId::Grok,
-            fake_login_cli(
-                tmp.path(),
-                "fake-grok",
-                "GROK_HOME",
-                "https://accounts.x.ai/device",
-                auth,
-            ),
-        );
-        let (sink, captured) = recording_sink(None);
-        let start = accounts
-            .start_capture_login(HarnessId::Grok, None, sink)
-            .await
-            .unwrap();
-        assert!(
-            start.url.starts_with("https://accounts.x.ai/"),
-            "{}",
-            start.url
-        );
-        let poll = poll_until_settled_slowly(&accounts, &start.login_id).await;
-        assert_eq!(poll.status, AgentLoginStatus::Done, "{:?}", poll.message);
-        let captured = lock(&captured).clone();
-        assert_eq!(captured.len(), 1);
-        let upload = &captured[0];
-        assert_eq!(upload["provider"], "grok");
-        assert_eq!(upload["material"]["scope"], "https://auth.x.ai::client-1");
-        assert_eq!(upload["material"]["grokAuth"]["refresh_token"], "rt");
-        assert_eq!(upload["profile"]["email"], "ada@x.ai");
-        assert!(no_sign_in_homes_left(tmp.path()));
-        assert!(accounts.read_slots(HarnessId::Grok).is_empty());
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn hermes_capture_uploads_its_nous_login_and_leaves_this_device_alone() {
-        let tmp = tempfile::tempdir().unwrap();
-        let accounts = AgentAccounts::new(config(tmp.path()));
-        let live = accounts.inner.config.hermes_home.join("auth.json");
-        std::fs::create_dir_all(live.parent().unwrap()).unwrap();
-        std::fs::write(&live, r#"{"version":1,"providers":{}}"#).unwrap();
-        let auth = r#"{"version":1,"providers":{"nous":{"access_token":"nat","refresh_token":"nrt","expires_at":"2030-01-01T00:00:00Z","client_id":"hermes-cli","portal_base_url":"https://portal.nousresearch.com","inference_base_url":"https://inference-api.nousresearch.com/v1","scope":"inference:invoke"}}}"#;
-        accounts.override_cli(
-            HarnessId::Hermes,
-            fake_login_cli(
-                tmp.path(),
-                "fake-hermes",
-                "HERMES_HOME",
-                "https://portal.nousresearch.com/device",
-                auth,
-            ),
-        );
-        let (sink, captured) = recording_sink(None);
-        let start = accounts
-            .start_capture_login(HarnessId::Hermes, Some("nous"), sink)
-            .await
-            .unwrap();
-        let poll = poll_until_settled_slowly(&accounts, &start.login_id).await;
-        assert_eq!(poll.status, AgentLoginStatus::Done, "{:?}", poll.message);
-        let captured = lock(&captured).clone();
-        assert_eq!(captured.len(), 1);
-        assert_eq!(captured[0]["provider"], "nous");
-        assert_eq!(captured[0]["material"]["nousAuth"]["refresh_token"], "nrt");
-        assert_eq!(
-            captured[0]["material"]["nousAuth"]["portal_base_url"],
-            "https://portal.nousresearch.com"
-        );
-        assert_eq!(
-            std::fs::read_to_string(&live).unwrap(),
-            r#"{"version":1,"providers":{}}"#
-        );
-        assert!(no_sign_in_homes_left(tmp.path()));
-    }
-
-    #[test]
-    fn hermes_xai_antigravity_and_muse_captures_are_their_own_records() {
-        let tmp = tempfile::tempdir().unwrap();
-        let home = tmp.path();
-        let claims = |claims: serde_json::Value| {
-            format!(
-                "h.{}.s",
-                BASE64_URL.encode(serde_json::to_vec(&claims).unwrap())
-            )
-        };
-        assert_eq!(hermes_xai_capture(home), Ok(None));
-        let id_token = claims(serde_json::json!({ "email": "ada@x.ai" }));
-        let auth = serde_json::json!({ "providers": { "xai-oauth": {
-            "tokens": { "access_token": "xat", "refresh_token": "xrt", "id_token": id_token },
-            "auth_mode": "oauth_device_code",
-            "discovery": { "token_endpoint": "https://auth.x.ai/oauth2/token" },
-        } } });
-        std::fs::write(home.join("auth.json"), auth.to_string()).unwrap();
-        let xai = hermes_xai_capture(home).unwrap().unwrap();
-        assert_eq!(xai["provider"], "xai-oauth");
-        assert_eq!(xai["material"]["xaiOauth"]["tokens"]["refresh_token"], "xrt");
-        assert_eq!(xai["profile"]["email"], "ada@x.ai");
-        assert_eq!(hermes_nous_capture(home), Ok(None), "no Nous login there");
-        assert_eq!(antigravity_capture(home), Ok(None));
-        let acp = home.join("antigravity-acp");
-        std::fs::create_dir_all(&acp).unwrap();
-        std::fs::write(
-            acp.join("acp_token.json"),
-            r#"{"client_id":"cid","client_secret":"cs","refresh_token":"grt","token_uri":"https://oauth2.googleapis.com/token","scopes":["openid"],"project_id":"p1"}"#,
-        )
-        .unwrap();
-        let google = antigravity_capture(home).unwrap().unwrap();
-        assert_eq!(google["provider"], "antigravity");
-        assert_eq!(google["material"]["antigravityToken"]["project_id"], "p1");
-        let muse = home.join("muse.json");
-        assert_eq!(muse_capture(&muse), None);
-        std::fs::write(
-            &muse,
-            r#"{"schema_version":2,"providers":{"meta":{"mechanism":"oauth","access_token":"mat","expires_at":1900000000,"user_email":"ada@meta.com","user_full_name":"Ada L"}}}"#,
-        )
-        .unwrap();
-        let meta = muse_capture(&muse).unwrap();
-        assert_eq!(meta["provider"], "muse");
-        assert_eq!(meta["material"]["museAuth"]["schema_version"], 2);
-        assert_eq!(meta["profile"]["email"], "ada@meta.com");
-        assert_eq!(meta["profile"]["displayName"], "Ada L");
-        std::fs::write(
-            &muse,
-            r#"{"schema_version":3,"accounts":{"default":{"meta":{"access_token":"mat2"}}}}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            muse_capture(&muse).unwrap()["material"]["museAuth"]["schema_version"],
-            3,
-            "found deeper, wherever Muse puts it"
-        );
-    }
-
-    #[test]
-    fn a_cursor_capture_is_its_key_and_expiry() {
-        let tmp = tempfile::tempdir().unwrap();
-        assert_eq!(cursor_capture(tmp.path()), Ok(None), "nothing minted yet");
-        std::fs::write(
-            tmp.path().join("auth.json"),
-            r#"{"apiKey":"key_1","apiKeyExpiresAtMs":1900000000000,"email":"ada@example.com"}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            cursor_capture(tmp.path()).unwrap(),
-            Some(serde_json::json!({
-                "provider": "cursor-key",
-                "material": {"key": "key_1", "expiresAt": 1900000000000i64},
-                "profile": {"email": "ada@example.com"},
-            }))
-        );
-        std::fs::write(
-            tmp.path().join("auth.json"),
-            r#"{"https://auth.x.ai::c":{"key":"at","user_id":"u"}}"#,
-        )
-        .unwrap();
-        assert_eq!(grok_capture(tmp.path()), Ok(None));
-    }
-
-    #[tokio::test]
-    async fn capture_is_offered_only_for_sign_ins_cloud_takes() {
-        let tmp = tempfile::tempdir().unwrap();
-        let accounts = AgentAccounts::new(config(tmp.path()));
-        let (sink, _) = recording_sink(None);
-        for (harness, provider) in [
-            (HarnessId::Hermes, Some("qwen-oauth")),
-            (HarnessId::Opencode, Some("anthropic")),
-            (HarnessId::Pi, Some("kimi-coding")),
-            (HarnessId::Fx, None),
-            (HarnessId::Mock, None),
-        ] {
-            assert!(
-                accounts
-                    .start_capture_login(harness, provider, sink.clone())
-                    .await
-                    .is_err(),
-                "{harness:?} {provider:?}"
-            );
-        }
-        assert!(no_sign_in_homes_left(tmp.path()));
-    }
 }
 
 #[cfg(test)]

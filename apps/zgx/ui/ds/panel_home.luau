@@ -127,7 +127,7 @@ function M.Heading(props: { label: string | Message | () -> string, trail: Node?
 	}
 end
 
-export type LaneGroup = { key: string, name: string, kind: "project" | "device", hue: string?, seed: string?, src: string?, emoji: string?, project: string?, here: boolean?, cloud: boolean? }
+export type LaneGroup = { key: string, name: string, kind: "project" | "device", hue: string?, seed: string?, src: string?, emoji: string?, project: string?, here: boolean? }
 export type Lane = {
 	id: string,
 	title: string,
@@ -137,7 +137,7 @@ export type Lane = {
 	created: number?,
 	corner: string?,
 	project: { id: string, name: string, hue: string?, seed: string?, src: string?, emoji: string? }?,
-	device: { id: string, name: string, here: boolean?, cloud: boolean? }?,
+	device: { id: string, name: string, here: boolean? }?,
 	branch: string?,
 	detail: string?,
 	faded: boolean?,
@@ -244,7 +244,6 @@ function M.Lanes(props: LanesProps): Node
 			name = if d then d.name else locale.s("ds.sidebar.unknown_device"),
 			kind = "device",
 			here = d ~= nil and d.here == true,
-			cloud = d ~= nil and d.cloud == true,
 		}
 	end
 	local function detail_of(l: Lane): string
@@ -629,7 +628,7 @@ function M.Lanes(props: LanesProps): Node
 			local g = first.group :: LaneGroup
 			local on_new = props.on_new
 			local plus: Node? = nil
-			if on_new and not g.cloud then
+			if on_new then
 				local label = if props.new_label then props.new_label(g) else g.name
 				plus = IconButton {
 					id = `{props.list}-new-{gkey}`,
@@ -674,7 +673,7 @@ function M.Lanes(props: LanesProps): Node
 								weight = "$font.weight.semibold",
 							}, badge, g.hue or "gray", g.src, g.emoji, g.project)
 						end
-						return SessionRow.tile(Icon { name = if g.here then "laptop" elseif g.cloud then "cloud" else "remote-server", size = 12 }, badge)
+						return SessionRow.tile(Icon { name = if g.here then "laptop" else "remote-server", size = 12 }, badge)
 					end,
 					count = function(): number
 						return (now:get() :: Item).n or 0

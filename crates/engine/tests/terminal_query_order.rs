@@ -88,7 +88,6 @@ async fn a_self_answering_viewer_s_answers_reach_the_program_in_order() {
         &data,
         Arc::new(zeronium_engine::HarnessRegistry::new()),
         zeronium_proto::HarnessId::Mock,
-        None,
     )
     .expect("engine assembles");
     let probe = tmp.path().join("probe.pl");

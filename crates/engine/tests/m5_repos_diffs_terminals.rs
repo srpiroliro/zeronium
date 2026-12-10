@@ -72,7 +72,6 @@ fn assemble(dir: &Path) -> EngineCore {
         dir,
         Arc::new(HarnessRegistry::new()),
         zeronium_proto::HarnessId::Mock,
-        None,
     )
     .expect("engine assembles")
 }

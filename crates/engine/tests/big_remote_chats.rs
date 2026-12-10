@@ -1,20 +1,13 @@
 #![allow(clippy::result_large_err)]
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use futures::StreamExt;
 use futures::stream::BoxStream;
-use futures::{SinkExt, StreamExt};
-use serde_json::json;
-use tokio::net::TcpListener;
-use tokio::sync::mpsc;
-use tokio_tungstenite::tungstenite::Message as WsMessage;
-use tokio_tungstenite::tungstenite::handshake::server::{
-    Request as WsRequest, Response as WsResponse,
-};
-use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use serde_json::{Value, json};
 
 use zeronium_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
 use zeronium_engine::{EngineCore, HarnessRegistry};
@@ -24,113 +17,43 @@ use zeronium_proto::{
     AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, Session, SessionStatus,
     SteeringMode,
 };
-use zeronium_rpc::{
-    DeviceFrameHeader, LinkCache, LinkCacheConfig, StaticToken, decode_device_frame,
-    encode_device_frame,
-};
-
-const ROOM_MESSAGE_CAP: usize = 32 << 20;
-
-#[derive(Default)]
-struct Room {
-    host: Option<mpsc::UnboundedSender<Vec<u8>>>,
-    clients: HashMap<String, mpsc::UnboundedSender<Vec<u8>>>,
-}
+use zeronium_rpc::{LinkCache, RpcError, RpcReply, RpcService};
 
 #[derive(Default)]
 struct Counters {
     largest_host_message: AtomicUsize,
-    host_sockets: AtomicUsize,
-    client_sockets: AtomicUsize,
 }
 
-async fn device_room(counters: Arc<Counters>) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind relay");
-    let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    let room = Arc::new(Mutex::new(Room::default()));
-    tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let room = room.clone();
-            let counters = counters.clone();
-            tokio::spawn(async move {
-                let mut uri = String::new();
-                let config = WebSocketConfig {
-                    max_message_size: Some(1 << 30),
-                    max_frame_size: Some(1 << 30),
-                    ..Default::default()
-                };
-                let Ok(ws) = tokio_tungstenite::accept_hdr_async_with_config(
-                    stream,
-                    |req: &WsRequest, res: WsResponse| {
-                        uri = req.uri().to_string();
-                        Ok(res)
-                    },
-                    Some(config),
-                )
-                .await
-                else {
-                    return;
-                };
-                let query = uri.split_once('?').map(|(_, q)| q).unwrap_or("").to_owned();
-                let is_host = query.contains("role=host");
-                let conn = query
-                    .split('&')
-                    .find_map(|kv| kv.strip_prefix("connId="))
-                    .unwrap_or("anon")
-                    .to_owned();
-                let (mut sink, mut reader) = ws.split();
-                let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
-                if is_host {
-                    counters.host_sockets.fetch_add(1, Ordering::SeqCst);
-                    room.lock().unwrap().host = Some(tx);
-                } else {
-                    counters.client_sockets.fetch_add(1, Ordering::SeqCst);
-                    room.lock().unwrap().clients.insert(conn.clone(), tx);
-                }
-                tokio::spawn(async move {
-                    while let Some(bytes) = rx.recv().await {
-                        if sink.send(WsMessage::Binary(bytes)).await.is_err() {
-                            break;
-                        }
-                    }
+struct MeasuringService {
+    inner: Arc<dyn RpcService>,
+    counters: Arc<Counters>,
+}
+
+#[async_trait::async_trait]
+impl RpcService for MeasuringService {
+    async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
+        let reply = self.inner.handle(method, params).await?;
+        match reply {
+            RpcReply::Value(value) => {
+                let len = serde_json::to_vec(&value).map(|b| b.len()).unwrap_or(0);
+                self.counters
+                    .largest_host_message
+                    .fetch_max(len, Ordering::SeqCst);
+                Ok(RpcReply::Value(value))
+            }
+            RpcReply::Stream(stream) => {
+                let counters = self.counters.clone();
+                let measured = stream.map(move |item| {
+                    let len = serde_json::to_vec(&item).map(|b| b.len()).unwrap_or(0);
+                    counters
+                        .largest_host_message
+                        .fetch_max(len, Ordering::SeqCst);
+                    item
                 });
-                while let Some(Ok(message)) = reader.next().await {
-                    let WsMessage::Binary(bytes) = message else {
-                        continue;
-                    };
-                    if is_host {
-                        counters
-                            .largest_host_message
-                            .fetch_max(bytes.len(), Ordering::SeqCst);
-                    }
-                    if bytes.len() > ROOM_MESSAGE_CAP {
-                        break;
-                    }
-                    let Ok((header, payload)) = decode_device_frame(&bytes) else {
-                        break;
-                    };
-                    let room = room.lock().unwrap();
-                    if is_host {
-                        let Some(to) = header.to else { continue };
-                        if let Some(client) = room.clients.get(&to) {
-                            let plain = DeviceFrameHeader::new(header.s, header.k);
-                            let _ = client.send(encode_device_frame(&plain, &payload).unwrap());
-                        }
-                    } else if let Some(host) = &room.host {
-                        let mut routed = DeviceFrameHeader::new(header.s, header.k);
-                        routed.from = Some(conn.clone());
-                        let _ = host.send(encode_device_frame(&routed, &payload).unwrap());
-                    }
-                }
-                if is_host {
-                    room.lock().unwrap().host = None;
-                } else {
-                    room.lock().unwrap().clients.remove(&conn);
-                }
-            });
+                Ok(RpcReply::Stream(Box::pin(measured)))
+            }
         }
-    });
-    url
+    }
 }
 
 struct Replies;
@@ -188,7 +111,7 @@ fn assemble(dir: &std::path::Path, device: &str) -> EngineCore {
     std::fs::write(dir.join("device-id"), device).unwrap();
     let registry = HarnessRegistry::new();
     registry.register(Arc::new(Replies));
-    EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None).expect("engine")
+    EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock).expect("engine")
 }
 
 const CHAT: &str = "whale";
@@ -232,7 +155,6 @@ fn seed(core: &EngineCore) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn agents_reach_a_huge_chat_on_another_device() {
     let counters = Arc::new(Counters::default());
-    let relay = device_room(counters.clone()).await;
     let dirs = tempfile::tempdir().unwrap();
 
     let host = assemble(&dirs.path().join("b"), "device-b");
@@ -241,7 +163,6 @@ async fn agents_reach_a_huge_chat_on_another_device() {
         .unwrap();
     host.workspace.rename_chat(CHAT, "Whale").unwrap();
     seed(&host);
-    let _relay_host = host.start_host_relay(&relay);
 
     let reader = assemble(&dirs.path().join("a"), "device-a");
     reader
@@ -249,9 +170,14 @@ async fn agents_reach_a_huge_chat_on_another_device() {
         .create_chat(CHAT, None, Some("device-b"), Some(config()), None)
         .unwrap();
     reader.workspace.rename_chat(CHAT, "Whale").unwrap();
-    let mut links = LinkCacheConfig::new(relay, Arc::new(StaticToken("user".into())));
-    links.probe_timeout = Duration::from_secs(20);
-    reader.set_links(LinkCache::new(links));
+    let measured: Arc<dyn RpcService> = Arc::new(MeasuringService {
+        inner: host.rpc_service(),
+        counters: counters.clone(),
+    });
+    reader.set_links(LinkCache::from_services_as(
+        "device-a",
+        HashMap::from([("device-b".into(), measured)]),
+    ));
 
     let zeronium = Arc::new(Zeronium::with_client(
         zeronium_rpc::memory_client(reader.rpc_service()),
@@ -358,8 +284,6 @@ async fn agents_reach_a_huge_chat_on_another_device() {
     let largest = counters.largest_host_message.load(Ordering::SeqCst);
     assert!(largest < 64 << 10, "{largest} bytes for a bounded read");
 
-    let hosts_before = counters.host_sockets.load(Ordering::SeqCst);
-    let clients_before = counters.client_sockets.load(Ordering::SeqCst);
     let started = Instant::now();
     let everything = zeronium
         .transcript_on(CHAT, Some("device-b"))
@@ -374,11 +298,6 @@ async fn agents_reach_a_huge_chat_on_another_device() {
     let largest = counters.largest_host_message.load(Ordering::SeqCst);
     assert!(
         largest <= 1 << 20,
-        "a {largest}-byte message reached the relay"
-    );
-    assert_eq!(counters.host_sockets.load(Ordering::SeqCst), hosts_before);
-    assert_eq!(
-        counters.client_sockets.load(Ordering::SeqCst),
-        clients_before
+        "a {largest}-byte message reached the link"
     );
 }

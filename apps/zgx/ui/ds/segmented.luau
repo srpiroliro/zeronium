@@ -120,9 +120,8 @@ return function(props: Props): Node
 			end,
 		relative = true,
 		bg = "$zeronium.secondary.bg",
-		ui.show(
-			measured,
-			ui.div {
+		ui.show(measured, function(): Node
+			return ui.div {
 				id = if props.id then `{props.id}-thumb` else nil,
 				absolute = true,
 				left = PAD,
@@ -130,9 +129,13 @@ return function(props: Props): Node
 				h = H - PAD * 2,
 				rounded = ui.raw(control.nest(TRACK_RADIUS, PAD), "the track's corner less the thumb's inset: concentric"),
 				bg = "$zeronium.segmented.thumb",
-				w = motion.spring(ui.computed(function(): number
-					return width(index:get() + 1)
-				end), SPRING),
+				w = if props.fill
+					then function(): number
+						return width(index:get() + 1)
+					end
+					else motion.spring(ui.computed(function(): number
+						return width(index:get() + 1)
+					end), SPRING),
 				x = motion.spring(ui.computed(function(): number
 					local x = 0
 					for i = 1, index:get() do
@@ -141,7 +144,7 @@ return function(props: Props): Node
 					return x
 				end), SPRING),
 			}
-		),
+		end),
 		table.unpack(segments),
 	}
 	control.contain(track, { radius = TRACK_RADIUS, inset = "$zeronium.space.hair" })

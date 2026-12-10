@@ -12,8 +12,6 @@ local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
 local Where = require("@app/screens/chat/where")
 local Dock = require("@app/screens/chat/dock")
-local CloudTray = require("@app/screens/chat/cloud_tray")
-local LinkNotice = require("@app/screens/chat/link_notice")
 local ReplyImages = require("@app/screens/chat/reply_images")
 local FileLinks = require("@app/screens/chat/file_links")
 local LinkChips = require("@app/screens/chat/link_chips")
@@ -123,19 +121,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 	}
 	local tray = ui.state(`chat_split_tray_{chat}`, nil :: any)
 	local session = view.session
-	local machine = CloudTray.bind {
-		chat = function(): string?
-			return chat
-		end,
-		device = function(): string?
-			local s = session:get()
-			return s and s.device
-		end,
-		running = function(): boolean
-			local s = session:get()
-			return s ~= nil and s.running == true
-		end,
-	}
 	local editing = ui.state(`chat_lane_editing_{chat}`, nil :: { item: string, aside: string, aside_cargo: { any }?, aside_atoms: { any }? }?)
 	local edits = Asks.queue_edits {
 		id = function(): string?
@@ -304,15 +289,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		slot = `lane.{chat}`,
 		remember = false,
 	}
-	local devices = ui.computed(function(): { any }
-		local out = {}
-		for _, d in where.devices:get() do
-			if not d.cloud then
-				table.insert(out, d)
-			end
-		end
-		return out
-	end)
+	local devices = where.devices
 	local function branch_fixed(): any
 		if unsent() then
 			return nil
@@ -507,21 +484,10 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		mention_enabled = completions.enabled,
 		mention_empty = completions.empty,
 		mention_sections = completions.sections,
-		notice = ui.computed(function(): any
-			local mine = notice:get()
-			if mine then
-				return mine
-			end
-			local link = machine.cloud_link(Draft.has_text(draft))
-			return if link then LinkNotice.of { cloud = link } else nil
-		end),
+		notice = notice,
 		on_dismiss_notice = function()
 			notice:set(nil)
 		end,
-		on_notice_action = machine.wake,
-		alerts = machine.alerts,
-		on_alert_action = machine.on_alert,
-		on_dismiss_alert = machine.dismiss,
 		harnesses = function(): { any }
 			return store.catalog:get().harnesses
 		end,

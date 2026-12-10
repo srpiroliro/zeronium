@@ -2,6 +2,9 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
+pub mod package;
+pub use package::current_version;
+
 pub const ENGINE_SUBCOMMAND: &str = "engine";
 
 #[cfg(target_os = "macos")]
@@ -63,10 +66,6 @@ pub fn app_path(app_exe: &Path) -> PathBuf {
 pub struct LaunchConfig {
     pub data_dir: PathBuf,
     pub ipc_port: u16,
-    pub edge_url: String,
-    pub workos_client_id: Option<String>,
-    pub edge_token: Option<String>,
-    pub org_id: Option<String>,
 }
 
 pub fn launch(config: &LaunchConfig, app_exe: &Path) -> std::io::Result<Child> {
@@ -75,19 +74,7 @@ pub fn launch(config: &LaunchConfig, app_exe: &Path) -> std::io::Result<Child> {
         .env(MANAGED_ENV, "1")
         .env(APP_ENV, app_path(app_exe))
         .env("ZERONIUM_DATA_DIR", &config.data_dir)
-        .env("ZERONIUM_IPC_PORT", config.ipc_port.to_string())
-        .env("ZERONIUM_EDGE_URL", &config.edge_url)
-        .env(
-            "ZERONIUM_WORKOS_CLIENT_ID",
-            config.workos_client_id.as_deref().unwrap_or(""),
-        );
-    match &config.edge_token {
-        Some(token) => command.env("ZERONIUM_EDGE_TOKEN", token),
-        None => command.env_remove("ZERONIUM_EDGE_TOKEN"),
-    };
-    if let Some(org) = &config.org_id {
-        command.env("ZERONIUM_ORG_ID", org);
-    }
+        .env("ZERONIUM_IPC_PORT", config.ipc_port.to_string());
     spawn_detached(&mut command)
 }
 
@@ -172,42 +159,9 @@ pub fn exec_helper(app_exe: &Path, args: impl IntoIterator<Item = OsString>) -> 
             Ok(child) => child,
             Err(error) => return error,
         };
-        #[cfg(windows)]
-        if std::env::var_os("ZERONIUM_INSTALLED_AT").is_some() {
-            ends_with_this_process(&child);
-        }
         match child.wait() {
             Ok(status) => std::process::exit(status.code().unwrap_or(1)),
             Err(error) => error,
-        }
-    }
-}
-
-#[cfg(windows)]
-fn ends_with_this_process(child: &std::process::Child) {
-    use std::os::windows::io::AsRawHandle as _;
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JobObjectExtendedLimitInformation, SetInformationJobObject,
-    };
-    unsafe {
-        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-        if job.is_null() {
-            return;
-        }
-        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-        limits.BasicLimitInformation.LimitFlags =
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
-        let set = SetInformationJobObject(
-            job,
-            JobObjectExtendedLimitInformation,
-            (&raw const limits).cast(),
-            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-        );
-        if set == 0 || AssignProcessToJobObject(job, child.as_raw_handle()) == 0 {
-            CloseHandle(job);
         }
     }
 }

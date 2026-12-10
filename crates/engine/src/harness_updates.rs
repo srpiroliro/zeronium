@@ -26,9 +26,6 @@ const FIRST_RETRY: Duration = Duration::from_secs(5 * 60);
 mod compatibility;
 mod ownership;
 
-const COMPATIBILITY_REFRESH: Duration = Duration::from_secs(60 * 60);
-const COMPATIBILITY_CACHE: &str = "harness-compatibility.json";
-
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
 pub(crate) const UPDATE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 pub(crate) const APPLY_REPLY_DEADLINE: Duration = Duration::from_secs(40 * 60);
@@ -639,10 +636,7 @@ struct ActiveUpdate {
 }
 
 struct CompatibilityState {
-    published: compatibility::Feed,
     built_in: compatibility::Feed,
-    url: Option<String>,
-    fetched_at: Option<std::time::Instant>,
 }
 
 impl CompatibilityState {
@@ -651,9 +645,7 @@ impl CompatibilityState {
         harness: HarnessId,
         version: &str,
     ) -> Option<zeronium_proto::HarnessCompatibility> {
-        self.published
-            .verdict(harness, version)
-            .or_else(|| self.built_in.verdict(harness, version))
+        self.built_in.verdict(harness, version)
     }
 }
 
@@ -670,8 +662,6 @@ struct Inner {
     checked_binaries: Mutex<HashMap<HarnessId, BinaryFingerprint>>,
     checked_plans: Mutex<HashMap<HarnessId, String>>,
     compatibility: Mutex<CompatibilityState>,
-    compatibility_refresh: tokio::sync::Mutex<()>,
-    data_dir: PathBuf,
     check_slots: tokio::sync::Semaphore,
     shutdown: CancellationToken,
     worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -795,16 +785,8 @@ impl HarnessUpdateCoordinator {
                 checked_binaries: Mutex::new(HashMap::new()),
                 checked_plans: Mutex::new(HashMap::new()),
                 compatibility: Mutex::new(CompatibilityState {
-                    published: std::fs::read_to_string(data_dir.join(COMPATIBILITY_CACHE))
-                        .ok()
-                        .and_then(|json| compatibility::Feed::parse(&json).ok())
-                        .unwrap_or_default(),
                     built_in: compatibility::Feed::built_in(),
-                    url: None,
-                    fetched_at: None,
                 }),
-                compatibility_refresh: tokio::sync::Mutex::new(()),
-                data_dir: data_dir.to_path_buf(),
                 check_slots: tokio::sync::Semaphore::new(2),
                 shutdown: CancellationToken::new(),
                 worker: Mutex::new(None),
@@ -827,14 +809,7 @@ impl HarnessUpdateCoordinator {
             return;
         }
         let coordinator = self.clone();
-        let settle = crate::runner::is_cloud_platform().then_some(crate::runner::CLOUD_BOOT_SETTLE);
         *worker = Some(tokio::spawn(async move {
-            if let Some(settle) = settle {
-                tokio::select! {
-                    _ = coordinator.inner.shutdown.cancelled() => return,
-                    _ = tokio::time::sleep(settle) => {}
-                }
-            }
             let mut retry = FIRST_RETRY;
             'checks: loop {
                 let snapshot = tokio::select! {
@@ -992,60 +967,6 @@ impl HarnessUpdateCoordinator {
         self.snapshot()
     }
 
-    pub fn set_compatibility_feed(&self, url: String) {
-        let mut state = lock(&self.inner.compatibility);
-        if state.url.as_deref() != Some(url.as_str()) {
-            state.url = Some(url);
-            state.fetched_at = None;
-        }
-    }
-
-    async fn refresh_compatibility(&self) {
-        let _refreshing = self.inner.compatibility_refresh.lock().await;
-        let url = {
-            let state = lock(&self.inner.compatibility);
-            match (&state.url, state.fetched_at) {
-                (Some(url), at) if at.is_none_or(|at| at.elapsed() >= COMPATIBILITY_REFRESH) => {
-                    url.clone()
-                }
-                _ => return,
-            }
-        };
-        let feed = match self.inner.client.get(&url).send().await {
-            Ok(response) if response.status() == reqwest::StatusCode::NOT_FOUND => {
-                Ok((compatibility::Feed::default(), None))
-            }
-            Ok(response) if response.status().is_success() => match response.text().await {
-                Ok(json) => compatibility::Feed::parse(&json).map(|feed| (feed, Some(json))),
-                Err(error) => Err(error.to_string()),
-            },
-            Ok(response) => Err(format!("HTTP {}", response.status())),
-            Err(error) => Err(error.to_string()),
-        };
-        let mut state = lock(&self.inner.compatibility);
-        match feed {
-            Ok((feed, json)) => {
-                state.published = feed;
-                state.fetched_at = Some(std::time::Instant::now());
-                let cache = self.inner.data_dir.join(COMPATIBILITY_CACHE);
-                let written = match json {
-                    Some(json) => std::fs::write(&cache, json),
-                    None => std::fs::remove_file(&cache).or_else(|error| {
-                        (error.kind() == std::io::ErrorKind::NotFound)
-                            .then_some(())
-                            .ok_or(error)
-                    }),
-                };
-                if let Err(error) = written {
-                    tracing::warn!(%error, "harness compatibility cache write failed");
-                }
-            }
-            Err(error) => {
-                tracing::warn!(%error, %url, "harness compatibility policy unavailable; keeping the last one");
-            }
-        }
-    }
-
     fn apply_compatibility(&self, harness: HarnessId) {
         let status = self.status(harness);
         let state = lock(&self.inner.compatibility);
@@ -1083,7 +1004,6 @@ impl HarnessUpdateCoordinator {
     }
 
     pub async fn check_one(&self, harness: HarnessId) -> Result<(), String> {
-        self.refresh_compatibility().await;
         let checked = self.check_one_inner(harness).await;
         self.apply_compatibility(harness);
         checked?;
@@ -5308,136 +5228,6 @@ esac
     }
 
     #[cfg(unix)]
-    async fn policy_server(
-        body: Option<&'static str>,
-    ) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .unwrap();
-        let url = format!(
-            "http://{}/releases/harness-compatibility.json",
-            listener.local_addr().unwrap()
-        );
-        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counter = hits.clone();
-        tokio::spawn(async move {
-            while let Ok((mut socket, _)) = listener.accept().await {
-                let mut request = [0u8; 4096];
-                let _ = socket.read(&mut request).await;
-                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let (status, body) = match body {
-                    Some(body) => ("200 OK", body),
-                    None => ("404 Not Found", "{}"),
-                };
-                let _ = socket
-                    .write_all(
-                        format!(
-                            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                            body.len()
-                        )
-                        .as_bytes(),
-                    )
-                    .await;
-            }
-        });
-        (url, hits)
-    }
-
-    #[cfg(unix)]
-    fn grok_fixture(temp: &std::path::Path) -> Arc<HarnessRegistry> {
-        use std::os::unix::fs::PermissionsExt;
-        let executable = temp.join("grok");
-        std::fs::write(
-            &executable,
-            "#!/bin/sh\ncase \"$1:$2\" in\n  version:) echo 'grok 1.0.4 (d846eb93d9) [stable]' ;;\n  update:--check) echo 'A new version of Grok Build is available: 1.0.4 -> 1.0.41 [stable]' ;;\n  update:) echo should-not-run > \"$(dirname \"$0\")/updated\" ;;\n  *) exit 2 ;;\nesac\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let registry = Arc::new(HarnessRegistry::new());
-        registry.register(Arc::new(ExecutableHarness(executable, HarnessId::Grok)));
-        registry
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_release_known_not_to_work_is_held_back_and_never_installed() {
-        let temp = tempfile::tempdir().unwrap();
-        let (url, hits) = policy_server(Some(
-            r#"{"policies":[{"harness":"grok","recommended":"1.0.4","ranges":[{"range":">=1.0.41","status":"broken","reason":"its stream changed"}]}]}"#,
-        ))
-        .await;
-        let coordinator =
-            super::HarnessUpdateCoordinator::new(temp.path(), grok_fixture(temp.path()));
-        coordinator.set_compatibility_feed(url);
-        super::lock(&coordinator.inner.prefs).policies.insert(
-            HarnessId::Grok,
-            zeronium_proto::HarnessUpdatePolicy::AutoWhenIdle,
-        );
-        coordinator.check_one(HarnessId::Grok).await.unwrap();
-        let fetched = hits.load(std::sync::atomic::Ordering::SeqCst);
-        assert!(fetched >= 1);
-        let status = coordinator.status(HarnessId::Grok);
-        assert_eq!(status.phase, HarnessUpdatePhase::Current);
-        assert_eq!(status.latest_version, None);
-        assert_eq!(status.compatibility, None, "1.0.4 itself is fine");
-        let held = status.held_back.expect("held back");
-        assert_eq!(held.version, "1.0.41");
-        assert!(
-            held.message.contains("its stream changed"),
-            "{}",
-            held.message
-        );
-        assert!(!coordinator.automatic_update_ready(HarnessId::Grok));
-        coordinator.check_one(HarnessId::Grok).await.unwrap();
-        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), fetched);
-        assert!(temp.path().join(super::COMPATIBILITY_CACHE).is_file());
-
-        let restarted =
-            super::HarnessUpdateCoordinator::new(temp.path(), grok_fixture(temp.path()));
-        restarted.mutate(HarnessId::Grok, |status| {
-            status.installed_version = Some("1.0.4".into());
-            status.latest_version = Some("1.0.41".into());
-            status.phase = HarnessUpdatePhase::Available;
-            status.can_apply = true;
-        });
-        let error = restarted.apply(HarnessId::Grok).await.unwrap_err();
-        assert!(error.contains("doesn't work"), "{error}");
-        assert!(!temp.path().join("updated").exists());
-        coordinator.shutdown().await;
-        restarted.shutdown().await;
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn an_installed_release_known_not_to_work_says_so_and_a_withdrawn_policy_clears() {
-        let temp = tempfile::tempdir().unwrap();
-        let (url, _) = policy_server(Some(
-            r#"{"policies":[{"harness":"grok","recommended":"1.0.3","ranges":[{"range":"=1.0.4","status":"broken"}]}]}"#,
-        ))
-        .await;
-        let coordinator =
-            super::HarnessUpdateCoordinator::new(temp.path(), grok_fixture(temp.path()));
-        coordinator.set_compatibility_feed(url);
-        coordinator.check_one(HarnessId::Grok).await.unwrap();
-        let status = coordinator.status(HarnessId::Grok);
-        let verdict = status.compatibility.expect("installed release flagged");
-        assert_eq!(
-            verdict.status,
-            zeronium_proto::HarnessCompatibilityStatus::Broken
-        );
-        assert_eq!(verdict.recommended_version.as_deref(), Some("1.0.3"));
-        assert_eq!(status.phase, HarnessUpdatePhase::Available);
-
-        let (gone, _) = policy_server(None).await;
-        coordinator.set_compatibility_feed(gone);
-        coordinator.check_one(HarnessId::Grok).await.unwrap();
-        assert_eq!(coordinator.status(HarnessId::Grok).compatibility, None);
-        assert!(!temp.path().join(super::COMPATIBILITY_CACHE).exists());
-        coordinator.shutdown().await;
-    }
-
-    #[cfg(unix)]
     #[tokio::test]
     async fn an_npm_install_is_updated_by_its_own_prefixs_npm() {
         use std::os::unix::fs::PermissionsExt;
@@ -5527,6 +5317,21 @@ esac
             HarnessId::Grok,
             std::path::Path::new("/home/u/.local/share/mise/shims/grok")
         ));
+    }
+
+    #[cfg(unix)]
+    fn grok_fixture(temp: &std::path::Path) -> Arc<HarnessRegistry> {
+        use std::os::unix::fs::PermissionsExt;
+        let executable = temp.join("grok");
+        std::fs::write(
+            &executable,
+            "#!/bin/sh\ncase \"$1:$2\" in\n  version:) echo 'grok 1.0.4 (d846eb93d9) [stable]' ;;\n  update:--check) echo 'A new version of Grok Build is available: 1.0.4 -> 1.0.41 [stable]' ;;\n  update:) echo should-not-run > \"$(dirname \"$0\")/updated\" ;;\n  *) exit 2 ;;\nesac\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let registry = Arc::new(HarnessRegistry::new());
+        registry.register(Arc::new(ExecutableHarness(executable, HarnessId::Grok)));
+        registry
     }
 
     #[cfg(unix)]

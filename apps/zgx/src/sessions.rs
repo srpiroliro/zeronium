@@ -10,7 +10,7 @@ use zeronium_proto::{ChatIndicator, SeenMarks, Session, SleepState};
 use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Shared, Value};
 
-use crate::auth::text;
+use crate::host_util::text;
 use crate::engine::{self, lists, rpc::Watch};
 
 const STALE_SECS: i64 = 45;
@@ -294,19 +294,16 @@ fn place_of(chat: &Json) -> Place {
 }
 
 fn deleted_with(chats: &[Json], root: &str) -> (u32, u32) {
-    let on_cloud = |c: &Json| c["deviceId"].as_str().unwrap_or_default().starts_with("cloud-");
-    let root_cloud = chats.iter().find(|c| c["id"].as_str() == Some(root)).is_some_and(on_cloud);
     let (mut subagents, mut sides) = (0, 0);
     let mut seen: HashSet<&str> = HashSet::from([root]);
-    let mut frontier: Vec<(&str, bool)> = vec![(root, root_cloud)];
-    while let Some((parent, parent_cloud)) = frontier.pop() {
+    let mut frontier: Vec<&str> = vec![root];
+    while let Some(parent) = frontier.pop() {
         for c in chats {
             if c["parentChatId"].as_str() != Some(parent) {
                 continue;
             }
             let Some(id) = c["id"].as_str() else { continue };
-            let cloud = on_cloud(c);
-            if (cloud && !parent_cloud) || !seen.insert(id) {
+            if !seen.insert(id) {
                 continue;
             }
             if c["childKind"].as_str() == Some("subagent") {
@@ -314,7 +311,7 @@ fn deleted_with(chats: &[Json], root: &str) -> (u32, u32) {
             } else {
                 sides += 1;
             }
-            frontier.push((id, cloud));
+            frontier.push(id);
         }
     }
     (subagents, sides)
@@ -646,13 +643,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     let a = s.clone();
     host.async_action("sessions.create", move |args| {
         let a = a.clone();
-        async move {
-            if args.field("cloud").is_some_and(Value::truthy) {
-                a.create_on_cloud(args).await
-            } else {
-                a.create(args).await.map_err(String::from)
-            }
-        }
+        async move { a.create(args).await.map_err(String::from) }
     });
     let a = s.clone();
     host.async_action("sessions.fork", move |args| {
@@ -777,7 +768,7 @@ pub(crate) fn other_devices_online() -> Vec<String> {
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|d| !is_cloud(d))
+            .filter(|d| d["id"].as_str().is_some())
             .filter(|d| d["lastSeenAt"].as_str().and_then(unix_seconds).is_some_and(|at| now - at <= ONLINE_SECS))
             .filter_map(|d| d["id"].as_str().map(str::to_owned))
             .filter(|id| Some(id.as_str()) != here.as_deref())
@@ -1055,7 +1046,6 @@ impl Sessions {
                     ("id", Value::from(id)),
                     ("name", Value::from(d["name"].as_str().unwrap_or("Device"))),
                     ("platform", Value::from(d["platform"].as_str().unwrap_or(""))),
-                    ("cloud", Value::Bool(is_cloud(d))),
                     ("here", Value::Bool(here.as_deref() == Some(id))),
                     ("online", Value::Bool(online)),
                 ];
@@ -1268,38 +1258,6 @@ impl Sessions {
         Ok(Value::from(id.as_str()))
     }
 
-    async fn create_on_cloud(&self, args: Value) -> Result<Value, String> {
-        let field = |key: &str| args.field(key).map(text).filter(|s| !s.is_empty());
-        let project = field("project").ok_or("Cloud sessions run in a project.")?;
-        let id = field("id").filter(|id| plain_id(id)).unwrap_or_else(new_id);
-        let mut params = json!({ "op": "createChat", "chatId": id, "spaceId": project, "cloud": true });
-        if let Some(branch) = field("branch") {
-            params["branch"] = Json::from(branch);
-        }
-        if let Some(reach) = field("reach").filter(|r| matches!(r.as_str(), "devices" | "isolated")) {
-            params["cloudReach"] = Json::from(reach);
-        }
-        if let Some(config) = args
-            .field("config")
-            .filter(|c| !matches!(c, Value::Nil))
-            .and_then(|c| serde_json::from_str::<Json>(&c.to_json()).ok())
-        {
-            params["config"] = config;
-        }
-        let made = engine::get().call("Mutate", params).await.map_err(|error| {
-            eprintln!("zeronium-zgx: sessions: no Cloud session: {error}");
-            match engine::outcome(&error) {
-                "failed" => cloud_words(&error),
-                word => word.to_string(),
-            }
-        })?;
-        let cwd = made["cwd"].as_str().unwrap_or_default();
-        if let Some(device) = made["deviceId"].as_str().filter(|d| !d.is_empty()) {
-            crate::chat::made(&json!({ "chatId": id, "deviceId": device, "spaceId": project }));
-        }
-        Ok(Value::record([("id", Value::from(id.as_str())), ("cwd", Value::from(cwd))]))
-    }
-
     async fn fork(&self, args: Value) -> Result<Value, String> {
         let field = |key: &str| args.field(key).map(text).filter(|s| !s.is_empty());
         let source = field("source").ok_or("Start a conversation before creating a side chat.")?;
@@ -1369,27 +1327,11 @@ impl Sessions {
     }
 }
 
-pub(crate) fn uses_cloud() -> bool {
-    SESSIONS.with(|s| s.devices.borrow().as_array().into_iter().flatten().any(is_cloud))
-}
-
-pub(crate) fn is_cloud(d: &Json) -> bool {
-    let id = d["id"].as_str().unwrap_or_default();
-    let platform = d["platform"].as_str().unwrap_or_default();
-    platform == "cloud"
-        || id.starts_with("cloud-")
-        || d["capabilities"]
-            .as_array()
-            .is_some_and(|c| c.iter().any(|c| matches!(c.as_str(), Some("cloud-session" | "cloud-account"))))
-}
-
 fn removal_refused(error: &str) -> Outcome {
     if error.contains("this_device") {
         "here"
     } else if error.contains("device_online") {
         "online"
-    } else if error.contains("cloud_device") {
-        "cloud"
     } else if error.contains("unknown variant") {
         "outdated"
     } else {
@@ -1415,24 +1357,6 @@ fn fail(error: &str) -> Outcome {
         "offline" => "offline",
         _ => "failed",
     }
-}
-
-pub(crate) fn cloud_words(error: &str) -> String {
-    let lower = error.to_ascii_lowercase();
-    if lower.contains("credit") {
-        return "You're out of Cloud credits. Add some in Settings → Billing.".into();
-    }
-    let mut words = error.trim();
-    for prefix in ["forwarded:", "github_not_connected:", "failed:"] {
-        while let Some(rest) = words.strip_prefix(prefix) {
-            words = rest.trim();
-        }
-    }
-    let readable = !words.is_empty()
-        && words.len() <= 160
-        && words.chars().next().is_some_and(char::is_uppercase)
-        && !words.contains('{');
-    if readable { words.to_string() } else { "Cloud couldn't start this chat. Try again.".into() }
 }
 
 fn plain_id(id: &str) -> bool {
@@ -1769,23 +1693,17 @@ fn connection(c: &Json) -> Option<&'static str> {
     }
 }
 
-fn workspace_locator(scope: &str, device: Option<&str>, signed_in: Option<(String, Option<String>)>) -> Option<String> {
-    let (name, identity) = match scope {
-        "synced" | "development" => {
-            let (user, org) = signed_in?;
-            let name = if scope == "synced" { "Synced" } else { "Development" };
-            (name, format!("user:{user}:org:{}", org.as_deref().unwrap_or("personal")))
-        }
-        "local" => ("Local", format!("device:{}", device?)),
-        _ => return None,
-    };
-    Some(zeronium_notify::links::workspace_locator_of(name, &identity))
+fn workspace_locator(scope: &str, device: Option<&str>) -> Option<String> {
+    if scope != "local" {
+        return None;
+    }
+    Some(zeronium_notify::links::workspace_locator_of("Local", &format!("device:{}", device?)))
 }
 
 pub(crate) async fn current_locator() -> Option<String> {
     let info = engine::get().call("EngineInfo", json!({})).await.ok()?;
     let scope = info["workspaceScope"].as_str().unwrap_or_default();
-    workspace_locator(scope, info["deviceId"].as_str(), crate::auth::signed_in())
+    workspace_locator(scope, info["deviceId"].as_str())
 }
 
 use zeronium_notify::links::conversation_link;
@@ -1874,16 +1792,11 @@ mod tests {
             { "id": "own", "deviceId": "mac", "parentChatId": "p", "childKind": "side" },
             { "id": "sub", "deviceId": "mac", "parentChatId": "p", "childKind": "subagent", "archived": true },
             { "id": "subsub", "deviceId": "mac", "parentChatId": "sub", "childKind": "subagent" },
-            { "id": "delegate", "deviceId": "cloud-d", "parentChatId": "p", "childKind": "subagent" },
             { "id": "other", "deviceId": "mac" },
             { "id": "others", "deviceId": "mac", "parentChatId": "other" },
-            { "id": "c", "deviceId": "cloud-c" },
-            { "id": "c-delegate", "deviceId": "cloud-e", "parentChatId": "c", "childKind": "subagent" },
-            { "id": "c-side", "deviceId": "cloud-c", "parentChatId": "c", "childKind": "side" },
         ]);
         let all = chats.as_array().unwrap();
         assert_eq!(super::deleted_with(all, "p"), (2, 2));
-        assert_eq!(super::deleted_with(all, "c"), (1, 1));
         assert_eq!(super::deleted_with(all, "others"), (0, 0));
         assert_eq!(super::deleted_with(all, "gone"), (0, 0));
     }
@@ -1892,7 +1805,6 @@ mod tests {
     fn a_refused_removal_says_why() {
         assert_eq!(super::removal_refused("bad params: this_device"), "here");
         assert_eq!(super::removal_refused("device_online"), "online");
-        assert_eq!(super::removal_refused("bad params: cloud_device"), "cloud");
         assert_eq!(
             super::removal_refused("bad params: unknown variant `removeDevice`, expected one of `createChat`"),
             "outdated"
@@ -1903,13 +1815,8 @@ mod tests {
 
     #[test]
     fn conversation_links_match_production() {
-        let who = || Some(("u1".to_string(), Some("o1".to_string())));
-        assert_eq!(super::workspace_locator("synced", None, who()).as_deref(), Some("9a37c6ea679064d8"));
-        assert_eq!(super::workspace_locator("synced", None, Some(("u1".into(), None))).as_deref(), Some("0ddcd6f86c3d02d2"));
-        assert_eq!(super::workspace_locator("development", None, who()).as_deref(), Some("a86094ce7b623374"));
-        assert_eq!(super::workspace_locator("local", Some("d9"), None).as_deref(), Some("e2ee91fa9d910190"));
-        assert_eq!(super::workspace_locator("synced", None, None), None, "signed out: not knowable");
-        assert_eq!(super::workspace_locator("local", None, who()), None);
+        assert_eq!(super::workspace_locator("local", Some("d9")).as_deref(), Some("e2ee91fa9d910190"));
+        assert_eq!(super::workspace_locator("local", None), None);
         assert_eq!(super::conversation_link("c 1/x", "abc"), "zeronium://open/chat/c%201%2Fx?workspace=abc");
     }
 
@@ -2098,22 +2005,22 @@ mod tests {
     }
 
     fn chat<'a>(v: &'a zgx_script::Value, id: &str) -> &'a zgx_script::Value {
-        v.field("chats").unwrap().list().iter().find(|c| c.field("id").map(crate::auth::text).as_deref() == Some(id)).unwrap()
+        v.field("chats").unwrap().list().iter().find(|c| c.field("id").map(crate::host_util::text).as_deref() == Some(id)).unwrap()
     }
 
     #[test]
     fn side_chats_are_their_parent_s_and_counted_on_its_row() {
         let v = with_children("2099-01-01T00:00:00Z").value();
-        let ids: Vec<String> = v.field("chats").unwrap().list().iter().filter_map(|c| c.field("id").map(crate::auth::text)).collect();
+        let ids: Vec<String> = v.field("chats").unwrap().list().iter().filter_map(|c| c.field("id").map(crate::host_util::text)).collect();
         assert_eq!(ids, vec!["p"]);
         let kids = v.field("children").unwrap().field("p").unwrap().list();
-        let kid_ids: Vec<String> = kids.iter().filter_map(|c| c.field("id").map(crate::auth::text)).collect();
+        let kid_ids: Vec<String> = kids.iter().filter_map(|c| c.field("id").map(crate::host_util::text)).collect();
         assert_eq!(kid_ids, vec!["b", "a"]);
-        assert_eq!(kids[1].field("title").map(crate::auth::text).as_deref(), Some("Looking at the tests"));
-        assert_eq!(kids[0].field("title").map(crate::auth::text).as_deref(), Some("New side chat"));
-        assert_eq!(kids[1].field("status").map(crate::auth::text).as_deref(), Some("working"));
-        assert_eq!(kids[1].field("parent").map(crate::auth::text).as_deref(), Some("p"));
-        assert_eq!(kids[1].field("child_kind").map(crate::auth::text).as_deref(), Some("subagent"));
+        assert_eq!(kids[1].field("title").map(crate::host_util::text).as_deref(), Some("Looking at the tests"));
+        assert_eq!(kids[0].field("title").map(crate::host_util::text).as_deref(), Some("New side chat"));
+        assert_eq!(kids[1].field("status").map(crate::host_util::text).as_deref(), Some("working"));
+        assert_eq!(kids[1].field("parent").map(crate::host_util::text).as_deref(), Some("p"));
+        assert_eq!(kids[1].field("child_kind").map(crate::host_util::text).as_deref(), Some("subagent"));
         assert!(kids[0].field("child_kind").is_none_or(|k| matches!(k, zgx_script::Value::Nil)));
         let p = chat(&v, "p");
         assert_eq!(p.field("side_chats").and_then(|n| n.as_f64()), Some(2.));
@@ -2137,7 +2044,7 @@ mod tests {
         let after = s.value();
         assert!(same(chat(&first, "p"), chat(&after, "p")));
         let kid = |v: &zgx_script::Value, at: usize| v.field("children").unwrap().field("p").unwrap().list()[at].clone();
-        assert_eq!(kid(&after, 1).field("title").map(crate::auth::text).as_deref(), Some("Renamed"));
+        assert_eq!(kid(&after, 1).field("title").map(crate::host_util::text).as_deref(), Some("Renamed"));
         assert!(same(&kid(&first, 0), &kid(&after, 0)));
         s.heard(
             super::Slot::Live,
@@ -2145,7 +2052,7 @@ mod tests {
         );
         let waiting = s.value();
         assert!(!same(chat(&first, "p"), chat(&waiting, "p")));
-        assert_eq!(chat(&waiting, "p").field("status").map(crate::auth::text).as_deref(), Some("input"));
+        assert_eq!(chat(&waiting, "p").field("status").map(crate::host_util::text).as_deref(), Some("input"));
         assert_eq!(chat(&waiting, "p").field("working_side_chats").and_then(|n| n.as_f64()), Some(0.));
         chats.as_array_mut().unwrap().remove(2);
         s.heard(super::Slot::Chats, chats);
@@ -2163,15 +2070,15 @@ mod tests {
         s.set_live(row("t1", 1));
         s.publish();
         let p = s.value();
-        assert_eq!(chat(&p, "p").field("turn").map(crate::auth::text).as_deref(), Some("t1"));
+        assert_eq!(chat(&p, "p").field("turn").map(crate::host_util::text).as_deref(), Some("t1"));
         assert!(chat(&p, "p").field("turn_fresh").is_some_and(zgx_script::Value::truthy));
         let before = s.published.get();
         s.heard(Slot::Live, row("t2", 0));
         assert_eq!(s.published.get(), before + 1, "a finish is shown at once");
-        assert_eq!(chat(&s.value(), "p").field("turn").map(crate::auth::text).as_deref(), Some("t2"));
+        assert_eq!(chat(&s.value(), "p").field("turn").map(crate::host_util::text).as_deref(), Some("t2"));
         s.heard(Slot::Live, row("t3", 600));
         let p = s.value();
-        assert_eq!(chat(&p, "p").field("turn").map(crate::auth::text).as_deref(), Some("t3"));
+        assert_eq!(chat(&p, "p").field("turn").map(crate::host_util::text).as_deref(), Some("t3"));
         assert!(!chat(&p, "p").field("turn_fresh").is_some_and(zgx_script::Value::truthy));
     }
 
@@ -2219,7 +2126,7 @@ mod tests {
             { "chatId": "a", "deviceId": "here", "status": "idle", "updatedAt": stamp(now) },
         ]));
         assert_eq!(s.published.get(), before + 1);
-        assert_eq!(chat(&s.value(), "p").field("status").map(crate::auth::text).as_deref(), Some("input"));
+        assert_eq!(chat(&s.value(), "p").field("status").map(crate::host_util::text).as_deref(), Some("input"));
         s.heard(Slot::Devices, json!([
             { "id": "here", "name": "This Mac", "lastSeenAt": stamp(now) },
             { "id": "laptop", "name": "Laptop", "lastSeenAt": stamp(now) },
@@ -2227,7 +2134,7 @@ mod tests {
         ]));
         assert_eq!(s.published.get(), before + 2);
         let online = |v: &zgx_script::Value, id: &str| {
-            v.field("devices").unwrap().list().iter().find(|d| d.field("id").map(crate::auth::text).as_deref() == Some(id)).unwrap().field("online").cloned()
+            v.field("devices").unwrap().list().iter().find(|d| d.field("id").map(crate::host_util::text).as_deref() == Some(id)).unwrap().field("online").cloned()
         };
         assert_eq!(online(&s.value(), "gone"), Some(zgx_script::Value::Bool(true)));
     }
@@ -2244,7 +2151,7 @@ mod tests {
             { "id": "never" },
         ]);
         let v = s.value();
-        let device = |id: &str| v.field("devices").unwrap().list().iter().find(|d| d.field("id").map(crate::auth::text).as_deref() == Some(id)).unwrap().clone();
+        let device = |id: &str| v.field("devices").unwrap().list().iter().find(|d| d.field("id").map(crate::host_util::text).as_deref() == Some(id)).unwrap().clone();
         for (id, online, seen) in [("here", true, None), ("laptop", true, None), ("gone", false, Some((now - 5000) as f64)), ("never", false, None)] {
             let d = device(id);
             assert_eq!(d.field("online"), Some(&zgx_script::Value::Bool(online)), "{id}");
@@ -2614,7 +2521,7 @@ mod bench {
             { "id": "x", "title": "Put away", "archived": true, "createdAt": "2026-11-01T10:00:00Z" },
         ]));
         let v = s.value();
-        let ids = |list: &str| v.field(list).unwrap().list().iter().filter_map(|c| c.field("id").map(crate::auth::text)).collect::<Vec<_>>();
+        let ids = |list: &str| v.field(list).unwrap().list().iter().filter_map(|c| c.field("id").map(crate::host_util::text)).collect::<Vec<_>>();
         assert_eq!(ids("chats"), vec!["x"]);
         assert_eq!(ids("archived"), vec!["x"]);
     }

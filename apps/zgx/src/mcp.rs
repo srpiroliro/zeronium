@@ -8,7 +8,7 @@ use std::{
 use serde_json::{Value as Json, json};
 use zgx_script::{ScriptHost, Shared, Value};
 
-use crate::auth::{open_sign_in, text};
+use crate::host_util::{open_browser, text};
 use crate::engine::{self, rpc::Watch};
 use crate::plugins::{json_value, value_json};
 
@@ -534,7 +534,7 @@ pub fn install(host: &ScriptHost) {
                 return Err(msg);
             }
 
-            if let Err(error) = open_sign_in(&auth_url) {
+            if let Err(error) = open_browser(&auth_url) {
                 eprintln!("zeronium-zgx: mcp: the browser didn't open: {error}");
                 if !flow_id.is_empty() {
                     let _ = engine::get()

@@ -6,7 +6,6 @@ local route = require("@app/screens/shell/route")
 local chat = require("@app/screens/chat")
 local sessions = require("@account/sessions")
 local files = require("@app/screens/files/api")
-require("./cloud_stub")
 
 local EFFORT = {
 	{ value = "low", label = "Low" },
@@ -291,21 +290,6 @@ for _, d in { "box", "old" } do
 		end,
 	}
 end
-ui.command {
-	id = "session_on_cloud",
-	title = "The open session runs on Cloud",
-	run = function()
-		local now = table.clone(sessions.now:peek() :: any)
-		local devices = table.clone(now.devices)
-		table.insert(devices, { id = "cloud-s2", name = "Cloud machine", platform = "cloud", here = false, online = false, cloud = true })
-		now.devices = devices
-		sessions.now:set(now)
-		local s = store.session:peek()
-		if s and s.id then
-			publish(s.id, { device = "cloud-s2" })
-		end
-	end,
-}
 local kept_open = ui.state("fixture_opened", nil :: string?)
 local opened: string? = kept_open:peek()
 local TAIL_FIRST = ui.state("fixture_tail_first", 0)
@@ -468,10 +452,8 @@ stub.send = function(req: any)
 		note(`run:{req.cwd or "-"}|{if req.worktree then "worktree" else "local"}|{req.branch or "-"}`)
 	end
 	if req.fresh then
-		local m = META[req.session]
-		local on_cloud = m ~= nil and type(m.device) == "string" and string.sub(m.device, 1, 6) == "cloud-"
 		TRANSCRIPTS[req.session] = {
-			{ id = req.message_id or `{req.session}u`, role = "user", text = req.text, waiting = if on_cloud then "sending" else nil },
+			{ id = req.message_id or `{req.session}u`, role = "user", text = req.text },
 		}
 		if opened == req.session then
 			store.messages:set(TRANSCRIPTS[req.session])
@@ -750,34 +732,6 @@ ui.command {
 			list[#list] = { id = last.id, role = "user", text = last.text, attachments = {}, waiting = "sending" }
 			store.messages:set(list)
 		end
-	end,
-}
-ui.command {
-	id = "cloud_setup_lands",
-	title = "The Cloud machine's own setup steps land",
-	run = function()
-		local n = store.messages:len()
-		local prompt = store.messages:peek()[n]
-		if not prompt or prompt.role ~= "user" then
-			return
-		end
-		local mid = prompt.id
-		local machine = { id = `{mid}.cloud-machine`, kind = "cloud", verb = "Woke the machine", output = "ready after 12s" }
-		local clone = { id = `{mid}.cloud-clone`, kind = "git", verb = "Cloning acme/atlas", call = "git clone acme/atlas" }
-		ui.batch(function()
-			store.messages:set_key({ n, "waiting" }, ui.null)
-			store.messages:push {
-				id = `{mid}.cloud-setup`,
-				role = "assistant",
-				text = "",
-				streaming = true,
-				started = ui.now() / 1000,
-				tools = { machine, clone },
-				blocks = {
-					{ id = `g:{mid}.cloud-machine`, kind = "tools", summary = "Woke the Cloud machine", live = true, tools = { machine, clone } },
-				},
-			}
-		end)
 	end,
 }
 ui.command {
@@ -1135,22 +1089,8 @@ local function seed()
 end
 seed()
 ui.command {
-	id = "fixture.cloud_copies",
-	title = "Fixture: Cloud machines, each with a copy of Atlas's repository",
-	run = function()
-		local now = table.clone(sessions.now:peek() :: any)
-		now.devices = table.clone(now.devices)
-		now.projects = table.clone(now.projects)
-		for i, created in { 100, 300, 200 } do
-			table.insert(now.devices, { id = `cloud-m{i}`, name = "Cloud session", platform = "cloud", here = false, online = false, cloud = true })
-			table.insert(now.projects, { id = `atlas-c{i}`, name = "atlas", device = `cloud-m{i}`, path = "/home/user/atlas", git = true, github = "acme/atlas", created = created })
-		end
-		sessions.now:set(now)
-	end,
-}
-ui.command {
 	id = "fixture.site_project",
-	title = "Fixture: Site, a second repository Cloud can open",
+	title = "Fixture: Site, a second repository",
 	run = function()
 		local now = table.clone(sessions.now:peek() :: any)
 		now.projects = table.clone(now.projects)
@@ -1171,53 +1111,12 @@ for _, c in { { "connection_reconnecting", "reconnecting" }, { "connection_offli
 end
 local made_chats = 0
 local sessions_stub = sessions :: any
-local SLOW_CLOUD_CREATE = ui.state("fixture_slow_cloud_create", false)
-local CLOUD_CREATE_FAILS = ui.state("fixture_cloud_create_fails", false)
-local held_create: { ok: (any) -> (), bad: (any) -> (), value: any }? = nil
-ui.command { id = "slow_cloud_create", title = "Cloud takes a while to make a new chat", run = function()
-	SLOW_CLOUD_CREATE:set(true)
-end }
-ui.command { id = "cloud_creates_fail", title = "Cloud refuses the next new chat", run = function()
-	CLOUD_CREATE_FAILS:set(true)
-end }
-ui.command { id = "cloud_create_lands", title = "Cloud has made the new chat", run = function()
-	local h = held_create
-	held_create = nil
-	if h then
-		h.ok(h.value)
-	end
-end }
-ui.command { id = "cloud_create_refused", title = "Cloud refuses the new chat being made", run = function()
-	local h = held_create
-	held_create = nil
-	if h then
-		h.bad({ message = "Cloud is out of credits for new machines." })
-	end
-end }
-stub.creating = function(req: any)
-	note(`creating:{req.session}`)
-	META[req.session] = { title = "New chat", project = req.project, cloud = true }
-	TRANSCRIPTS[req.session] = { { id = req.message_id, role = "user", text = req.text, attachments = {}, waiting = "sending" } }
-	seed()
-end
-stub.created = function(id: string)
-	note(`created:{id}`)
-	if opened == id then
-		publish(id)
-	end
-end
-stub.create_failed = function(id: string)
-	note(`create_failed:{id}`)
-	META[id] = nil
-	TRANSCRIPTS[id] = nil
-	seed()
-end
 local CREATE_FAILS = ui.state("fixture_create_fails", false)
 ui.command { id = "create_fails", title = "The next new chat isn't made", run = function()
 	CREATE_FAILS:set(true)
 end }
 sessions_stub.create = function(req: any)
-	if CREATE_FAILS:peek() and not req.cloud then
+	if CREATE_FAILS:peek() then
 		CREATE_FAILS:set(false)
 		note(`create_failed_for:{req.id or "-"}`)
 		return { after = function(_self: any, _ok: any, bad: (any) -> ())
@@ -1227,28 +1126,10 @@ sessions_stub.create = function(req: any)
 	made_chats += 1
 	local id = req.id or `new{made_chats}`
 	note(`create:{req.project or "none"}:{req.config and req.config.model or ""}`)
-	note(`made:{req.project or "-"}|{req.device or "-"}|{req.branch or "-"}|{req.cwd or "-"}{if req.cloud then "|cloud" else ""}`)
+	note(`made:{req.project or "-"}|{req.device or "-"}|{req.branch or "-"}|{req.cwd or "-"}`)
 	META[id] = { title = "New chat", project = req.project, model = req.config and req.config.model }
-	if req.cloud then
-		META[id].device = `cloud-{id}`
-	end
 	TRANSCRIPTS[id] = TRANSCRIPTS[id] or {}
 	seed()
-	if req.cloud then
-		if CLOUD_CREATE_FAILS:peek() then
-			CLOUD_CREATE_FAILS:set(false)
-			META[id] = nil
-			return { after = function(_self: any, _ok: any, bad: (any) -> ())
-				bad({ message = "Cloud is out of credits for new machines." })
-			end }
-		end
-		if SLOW_CLOUD_CREATE:peek() then
-			return { after = function(_self: any, ok: (any) -> (), bad: (any) -> ())
-				held_create = { ok = ok, bad = bad, value = { id = id, cwd = "/home/user/atlas" } }
-			end }
-		end
-		return settled({ id = id, cwd = "/home/user/atlas" })
-	end
 	return settled(id)
 end
 sessions_stub.archive = function(id: string)

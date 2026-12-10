@@ -1,7 +1,7 @@
 use serde_json::{Map, Value as Json, json};
 use zgx_script::{ScriptHost, Value};
 
-use crate::{auth::text, engine};
+use crate::{engine, host_util::text};
 
 pub fn install(host: &ScriptHost) {
     host.async_action("home.actions", |arg| async move {

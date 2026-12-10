@@ -454,34 +454,6 @@ ui.command {
 		publish()
 	end,
 }
-ui.command {
-	id = "fixture.cloud_machines",
-	title = "Fixture: Cloud sessions' machines among the devices",
-	run = function()
-		table.insert(model.devices, { id = "cloud-s1", name = "Cloud session", platform = "cloud", here = false, online = false, cloud = true })
-		table.insert(model.devices, { id = "cloud-s2", name = "Cloud session", platform = "cloud", here = false, online = false, cloud = true })
-		publish()
-	end,
-}
-ui.command {
-	id = "fixture.cloud_projects",
-	title = "Fixture: Cloud machines, each with a copy of a repository's project",
-	run = function()
-		for i = 1, 4 do
-			table.insert(model.devices, { id = `cloud-m{i}`, name = "Cloud session", platform = "cloud", here = false, online = false, cloud = true })
-		end
-		local zeronium = { github = "srpiroliro/zeronium", repository = "github.com/srpiroliro/zeronium", path = "/home/user/zeronium", git = true }
-		for i, created in { 100, 300, 200 } do
-			table.insert(model.projects, { id = `zc{i}`, name = "zeronium", device = `cloud-m{i}`, path = zeronium.path, git = true, github = zeronium.github, repository = zeronium.repository, created = created })
-		end
-		table.insert(model.projects, { id = "app1", name = "app", device = "cloud-m4", path = "/home/user/app", git = true, github = "acme/app", repository = "github.com/acme/app", created = 150 })
-		table.insert(model.projects, { id = "zmac", name = "zeronium", device = "mac", path = "/work/zeronium", git = true, github = "srpiroliro/zeronium", repository = "github.com/srpiroliro/zeronium", created = 50 })
-		table.insert(model.chats, { id = "zc1a", title = "Cloud fix", project = "zc1", device = "cloud-m1", status = "working", updated = NOW - 120, created = NOW - HOUR, agent = "claude" })
-		table.insert(model.chats, { id = "zc2a", title = "Cloud docs", project = "zc2", device = "cloud-m2", updated = NOW - 2 * HOUR, created = NOW - 3 * HOUR, agent = "claude" })
-		table.insert(model.archived, { id = "zc3a", title = "Cloud old", project = "zc3", device = "cloud-m3", updated = NOW - 30 * HOUR, created = NOW - 31 * HOUR, agent = "claude" })
-		publish()
-	end,
-}
 ui.command { id = "fixture.icons_outdated", title = "Fixture: an engine without project icons", menu = "Fixture", run = function()
 	icons_refused = "outdated"
 end }
@@ -921,26 +893,17 @@ ui.command {
 		model.archived = {}
 		for i = 1, 37 do
 			local p = if i % 3 == 0 then "borealis" else "atlas"
-			local cloud = i == 4 or i == 20
 			table.insert(model.archived, {
 				id = `ar{i}`,
 				title = if i <= #titles then titles[i] else `{titles[(i - 1) % #titles + 1]} {i}`,
 				project = p,
-				device = if cloud then `cloud-ar{i}` elseif p == "borealis" then "box" else "mac",
+				device = if p == "borealis" then "box" else "mac",
 				updated = at(i),
 				created = at(i) - 3 * HOUR,
 				agent = if i % 4 == 1 then "openai" else "claude",
 				harness = if i % 4 == 1 then "codex" else nil,
 			})
 		end
-		publish()
-	end,
-}
-ui.command {
-	id = "archived_one_cloud",
-	title = "Archived: one session, on Cloud",
-	run = function()
-		model.archived = { { id = "solo", title = "On a machine of its own", project = "atlas", device = "cloud-solo", updated = os.time() - 60, created = os.time() - HOUR, agent = "claude" } }
 		publish()
 	end,
 }

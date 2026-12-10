@@ -1859,8 +1859,8 @@
       "find": "Find someone"
     },
     "about": {
-      "title": "About & updates",
-      "terms": "about version build updates upgrade release",
+      "title": "About",
+      "terms": "about version build release",
       "updates_section": "Updates",
       "links_section": "Links",
       "version": {
@@ -1879,7 +1879,7 @@
       },
       "website": {
         "label": "Website",
-        "terms": "zeronium.sh home page"
+        "terms": "github home page"
       },
       "copy_version": {
         "label": "Copy version info",

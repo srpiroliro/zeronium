@@ -148,8 +148,7 @@ def engine_env(home, data, port, path, harness, extra_env, root):
     return {
         "HOME": home, "PATH": path, "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
         "ZERONIUM_DATA_DIR": data, "ZERONIUM_IPC_PORT": str(port), "ZERONIUM_NO_LOGIN_SHELL": "1",
-        "ZERONIUM_WORKOS_CLIENT_ID": "", "ZERONIUM_EDGE_URL": "http://127.0.0.1:1",
-        "ZERONIUM_DISABLE_NOTIFICATIONS": "1", "ZERONIUM_AUTO_UPDATE": "0",
+        "ZERONIUM_DISABLE_NOTIFICATIONS": "1",
         "XDG_CONFIG_HOME": f"{home}/.config", "XDG_DATA_HOME": f"{home}/.local/share",
         "XDG_CACHE_HOME": f"{home}/.cache", "RUST_LOG": "warn",
         **pins, **extra_env,

@@ -3,116 +3,40 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
-use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
-use tokio::sync::mpsc;
-use tokio_tungstenite::tungstenite::Message as WsMessage;
-use tokio_tungstenite::tungstenite::handshake::server::{Request as WsRequest, Response as WsResponse};
 
 use zeronium_engine::{EngineCore, HarnessId, HarnessRegistry};
-use zeronium_rpc::{
-    DeviceFrameHeader, LinkCache, LinkCacheConfig, RpcClient, StaticToken, decode_device_frame,
-    encode_device_frame, methods,
-};
-
-#[derive(Default)]
-struct Rooms {
-    hosts: HashMap<String, mpsc::UnboundedSender<Vec<u8>>>,
-    clients: HashMap<(String, String), mpsc::UnboundedSender<Vec<u8>>>,
-}
-
-async fn device_rooms() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    let rooms = Arc::new(Mutex::new(Rooms::default()));
-    tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let rooms = rooms.clone();
-            tokio::spawn(async move {
-                let mut uri = String::new();
-                let Ok(ws) = tokio_tungstenite::accept_hdr_async(stream, |req: &WsRequest, res: WsResponse| {
-                    uri = req.uri().to_string();
-                    Ok(res)
-                })
-                .await
-                else {
-                    return;
-                };
-                let (path, query) = uri.split_once('?').unwrap_or((&uri, ""));
-                let device = path.trim_start_matches("/device/").trim_end_matches("/ws").to_string();
-                let is_host = query.contains("role=host");
-                let conn = query
-                    .split('&')
-                    .find_map(|kv| kv.strip_prefix("connId="))
-                    .unwrap_or("anon")
-                    .to_string();
-                let caller = query.split('&').find_map(|kv| kv.strip_prefix("callerDevice=")).map(str::to_owned);
-                let (mut sink, mut incoming) = ws.split();
-                let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
-                {
-                    let mut rooms = rooms.lock().unwrap();
-                    if is_host {
-                        rooms.hosts.insert(device.clone(), tx);
-                    } else {
-                        rooms.clients.insert((device.clone(), conn.clone()), tx);
-                    }
-                }
-                let writer = tokio::spawn(async move {
-                    while let Some(bytes) = rx.recv().await {
-                        if sink.send(WsMessage::Binary(bytes.into())).await.is_err() {
-                            break;
-                        }
-                    }
-                });
-                while let Some(Ok(message)) = incoming.next().await {
-                    let WsMessage::Binary(bytes) = message else { continue };
-                    let Ok((header, payload)) = decode_device_frame(&bytes) else { break };
-                    let rooms = rooms.lock().unwrap();
-                    if is_host {
-                        let Some(to) = header.to else { continue };
-                        if let Some(client) = rooms.clients.get(&(device.clone(), to)) {
-                            let stripped = DeviceFrameHeader::new(header.s, header.k);
-                            let _ = client.send(encode_device_frame(&stripped, &payload).unwrap());
-                        }
-                    } else if let Some(host) = rooms.hosts.get(&device) {
-                        let mut routed = DeviceFrameHeader::new(header.s, header.k);
-                        routed.from = Some(conn.clone());
-                        routed.from_device = caller.clone();
-                        let _ = host.send(encode_device_frame(&routed, &payload).unwrap());
-                    }
-                }
-                writer.abort();
-            });
-        }
-    });
-    url
-}
+use zeronium_rpc::{LinkCache, RpcClient, RpcService, methods};
 
 struct Engine {
     core: EngineCore,
     client: RpcClient,
-    _host: zeronium_rpc::HostRelay,
+    links: Arc<LinkCache>,
 }
 
-fn engine(dir: &Path, device: &str, rooms: &str) -> Engine {
+fn engine(dir: &Path, device: &str) -> Engine {
     std::fs::create_dir_all(dir).unwrap();
     std::fs::write(dir.join("device-id"), device).unwrap();
-    let core = EngineCore::assemble(dir, Arc::new(HarnessRegistry::new()), HarnessId::Mock, None)
+    let core = EngineCore::assemble(dir, Arc::new(HarnessRegistry::new()), HarnessId::Mock)
         .expect("engine assembles");
-    let host = core.start_host_relay(rooms);
-    let mut links = LinkCacheConfig::new(rooms.to_string(), Arc::new(StaticToken("test-user".into())));
-    links.probe_timeout = Duration::from_secs(5);
-    let me = device.to_owned();
-    links.caller_proof = Some(Arc::new(move |_: &str, _: &str, _: i64| {
-        Some(zeronium_rpc::CallerProof { device: me.clone(), key: "test-key".into(), signature: "test-sig".into() })
-    }));
-    core.set_links(LinkCache::new(links));
+    let links = LinkCache::from_services_as(device, HashMap::new());
+    core.set_links(links.clone());
     let client = zeronium_rpc::memory_client(core.rpc_service());
-    Engine { core, client, _host: host }
+    Engine { core, client, links }
+}
+
+fn connect_mesh(engines: &[(&str, &Engine)]) {
+    for &(from_id, from) in engines {
+        for &(to_id, to) in engines {
+            if from_id != to_id {
+                from.links
+                    .set_in_memory_service(to_id, to.core.rpc_service() as Arc<dyn RpcService>);
+            }
+        }
+    }
 }
 
 const SERVICE: &str = r#"
@@ -215,7 +139,6 @@ async fn ask_when_up(e: &Engine, device: &str, method: &str, args: Value) -> Val
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_window_on_one_device_calls_its_service_on_another() {
-    let rooms = device_rooms().await;
     let dirs = tempfile::tempdir().unwrap();
     let (dir_a, dir_b) = (dirs.path().join("a"), dirs.path().join("b"));
     std::fs::create_dir_all(&dir_a).unwrap();
@@ -226,8 +149,9 @@ async fn a_window_on_one_device_calls_its_service_on_another() {
         dir_b.join(zeronium_engine::plugins::signing::KEY_FILE),
     )
     .unwrap();
-    let a = engine(&dir_a, "device-a", &rooms);
-    let b = engine(&dir_b, "device-b", &rooms);
+    let a = engine(&dir_a, "device-a");
+    let b = engine(&dir_b, "device-b");
+    connect_mesh(&[("device-a", &a), ("device-b", &b)]);
 
 
     install(&a, &dir_a, "1.0.0").await;
@@ -395,12 +319,12 @@ async fn as_agent(e: &Engine, method: &str, params: Value) -> Result<Value, Stri
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_device_installs_and_allows_a_plugin_on_another() {
-    let rooms = device_rooms().await;
     let dirs = tempfile::tempdir().unwrap();
     let (dir_a, dir_b, dir_c) = (dirs.path().join("a"), dirs.path().join("b"), dirs.path().join("c"));
-    let a = engine(&dir_a, "device-a", &rooms);
-    let b = engine(&dir_b, "device-b", &rooms);
-    let c = engine(&dir_c, "device-c", &rooms);
+    let a = engine(&dir_a, "device-a");
+    let b = engine(&dir_b, "device-b");
+    let c = engine(&dir_c, "device-c");
+    connect_mesh(&[("device-a", &a), ("device-b", &b), ("device-c", &c)]);
     install(&c, &dir_c, "1.0.0").await;
     let file = export(&c, &dirs.path().join("downloads")).await;
 

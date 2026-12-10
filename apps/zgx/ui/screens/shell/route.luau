@@ -389,7 +389,7 @@ local settings_page = ui.persist("shell_settings_page", nil :: string?)
 ui.effect(function()
 	local r = here()
 	local page: string = r.params.page
-	if r.name ~= "settings" or page == "profile" then
+	if r.name ~= "settings" then
 		return
 	end
 	if settings_page:peek() ~= page then
@@ -429,11 +429,6 @@ end
 
 local function placed(project: string?, device: string): (string?, string)
 	local now = sessions.now:peek()
-	for _, d in now.devices do
-		if d.id == device and d.cloud then
-			return project, "cloud"
-		end
-	end
 	local p = project_of(project)
 	if p == nil or p.device == device then
 		return project, device

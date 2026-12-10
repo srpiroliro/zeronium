@@ -9,7 +9,7 @@ use zeronium_theme::catalog::{self, describe};
 use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Shared, Value};
 
-use crate::auth::text;
+use crate::host_util::text;
 use crate::plugins::json_value;
 
 async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {

@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use zeronium_doc::SessionCommandPayload;
 use zeronium_engine::{
-    Engine, EngineConfig, EngineRuntime, HarnessId, HarnessRegistry, WorkspaceScope,
+    Engine, EngineConfig, EngineProfile, EngineRuntime, HarnessId, HarnessRegistry, WorkspaceScope,
 };
 use zeronium_harness::mock::MockHarness;
 use zeronium_peer::{PairingBundle, PeerNodeConfig, PeerRoute, RouteKind};
@@ -86,20 +86,12 @@ async fn start_peer_engine(
 ) -> (EngineRuntime, RpcClient) {
     let config = EngineConfig {
         data_dir: data_dir.to_path_buf(),
-        edge_url: String::new(),
-        edge_token: None,
         ipc_port: 0,
         peer_port: port,
         default_harness: HarnessId::Mock,
-        org_id: None,
-        workos_client_id: None,
     };
-    let auth = Engine::build_auth(&config).await;
-    let scope = Engine::initial_workspace_scope(&auth);
-    assert_eq!(scope, WorkspaceScope::Local, "zeronium must boot local-first");
-    let profile = Engine::resolve_profile(&config, &auth, scope)
-        .expect("resolve local profile")
-        .expect("local profile must be ready without auth");
+    let scope = WorkspaceScope::Local;
+    let profile = EngineProfile::local(data_dir).expect("resolve local profile");
 
     let device_id = Engine::engine_info(&config, scope)
         .expect("engine info")
@@ -117,7 +109,6 @@ async fn start_peer_engine(
 
     let runtime = Engine::assemble_runtime_with_peer_config(
         &config,
-        auth,
         profile,
         mock_registry(reply_prefix),
         peer_cfg,

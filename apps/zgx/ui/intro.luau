@@ -166,7 +166,6 @@ local leaving = false
 require("@ds").setup()
 local onboarding = require("@screens/onboarding")
 local onboarding_state = require("@screens/onboarding/state")
-local signin = require("@screens/onboarding/signin")
 require("@screens/onboarding/actions").appearance(onboarding_state.appearance:peek())
 local onboarding_w = ui.shared("onboarding.width", 680)
 local onboarding_h = ui.shared("onboarding.height", 500)
@@ -452,9 +451,7 @@ local function leave()
 	prepare()
 	handing:set(true)
 	local to = target()
-	local card = signin.card(to.w)
-	local ox = (card.x + to.w) / 2 - to.w / 2
-	local oy = card.y + card.h / 2 - to.h / 2
+	local ox, oy = 0, 0
 	local full = decode.full(ox, oy, to.w, to.h)
 	local function radius(): number
 		local r = onboarding_radius:peek() :: number

@@ -99,8 +99,6 @@ end
 local function device_icon(d: sessions.Device?): Icon.Name
 	if not d then
 		return "monitor"
-	elseif d.platform == "cloud" then
-		return "cloud"
 	elseif d.here then
 		return "laptop"
 	elseif d.platform == "linux" then
@@ -757,13 +755,7 @@ local function lanes(props: Props, sid: string): Node
 	local function device_data(id: string?): any
 		local d = device_of(id)
 		if d then
-			if d.cloud or d.platform == "cloud" then
-				return { id = "cloud", name = d.name, here = false, cloud = true }
-			end
 			return { id = d.id, name = d.name, here = d.here }
-		end
-		if id and (id == "cloud" or string.sub(id, 1, 6) == "cloud-") then
-			return { id = "cloud", name = locale.s("settings.projects.cloud"), here = false, cloud = true }
 		end
 		return if id then { id = "none", name = locale.s("ds.sidebar.unknown_device") } else nil
 	end
@@ -880,7 +872,7 @@ local function lanes(props: Props, sid: string): Node
 				project = if id == "none" then "none" else id
 			elseif g.kind == "device" then
 				local id = string.match(g.key, "device:([^/]+)$")
-				if id and id ~= "none" and id ~= "cloud" then
+				if id and id ~= "none" then
 					device = id
 				end
 			end

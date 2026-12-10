@@ -216,7 +216,7 @@ pub(crate) async fn route_to(device: Option<String>) -> Option<String> {
 
 fn text(value: Option<&Value>) -> String {
     match value {
-        Some(value) => crate::auth::text(value),
+        Some(value) => crate::host_util::text(value),
         None => String::new(),
     }
 }
@@ -1205,7 +1205,7 @@ mod tests {
         let out = super::content_matches(&found);
         let Some(Value::List(matches)) = out.field("matches") else { panic!("no matches: {out:?}") };
         let m = &matches[0];
-        assert_eq!(crate::auth::text(m.field("path").unwrap()), "src/a.rs");
+        assert_eq!(crate::host_util::text(m.field("path").unwrap()), "src/a.rs");
         assert!(matches!(m.field("line"), Some(Value::Num(n)) if *n == 12.));
         assert!(matches!(m.field("column"), Some(Value::Num(n)) if *n == 5.), "a column from 1");
         let Some(Value::List(ranges)) = m.field("ranges") else { panic!("no ranges") };
@@ -1263,7 +1263,7 @@ mod tests {
             {"path": "/abs", "index": "added", "worktree": "unchanged"},
         ]}))
         .expect("known");
-        assert_eq!(files.field("src/a.rs").map(|v| crate::auth::text(v)).as_deref(), Some("modified"));
+        assert_eq!(files.field("src/a.rs").map(|v| crate::host_util::text(v)).as_deref(), Some("modified"));
         assert!(files.field("/abs").is_none(), "a path outside the folder is left out");
     }
 

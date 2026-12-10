@@ -34,15 +34,15 @@ SUITE_INPUTS: dict[str, list[str]] = {
 }
 
 SUITE_PACKAGES: dict[str, list[str]] = {
-    "core": ["zeronium-harness", "zeronium-engine", "zeronium-peer", "zeronium-sync", "zeronium-update", "zeronium-doc", "zeronium-preview",
+    "core": ["zeronium-harness", "zeronium-engine", "zeronium-peer", "zeronium-sync", "zeronium-doc", "zeronium-preview",
              "zeronium-mcp", "zeronium-proto", "zeronium-rpc", "zeronium-orb", "zeronium-voice-session", "zeronium-voice-media",
              "zeronium-cli", "zeronium-launch", "zeronium-notify"],
     "voice": ["zeronium-audio", "zeronium-voice-media"],
-    "windows": ["zeronium-harness", "zeronium", "zeronium-update", "zeronium-proto", "zeronium-engine", "zeronium-voice-media"],
-    "macos": ["zeronium-update", "zeronium-preview", "zeronium-text", "zeronium"],
+    "windows": ["zeronium-harness", "zeronium", "zeronium-proto", "zeronium-engine", "zeronium-voice-media"],
+    "macos": ["zeronium-preview", "zeronium-text", "zeronium"],
     "ios": ["zeronium-mobile", "zeronium-text", "zeronium-markdown", "zeronium-client"],
     "zgx": ["zeronium-engine", "zatex", "zeronium-theme", "zeronium-preview-label", "zeronium-cli", "zeronium-launch",
-            "zeronium-notify", "zeronium-proto", "zeronium-update", "zeronium-visual", "zeronium-plugin-guard",
+            "zeronium-notify", "zeronium-proto", "zeronium-visual", "zeronium-plugin-guard",
             "zeronium-visual-gpu"],
 }
 

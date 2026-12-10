@@ -4,37 +4,10 @@ use zgx::{inspect::Inspector, reactive::Runtime};
 use zgx_script::{ScriptHost, Value, testing::TestApp};
 
 const CALLS: &[&str] = &[
-    "about.apply",
-    "about.check",
-    "account.delete",
     "account.photo_file",
     "account.photo_size",
-    "account.remove_photo",
-    "account.set_photo",
-    "account.set_title",
-    "account.card",
-    "account.check_username",
-    "account.choose_org",
-    "account.claim_username",
-    "account.create_org",
-    "account.invite",
-    "account.onboarded",
-    "account.onboarding",
-    "account.orgs",
-    "account.sign_in",
-    "account.sign_out",
-    "account.username",
-    "account.me",
-    "account.rename",
-    "account.members",
-    "account.invitations",
-    "account.remove_member",
-    "account.set_role",
-    "account.revoke_invite",
-    "account.resend_invite",
-    "account.rename_org",
-    "account.keeps_chats_local",
-    "account.keep_chats_local",
+    "account.upload_image",
+    "account.delete_image",
     "agents.complete",
     "agents.install",
     "agents.remove",
@@ -73,8 +46,6 @@ const CALLS: &[&str] = &[
     "plugins.set_off",
     "notifications.get",
     "notifications.set",
-    "errors.get",
-    "errors.set",
     "settings.engine",
     "sessions.archive",
     "sessions.create",
@@ -88,7 +59,6 @@ const CALLS: &[&str] = &[
 ];
 
 const INVOKES: &[&str] = &[
-    "account.cancel",
     "agents.cancel",
     "agents.dismiss",
     "agents.load",
@@ -100,12 +70,6 @@ const INVOKES: &[&str] = &[
     "chat.open",
     "done",
     "files.unwatch",
-    "github.cancel",
-    "github.choose",
-    "github.connect",
-    "github.disconnect",
-    "github.load",
-    "github.open",
     "interactive",
     "open_url",
     "plugins.decide",
@@ -141,32 +105,14 @@ fn fetches(name: &str) -> bool {
             name,
             "chat.open"
                 | "chat.catalog"
-                | "account.card"
-                | "account.orgs"
-                | "account.username"
-                | "account.onboarding"
-                | "account.me"
-                | "account.members"
-                | "account.invitations"
                 | "notifications.get"
-                | "errors.get"
                 | "settings.engine"
-                | "about.check"
                 | "account.photo_file"
                 | "mcp.refresh"
         ))
 }
 
-const ANSWERS: &[(&str, &str)] = &[
-    ("account.username", r#""ada""#),
-    ("errors.get", r#"{"enabled":true,"envDisabled":false}"#),
-    ("account.orgs", "[]"),
-    ("account.onboarding", "[]"),
-    (
-        "account.card",
-        r#"{"username":"ada","first_name":"Ada","number":7,"joined_on":"2026-10-30","badges":[],"scene":1,"holo":"aurora","sky":1}"#,
-    ),
-];
+const ANSWERS: &[(&str, &str)] = &[];
 
 fn made_answer(name: &str) -> Option<String> {
     match name {
@@ -358,13 +304,13 @@ fn reload_holds_still(app: &mut TestApp, log: &Log, window: &str, step: &str, kn
 
 #[test]
 fn a_reload_of_the_main_window_moves_and_fetches_nothing() {
-    reload_changes_nothing("main", "signin");
+    reload_changes_nothing("main", "appearance");
 }
 
 #[test]
 fn a_reload_keeps_the_project_editor_open() {
     let log: Log = Rc::default();
-    let mut app = mount("main", "signin", &log);
+    let mut app = mount("main", "appearance", &log);
     app.frames(120);
     assert_eq!(app.error(), None, "the script failed");
     assert!(app.host.states().iter().all(|(name, _)| !name.ends_with("::project_edit_open")));
@@ -373,14 +319,14 @@ fn a_reload_keeps_the_project_editor_open() {
     app.host.set_state("project_edit_open", Value::Bool(true)).expect("the editor's state, once loaded");
     app.frames(120);
     assert!(app.tree().contains("dialog"), "the editor's dialog shows:\n{}", app.tree());
-    reload_holds_still(&mut app, &log, "main", "signin", &[]);
+    reload_holds_still(&mut app, &log, "main", "appearance", &[]);
     assert!(app.tree().contains("dialog"), "the editor's dialog is open again after the reload");
 }
 
 #[test]
 fn a_reload_of_setup_moves_and_fetches_nothing() {
     let mut failed = Vec::new();
-    for step in ["signin", "appearance", "username", "card", "org", "invite", "github", "providers", "done"] {
+    for step in ["appearance", "providers", "done"] {
         if let Err(e) = std::panic::catch_unwind(|| reload_changes_nothing("onboarding", step)) {
             failed.push(e.downcast_ref::<String>().cloned().unwrap_or_default());
         }
@@ -393,7 +339,7 @@ fn a_launch_with_devtools_comes_up_once_as_the_engine_arrives() {
     unsafe { std::env::set_var("ZGX_LAYOUT_WARNINGS", "1") };
     let inspector = Inspector::new();
     let log: Log = Rc::default();
-    let mut app = mount_with("main", "signin", &log, Some(&inspector));
+    let mut app = mount_with("main", "appearance", &log, Some(&inspector));
     let made = |app: &mut TestApp| {
         ["#shell", "#shell-sidebar", "#titlebar"].map(|id| app.find(id).unwrap_or_else(|| panic!("no {id}")))
     };
@@ -465,7 +411,7 @@ fn frames_until(app: &mut TestApp, mut done: impl FnMut(&mut TestApp) -> bool) -
 #[test]
 fn a_reload_keeps_the_panel_where_it_was_scrolled() {
     let log: Log = Rc::default();
-    let mut app = mount("main", "signin", &log);
+    let mut app = mount("main", "appearance", &log);
     app.ui.scene.borrow_mut().resize(1200., 800.);
     app.frames(30);
     app.host.shared("sessions", Value::Nil).set(Value::from_json(SESSIONS).unwrap());
@@ -568,7 +514,7 @@ fn top_message(app: &mut TestApp) -> (String, i32) {
 #[test]
 fn a_reload_keeps_a_session_scrolled_where_it_was() {
     let log: Log = Rc::default();
-    let mut app = mount("main", "signin", &log);
+    let mut app = mount("main", "appearance", &log);
     app.frames(30);
     app.host.shared("sessions", Value::Nil).set(Value::from_json(SESSIONS).unwrap());
     app.host
@@ -632,7 +578,7 @@ fn on_screen(app: &mut TestApp, selector: &str) -> Vec<String> {
 #[test]
 fn a_reload_keeps_the_sidebar_and_settings_where_they_were_scrolled() {
     let log: Log = Rc::default();
-    let mut app = mount("main", "signin", &log);
+    let mut app = mount("main", "appearance", &log);
     app.ui.scene.borrow_mut().resize(1200., 600.);
     app.frames(30);
     app.host.shared("sessions", Value::Nil).set(Value::from_json(&many_sessions()).unwrap());
@@ -735,7 +681,7 @@ fn resize(app: &mut TestApp, w: f32, h: f32) {
 }
 
 fn mid_history(log: &Log) -> TestApp {
-    let mut app = mount("main", "signin", log);
+    let mut app = mount("main", "appearance", log);
     app.frames(30);
     app.host.shared("sessions", Value::Nil).set(Value::from_json(SESSIONS).unwrap());
     app.host
@@ -765,7 +711,7 @@ fn paced_frames(app: &mut TestApp, n: usize) {
 #[test]
 fn the_wheel_over_the_transcript_scrolls_it_with_the_composer_there() {
     let log: Log = Rc::default();
-    let mut app = mount("main", "signin", &log);
+    let mut app = mount("main", "appearance", &log);
     app.frames(30);
     app.host.shared("sessions", Value::Nil).set(Value::from_json(SESSIONS).unwrap());
     app.host
@@ -791,7 +737,7 @@ fn the_wheel_over_the_transcript_scrolls_it_with_the_composer_there() {
 #[test]
 fn a_reply_coming_back_at_another_height_moves_the_view_by_the_wheel_alone() {
     let log: Log = Rc::default();
-    let mut app = mount("main", "signin", &log);
+    let mut app = mount("main", "appearance", &log);
     app.frames(30);
     app.host.shared("sessions", Value::Nil).set(Value::from_json(SESSIONS).unwrap());
     app.host
@@ -819,7 +765,7 @@ fn a_long_reply_coming_back_inside_its_row_moves_the_view_by_the_wheel_alone() {
         r#"[{{"id":"u1","role":"user","text":"Tell me more.","at":"Sep 9, 3:00 PM","copy":"x"}},{{"id":"a1","role":"assistant","text":"{text}","at":"Sep 9, 3:01 PM","copy":"x","blocks":[{{"id":"t","kind":"text","text":"{text}"}}]}}]"#
     );
     let log: Log = Rc::default();
-    let mut app = mount("main", "signin", &log);
+    let mut app = mount("main", "appearance", &log);
     app.frames(30);
     app.host.shared("sessions", Value::Nil).set(Value::from_json(SESSIONS).unwrap());
     app.host
@@ -1044,7 +990,7 @@ fn arrow(app: &mut TestApp, name: &str) -> String {
 #[test]
 fn a_reload_keeps_the_history_behind_and_ahead() {
     let log: Log = Rc::default();
-    let mut app = mount("main", "signin", &log);
+    let mut app = mount("main", "appearance", &log);
     app.frames(30);
     app.host.shared("sessions", Value::Nil).set(Value::from_json(TWO_SESSIONS).unwrap());
     app.frames(60);

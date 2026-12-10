@@ -1,16 +1,15 @@
-name: Setup sccache on Cloudflare R2
+name: Setup sccache (optional remote WebDAV cache)
 description: >-
-  Install pinned sccache v0.21.0 and configure it against https://ci-cache.zeronium.sh/sccache
-  (backed by Cloudflare R2). Read-only without write-token (safe for PRs and forks);
-  read-write when write-token is supplied on main/release builds.
+  Install pinned sccache v0.21.0 and configure it against a user-supplied WebDAV
+  endpoint when inputs.endpoint is set. No-op when endpoint is empty.
 
 inputs:
   write-token:
     description: Optional Bearer token (CI_CACHE_WRITE_TOKEN) enabling cache writes on trusted branches.
     default: ''
   endpoint:
-    description: WebDAV sccache endpoint URL.
-    default: https://ci-cache.zeronium.sh/sccache
+    description: Optional WebDAV sccache endpoint URL. Leave empty to disable remote compiler caching.
+    default: ''
   key-prefix:
     description: Prefix inside the R2 cache bucket.
     default: v1
@@ -27,6 +26,9 @@ runs:
         SCCACHE_WRITE_TOKEN: ${{ inputs.write-token }}
       run: |
         set -euo pipefail
+        if [ -z "${SCCACHE_ENDPOINT_URL:-}" ]; then
+          exit 0
+        fi
         version=0.21.0
         case "$RUNNER_OS:$RUNNER_ARCH" in
           Linux:X64)
@@ -107,6 +109,9 @@ runs:
         SCCACHE_WRITE_TOKEN: ${{ inputs.write-token }}
       run: |
         $ErrorActionPreference = 'Stop'
+        if (-not $env:SCCACHE_ENDPOINT_URL) {
+          exit 0
+        }
         $version = '0.21.0'
         $asset = "sccache-v$version-x86_64-pc-windows-msvc.zip"
         $sha256 = '1a2b19e68170ce500784a9d252c2a63eeca37fe5649bccb6a6bc681072241a34'

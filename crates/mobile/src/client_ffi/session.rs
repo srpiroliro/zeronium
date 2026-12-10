@@ -144,7 +144,6 @@ pub struct PendingSend {
     pub kind: PendingKind,
     pub sent_at_ms: i64,
     pub state: SendState,
-    pub removable: bool,
 }
 
 impl From<&zc::PendingSend> for PendingSend {
@@ -160,7 +159,6 @@ impl From<&zc::PendingSend> for PendingSend {
             },
             sent_at_ms: p.sent_at_ms,
             state: p.state.into(),
-            removable: p.removable,
         }
     }
 }
@@ -353,7 +351,6 @@ pub struct TranscriptStatus {
     pub working: bool,
     pub working_since_ms: Option<i64>,
     pub last_entry_id: Option<String>,
-    pub restored_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -461,12 +458,7 @@ impl SessionHandle {
             working: snap.working,
             working_since_ms: snap.working_since_ms,
             last_entry_id: snap.entries.last().map(|e| e.id.clone()),
-            restored_at_ms: snap.restored_at_ms,
         }
-    }
-
-    pub fn dismiss_restored_note(&self) {
-        self.inner.dismiss_restored_note();
     }
 
     pub fn message_text(&self, entry_id: String) -> Option<String> {
@@ -609,9 +601,5 @@ impl SessionHandle {
 
     pub fn retry_delivery(&self) -> CoreResult<()> {
         Ok(self.inner.retry_delivery()?)
-    }
-
-    pub fn remove_send(&self, message_id: String) -> CoreResult<bool> {
-        Ok(self.inner.remove_send(&message_id)?)
     }
 }

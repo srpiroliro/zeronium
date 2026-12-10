@@ -1137,15 +1137,6 @@ impl AgentAccounts {
         &self,
         requester: Option<&str>,
     ) -> Result<AgentLoginStart, EngineError> {
-        self.start_devin_login_with(requester, None, None)
-    }
-
-    pub(super) fn start_devin_login_with(
-        &self,
-        requester: Option<&str>,
-        capture: Option<CaptureSink>,
-        catalog: Option<crate::sign_in_catalog::CatalogPublisher>,
-    ) -> Result<AgentLoginStart, EngineError> {
         self.reap_spawned_flows(HarnessId::Devin);
         let acp = self
             .acp_harness(HarnessId::Devin)
@@ -1218,20 +1209,9 @@ impl AgentAccounts {
                         "Devin reported a successful sign-in, but saved no credentials.".to_string()
                     })
             });
-            let kept = super::SignInHome::keep(
-                HarnessId::Devin,
-                super::ShredOnDrop(task_home.clone()),
-                catalog.filter(|_| capture.is_some()),
-            );
-            let outcome = match (credentials, capture) {
-                (Ok(credentials), Some(capture)) => {
-                    capture(serde_json::json!({
-                        "provider": "devin",
-                        "material": { "devinCredentials": credentials },
-                    }))
-                    .await
-                }
-                (Ok(credentials), None) => match parse_devin_credentials(credentials) {
+            let _shred = super::ShredOnDrop(task_home.clone());
+            let outcome = match credentials {
+                Ok(credentials) => match parse_devin_credentials(credentials) {
                     Some(detected) => this
                         .save_new_login(HarnessId::Devin, &detected)
                         .await
@@ -1240,9 +1220,8 @@ impl AgentAccounts {
                         Err("Devin reported a successful sign-in, but saved no credentials.".into())
                     }
                 },
-                (Err(message), _) => Err(message),
+                Err(message) => Err(message),
             };
-            kept.after_upload(&outcome);
             lock(&task_state).outcome = Some(outcome);
         });
         lock(&self.inner.flows).insert(

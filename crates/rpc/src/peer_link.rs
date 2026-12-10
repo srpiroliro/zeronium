@@ -232,3 +232,116 @@ impl PeerRpcPool {
         }
     }
 }
+
+/// Reachability status reported for a remote peer device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerLiveness {
+    Live,
+    Dark,
+    Unknown,
+}
+
+enum LinkBackend {
+    Peer(Arc<PeerRpcPool>),
+    InMemory {
+        caller_device: Option<String>,
+        services: Mutex<HashMap<String, Arc<dyn RpcService>>>,
+    },
+}
+
+/// Direct peer RPC client cache backed by `PeerRpcPool` (mTLS QUIC/TCP),
+/// plus an in-memory service map backend for local integration tests.
+pub struct LinkCache {
+    backend: LinkBackend,
+}
+
+impl LinkCache {
+    pub fn from_peer_node(node: PeerNode) -> Arc<Self> {
+        Arc::new(Self {
+            backend: LinkBackend::Peer(PeerRpcPool::new(node)),
+        })
+    }
+
+    pub fn from_services(services: HashMap<String, Arc<dyn RpcService>>) -> Arc<Self> {
+        Arc::new(Self {
+            backend: LinkBackend::InMemory {
+                caller_device: None,
+                services: Mutex::new(services),
+            },
+        })
+    }
+
+    pub fn from_services_as(
+        caller_device: impl Into<String>,
+        services: HashMap<String, Arc<dyn RpcService>>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            backend: LinkBackend::InMemory {
+                caller_device: Some(caller_device.into()),
+                services: Mutex::new(services),
+            },
+        })
+    }
+
+    pub fn set_in_memory_service(&self, device_id: impl Into<String>, service: Arc<dyn RpcService>) {
+        if let LinkBackend::InMemory { services, .. } = &self.backend {
+            lock(services).insert(device_id.into(), service);
+        }
+    }
+
+    pub fn remove_in_memory_service(&self, device_id: &str) {
+        if let LinkBackend::InMemory { services, .. } = &self.backend {
+            lock(services).remove(device_id);
+        }
+    }
+
+    pub fn peer_node(&self) -> Option<&PeerNode> {
+        match &self.backend {
+            LinkBackend::Peer(pool) => Some(pool.node()),
+            LinkBackend::InMemory { .. } => None,
+        }
+    }
+
+    pub async fn client(&self, device_id: &str) -> Result<Arc<RpcClient>, RpcError> {
+        match &self.backend {
+            LinkBackend::Peer(pool) => pool.client(device_id).await,
+            LinkBackend::InMemory {
+                caller_device,
+                services,
+            } => {
+                let svc = lock(services).get(device_id).cloned().ok_or_else(|| {
+                    RpcError::Transport(format!("peer {device_id}: device is offline (unreachable)"))
+                })?;
+                let guarded: Arc<dyn RpcService> = Arc::new(PeerRpcGuard {
+                    inner: svc,
+                    peer_device: caller_device
+                        .clone()
+                        .unwrap_or_else(|| device_id.to_string()),
+                });
+                Ok(Arc::new(crate::memory_client(guarded)))
+            }
+        }
+    }
+
+    pub fn invalidate(&self, device_id: &str) {
+        if let LinkBackend::Peer(pool) = &self.backend {
+            pool.invalidate(device_id);
+        }
+    }
+
+    pub fn reset_cooldown(&self, device_id: &str) {
+        if let LinkBackend::Peer(pool) = &self.backend {
+            pool.reset_cooldown(device_id);
+        }
+    }
+
+    pub fn disconnect_all(&self) {
+        if let LinkBackend::Peer(pool) = &self.backend {
+            pool.disconnect_all();
+        }
+    }
+
+    pub fn close_all(&self) {
+        self.disconnect_all();
+    }
+}

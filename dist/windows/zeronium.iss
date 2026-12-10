@@ -26,7 +26,7 @@ AppName=Zeronium
 AppVersion={#AppVersion}
 AppVerName=Zeronium {#AppVersion}
 AppPublisher=Zeronium
-AppPublisherURL=https://zeronium.sh
+AppPublisherURL=https://github.com/srpiroliro/zeronium
 AppSupportURL=https://github.com/srpiroliro/zeronium/issues
 AppUpdatesURL=https://github.com/srpiroliro/zeronium/releases
 VersionInfoVersion={#FileVersion}
@@ -60,7 +60,6 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#PackageDir}\zeronium.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PackageDir}\zeronium-update.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PackageDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PackageDir}\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PackageDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -83,8 +82,5 @@ Filename: "{app}\zeronium.exe"; Description: "{cm:LaunchProgram,Zeronium}"; Flag
 
 [UninstallDelete]
 Type: files; Name: "{app}\zeronium.exe.old"
-Type: files; Name: "{app}\.zeronium-update-incoming.exe"
-Type: filesandordirs; Name: "{app}\.zeronium-update-*"
-Type: files; Name: "{app}\.zeronium-completing.lock"
 Type: files; Name: "{app}\zeronium-version"
 Type: filesandordirs; Name: "{app}\beta"

@@ -39,7 +39,6 @@ export type Usage = context_usage.Usage
 export type Device = {
 	value: string,
 	label: string,
-	cloud: boolean?,
 	you: boolean?,
 	offline: boolean?,
 	description: string?,
@@ -63,8 +62,6 @@ export type Fixed = {
 	seed: string?,
 	src: string?,
 	emoji: string?,
-	cloud: boolean?,
-	reach: string?,
 }
 export type Sizes = { rest: number, target: number, presented: number, active: boolean, ready: boolean, settling: boolean, context: number }
 export type Props = {
@@ -102,9 +99,6 @@ export type Props = {
 	branches: ({ Dropdown.Item } | State<{ Dropdown.Item }> | () -> { Dropdown.Item })?,
 	branches_empty: ((query: string) -> Dropdown.Empty)?,
 	branch_fixed: (() -> Fixed?)?,
-	on_reach: ((reach: string) -> ())?,
-	reach: State<string?>?,
-	reach_default: (() -> string?)?,
 	on_send: ((text: string) -> ())?,
 	on_stop: (() -> ())?,
 	on_escape: (() -> boolean)?,
@@ -279,19 +273,6 @@ local function CHECKOUTS(): { Choice }
 	}
 end
 
-local function REACHES(): { Choice }
-	return {
-	worded({ value = "devices", icon = "monitor" }, {
-		label = "ds.composer.reach.devices",
-		description = "ds.composer.reach.devices_hint",
-	}),
-	worded({ value = "isolated", icon = "shield-check" }, {
-		label = "ds.composer.reach.isolated",
-		description = "ds.composer.reach.isolated_hint",
-	}),
-	}
-end
-
 local function menu_row(props: ContainerProps): Node
 	local row = table.clone(props)
 	Menu.look(row)
@@ -453,19 +434,6 @@ export type Project = {
 }
 local NO_PROJECT = "none"
 
-local function on_cloud(device: State<string?>?, devices: any): boolean
-	if not device or not devices then
-		return false
-	end
-	local chosen = device:get()
-	for _, d in list_of(devices) :: { Device } do
-		if d.value == chosen then
-			return d.cloud == true
-		end
-	end
-	return false
-end
-
 local function work_in(
 	corridor: Menu.Corridor,
 	project: State<string?>?,
@@ -473,9 +441,7 @@ local function work_in(
 	on_new_project: (() -> ())?,
 	checkout: State<string?>?,
 	device: State<string?>?,
-	devices: ({ Device } | State<{ Device }> | () -> { Device })?,
-	reach: State<string?>?,
-	reach_default: (() -> string?)?
+	devices: ({ Device } | State<{ Device }> | () -> { Device })?
 ): Node
 	local rows: { Node } = {
 		Menu.Heading { locale.t("ds.composer.work_in") },
@@ -484,11 +450,10 @@ local function work_in(
 		local choices_state = ui.computed(function(): { Choice }
 			local out: { Choice } = {}
 			for _, d in list_of(devices) :: { Device } do
-				local icon: Icon.Name = if d.cloud then "cloud" else "monitor"
 				table.insert(out, {
 					value = d.value,
 					label = d.label,
-					icon = icon,
+					icon = "monitor",
 					tag = if d.you then locale.s("ds.composer.device.you") else nil,
 					warn = d.offline,
 					description = d.description,
@@ -538,9 +503,6 @@ local function work_in(
 					on_click = function()
 						p:set(NO_PROJECT)
 					end,
-					shown = function(): boolean
-						return not on_cloud(device, devices)
-					end,
 				}, { label = "ds.composer.project.none_action" }),
 				worded({ icon = "plus", on_click = on_new_project }, { label = "ds.composer.project.new" }),
 			}, function(): { Choice }
@@ -564,24 +526,15 @@ local function work_in(
 		table.insert(
 			rows,
 			ui.show(function(): boolean
-				return (project == nil or project:get() ~= NO_PROJECT) and not plain() and not on_cloud(device, devices)
+				return (project == nil or project:get() ~= NO_PROJECT) and not plain()
 			end, submenu(corridor, locale.t("ds.composer.checkout.label"), checkout, CHECKOUTS, 2))
-		)
-	end
-	if reach and reach_default then
-		table.insert(
-			rows,
-			ui.show(function(): boolean
-				return on_cloud(device, devices) and reach_default() ~= nil
-			end, submenu(corridor, locale.t("ds.composer.reach.label"), reach, REACHES, function(): number
-				return if reach_default() == "isolated" then 2 else 1
-			end))
 		)
 	end
 	return ui.column { w_full = true, gap = "$zeronium.list.gap", table.unpack(rows) }
 end
 
-local function fixed_work_in(corridor: Menu.Corridor, fixed: () -> Fixed?, on_reach: ((reach: string) -> ())?): Node
+local function fixed_work_in(corridor: Menu.Corridor, fixed: () -> Fixed?): Node
+	local _ = corridor
 	local f_state = ui.computed(function(): Fixed
 		return fixed() or { worktree = false }
 	end)
@@ -594,7 +547,7 @@ local function fixed_work_in(corridor: Menu.Corridor, fixed: () -> Fixed?, on_re
 			return f().device ~= nil
 		end, fixed_row(locale.t("ds.composer.device.label"), function(): Choice
 			local it = f()
-			return { value = it.device or "", label = it.device or "", icon = if it.cloud then "cloud" else "monitor" }
+			return { value = it.device or "", label = it.device or "", icon = "monitor" }
 		end)),
 		fixed_row(locale.t("ds.composer.project.label"), function(): Choice
 			local it = f()
@@ -604,27 +557,11 @@ local function fixed_work_in(corridor: Menu.Corridor, fixed: () -> Fixed?, on_re
 			return worded({ value = NO_PROJECT, icon = "folder" }, { label = "ds.composer.project.none" })
 		end),
 		ui.show(function(): boolean
-			local it = f()
-			return it.project ~= nil and not it.cloud
+			return f().project ~= nil
 		end, fixed_row(locale.t("ds.composer.checkout.label"), function(): Choice
 			return CHECKOUTS()[if f().worktree then 2 else 1]
 		end)),
 	}
-	if on_reach then
-		local reach = ui.use_state(nil :: string?)
-		ui.effect(function()
-			local now = f().reach
-			if reach:peek() ~= now then
-				reach:set(now)
-			end
-		end)
-		table.insert(
-			rows,
-			ui.show(function(): boolean
-				return f().cloud == true and f().reach ~= nil
-			end, submenu(corridor, locale.t("ds.composer.reach.label"), reach, REACHES, 1, nil, nil, nil, on_reach))
-		)
-	end
 	return ui.column { w_full = true, gap = "$zeronium.list.gap", table.unpack(rows) }
 end
 
@@ -1128,8 +1065,8 @@ return ui.component(function(props: Props): Node
 	local editor_width = ui.computed(function(): Length
 		local g = frame_geometry:get()
 		local dest = transition.destination:get()
-		local live = if math.abs(g.text.left - dest.text.left) > 0.01
-			or math.abs(g.text.right - dest.text.right) > 0.01
+		local live = if math.abs(g.text.left - dest.text.left) > 1e-6
+			or math.abs(g.text.right - dest.text.right) > 1e-6
 			then pill_w:get()
 			else nil
 		return ComposerMotion.editor_width(g, dest, live) or "100%"
@@ -2113,9 +2050,7 @@ return ui.component(function(props: Props): Node
 						props.on_new_project,
 						checkout,
 						props.device,
-						props.devices :: any,
-						props.reach,
-						props.reach_default
+						props.devices :: any
 					)
 					else nil
 			end
@@ -2152,9 +2087,6 @@ return ui.component(function(props: Props): Node
 				return branch_name_state:get()
 			end
 			local function runs_in(): Icon.Name?
-				if on_cloud(props.device, props.devices) then
-					return "cloud"
-				end
 				local chosen = chosen_project()
 				if chosen and chosen.plain then
 					return nil
@@ -2241,7 +2173,7 @@ return ui.component(function(props: Props): Node
 					end,
 					width = 280,
 					corridor = static_corridor,
-					head = fixed_work_in(static_corridor, fixed, props.on_reach),
+					head = fixed_work_in(static_corridor, fixed),
 					trigger = function(menu: Dropdown.Menu): Node
 						return chip(menu, function(): string
 							local f = fixed()
@@ -2267,9 +2199,6 @@ return ui.component(function(props: Props): Node
 							end,
 							glyph = function(): Icon.Name?
 								local f = fixed()
-								if f and f.cloud then
-									return "cloud"
-								end
 								return if f and f.worktree then "worktree" else nil
 							end,
 							folded = folded,

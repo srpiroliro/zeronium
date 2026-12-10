@@ -14,36 +14,28 @@
 - **Windows** — `zeronium-<version>-windows-x86_64-setup.exe`
 - **Linux** — `zeronium-<version>-linux-<arch>.tar.gz`，解压后运行里面的 `install.sh`
 
-不用账号，也不用联网，会话就存在这台设备上。桌面应用基于 [zgx](https://zgx.zeron.sh) 构建（原生 Rust 与支持热重载的 Luau 界面，支持插件、模板和主题），并会自动更新。
+不用账号，也不用联网，会话就存在这台设备上。桌面应用基于 [zgx](https://zgx.zeron.sh) 构建（原生 Rust 与支持热重载的 Luau 界面，支持插件、模板和主题）。
 
 ## 无界面运行（CLI）
 
-适用于服务器等没有显示器的机器，比如在你合上笔记本之后继续跑 agent 的 VPS。仅支持 Linux：
+适用于服务器等没有显示器的机器。可从 [GitHub Releases](https://github.com/srpiroliro/zeronium/releases/latest) 下载 Linux 安装包并运行 `install.sh`，或使用 `cargo build --release -p zeronium` 从源码编译。
 
 ```bash
-curl -fsSL https://zeronium.sh/install.sh | sh
-zeronium status
-```
-
-安装脚本会把引擎作为后台服务拉起来，重启之后也会自己回来。
-
-```bash
-zeronium status      # 查看本地/同步模式和引擎状态
-zeronium update      # 更新到最新版本
+zeronium status      # 查看本地/P2P 状态与引擎状态
 zeronium daemon start|stop|restart|status
 ```
 
-## 多设备同步（可选）
+## 多设备同步（直连 P2P）
 
-登录后，可以在一台设备上起 agent，换另一台设备接着看、接着操作：
+通过局域网或 Tailscale 直接配对设备（mTLS QUIC / TLS over TCP，无需中心服务器或账号）：
 
 ```bash
-zeronium daemon stop
-zeronium login        # 或者 zeronium logout 切回纯本地模式
-zeronium daemon start
+zeronium pair                    # 生成一次性配对链接 / 二维码
+zeronium peer add <pairing-uri>  # 直接配对另一台设备
+zeronium peer list
 ```
 
-登录同一账号的设备可以读写彼此工作区里的文件，所以只登录你信任的设备。已有的本地会话不会被上传。
+已配对的设备可以读写彼此工作区里的文件，因此只配对你信任的设备。本地会话不会上传至任何第三方服务器。
 
 ## 赞助
 
