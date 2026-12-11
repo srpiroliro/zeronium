@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# zhelp  — list the dev commands.
+cat <<'EOF'
+Zeronium dev commands (add -h to any for details; -d/--debug = debug build, default is release)
+
+  zrun [screen]    build engine + app, restart the dev engine, launch the app
+                   screen: main (default) | intro | onboarding | gallery
+                   --pull         git pull --ff-only first
+                   --mock         offer the mock agent (no real agent CLI needed)
+                   --keep-engine  reuse a running engine (e.g. one from zengine)
+  zbuild [what]    build only: all (default) | engine | app
+  zengine          run the dev engine in the foreground with live logs
+  zstop            stop the dev engine started from this checkout
+  zreset           stop the dev engine and wipe its data (~/.zeronium-staging)
+  zcheck           cargo check both workspaces (--clippy for clippy)
+  ztest [suite]    CI test suites: all | zgx | engine | harness | sync | preview
+  zhelp            this list
+
+UI edits under apps/zgx/ui/ hot-reload in a running app; no rebuild needed.
+EOF

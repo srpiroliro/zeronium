@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# zreset [-y]  — stop the dev engine and delete its data dir (~/.zeronium-staging).
+source "$(dirname "$(readlink -f "$0")")/_lib.sh"
+
+[ "${1:-}" = -h ] || [ "${1:-}" = --help ] && { sed -n 2p "$0" | sed 's/^# //'; exit 0; }
+[ -d "$STAGING_DATA" ] || { say "nothing to reset: $STAGING_DATA doesn't exist"; exit 0; }
+case "$STAGING_DATA" in
+  "$HOME/.zeronium" | "$HOME/.zeronium/" | "$HOME" | / | "") die "refusing to delete $STAGING_DATA" ;;
+esac
+
+if [ "${1:-}" != -y ]; then
+  read -r -p "Delete all dev data in $STAGING_DATA? [y/N] " answer
+  [[ "$answer" =~ ^[Yy]$ ]] || { say "cancelled"; exit 0; }
+fi
+stop_engines
+rm -rf -- "$STAGING_DATA"
+say "deleted $STAGING_DATA; the next run starts fresh"
