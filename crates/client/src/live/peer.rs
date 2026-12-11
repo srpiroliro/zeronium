@@ -544,7 +544,7 @@ impl ClientPeerMesh {
                         self.cancel_peer_streams(&device_id);
                         self.on_peer_connected(&device_id);
                     }
-                    Ok(PeerEvent::PeerOffline { device_id, .. }) => {
+                    Ok(PeerEvent::PeerOffline { device_id, .. } | PeerEvent::PeerUnpaired { device_id }) => {
                         self.cancel_peer_streams(&device_id);
                         lock(&self.remote_previews).remove(&device_id);
                         let snapshot = {

@@ -652,13 +652,9 @@ end
 
 function M.view(): Node
 	local list = ui.computed(function(): { sessions.Device }
-		local paired_ids: { [string]: boolean } = {}
-		for _, p in peers.list:get() do
-			paired_ids[p.deviceId] = true
-		end
 		local out = {}
 		for _, d in sessions.computers(sessions.devices:get()) do
-			if d.here or not paired_ids[d.id] then
+			if d.here then
 				table.insert(out, d)
 			end
 		end

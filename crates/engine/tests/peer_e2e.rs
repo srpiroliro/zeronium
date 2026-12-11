@@ -1360,6 +1360,61 @@ async fn e2e_lan_code_pairing_and_route_suppression_rpcs() {
             .is_none_or(|a| a.is_empty())
     );
 
+    // Wait until both sides have replicated each other's Device row in RegistryDoc.
+    let id_a = node_a.device_id().to_string();
+    wait_for("A and B both have each other in WatchDevices", || async {
+        let da = rt_a.core().workspace.read_devices().unwrap_or_default();
+        let db = rt_b.core().workspace.read_devices().unwrap_or_default();
+        da.iter().any(|d| d.id == id_b) && db.iter().any(|d| d.id == id_a)
+    })
+    .await;
+
+    // Unpair B from A via RemovePeer RPC -> B must disappear from A's peers & RegistryDoc,
+    // AND A must automatically disappear from B's peers & RegistryDoc too!
+    let unpair_reply = rpc_a
+        .call(methods::REMOVE_PEER, json!({ "deviceId": id_b }))
+        .await
+        .expect("RemovePeer on A");
+    assert_eq!(unpair_reply["removed"], true);
+
+    assert!(
+        rt_a.core()
+            .workspace
+            .read_devices()
+            .unwrap()
+            .iter()
+            .all(|d| d.id != id_b),
+        "A must remove B from RegistryDoc on unpair"
+    );
+
+    wait_for("B automatically unpairs A and removes A from RegistryDoc", || async {
+        let b_peers = rpc_b.call(methods::LIST_PEERS, json!({})).await.unwrap();
+        let b_has_a_peer = b_peers
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|p| p["deviceId"] == id_a));
+        let b_has_a_dev = rt_b
+            .core()
+            .workspace
+            .read_devices()
+            .unwrap_or_default()
+            .iter()
+            .any(|d| d.id == id_a);
+        !b_has_a_peer && !b_has_a_dev
+    })
+    .await;
+
+    // Re-pairing after a prior unpair must cleanly resurrect both Device rows on both sides!
+    let (_a2, _b2) = pair_engines(&rpc_a, &rpc_b).await;
+    wait_for("A and B resurrect both Device rows on re-pair", || async {
+        let da = rt_a.core().workspace.read_devices().unwrap_or_default();
+        let db = rt_b.core().workspace.read_devices().unwrap_or_default();
+        da.iter().any(|d| d.id == id_b)
+            && da.iter().any(|d| d.id == id_a)
+            && db.iter().any(|d| d.id == id_a)
+            && db.iter().any(|d| d.id == id_b)
+    })
+    .await;
+
     rt_a.shutdown().await;
     rt_b.shutdown().await;
 }

@@ -446,6 +446,7 @@ impl PeerMesh {
     }
 
     fn on_peer_connected(&self, device_id: &str) {
+        self.inner.workspace.refresh_local_device();
         self.inner.workspace.note_peer_online(device_id);
         // Lexicographically smaller device_id opens StreamKind::Registry immediately;
         // the larger device waits briefly and falls back to opening if none arrived.
@@ -494,6 +495,13 @@ impl PeerMesh {
                     Ok(PeerEvent::PeerOffline { device_id, .. }) => {
                         self.cancel_peer_streams(&device_id);
                         self.inner.workspace.note_peer_offline(&device_id);
+                    }
+                    Ok(PeerEvent::PeerUnpaired { device_id }) => {
+                        self.cancel_peer_streams(&device_id);
+                        self.inner.workspace.note_peer_offline(&device_id);
+                        if let Err(err) = self.inner.workspace.delete_device(&device_id) {
+                            tracing::debug!(peer = %device_id, error = %err, "delete_device after remote unpair failed");
+                        }
                     }
                     Ok(PeerEvent::WakeDoc { device_id, chat_id }) => {
                         self.ensure_doc_sync(&device_id, &chat_id);

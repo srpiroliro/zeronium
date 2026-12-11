@@ -57,6 +57,11 @@ impl TrustedPeer {
 struct PersistedPeers {
     version: u32,
     peers: Vec<TrustedPeer>,
+    /// Base64url Ed25519 public keys of peers explicitly unpaired by this device, so if
+    /// an unpaired peer was offline and later dials back on `ALPN_PEER`, we can deliver
+    /// an authenticated `CtrlMessage::Unpair` and keep both sides in sync.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unpaired_pubkeys: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -192,6 +197,7 @@ impl PairingBundle {
 struct StoreState {
     peers: HashMap<String, TrustedPeer>,
     by_pubkey: HashMap<[u8; 32], String>,
+    unpaired_pubkeys: std::collections::HashSet<[u8; 32]>,
     grants: HashMap<String, PairingGrant>,
 }
 
@@ -215,6 +221,7 @@ impl PeerStore {
         let path = data_dir.join(PEERS_FILE);
         let mut peers = HashMap::new();
         let mut by_pubkey = HashMap::new();
+        let mut unpaired_pubkeys = std::collections::HashSet::new();
 
         if let Ok(raw) = std::fs::read(&path)
             && let Ok(saved) = serde_json::from_slice::<PersistedPeers>(&raw)
@@ -225,6 +232,13 @@ impl PeerStore {
                     peers.insert(peer.device_id.clone(), peer);
                 }
             }
+            for pk_b64 in saved.unpaired_pubkeys {
+                if let Ok(pk) = decode_public_key(&pk_b64)
+                    && !by_pubkey.contains_key(&pk)
+                {
+                    unpaired_pubkeys.insert(pk);
+                }
+            }
         }
 
         Ok(Self {
@@ -232,6 +246,7 @@ impl PeerStore {
             state: Mutex::new(StoreState {
                 peers,
                 by_pubkey,
+                unpaired_pubkeys,
                 grants: HashMap::new(),
             }),
         })
@@ -253,6 +268,10 @@ impl PeerStore {
         state.peers.get(id).filter(|p| p.enabled).cloned()
     }
 
+    pub fn is_unpaired_pubkey(&self, pubkey: &[u8; 32]) -> bool {
+        lock(&self.state).unpaired_pubkeys.contains(pubkey)
+    }
+
     pub fn upsert_peer(&self, peer: TrustedPeer) -> anyhow::Result<TrustedPeer> {
         let pk = peer.public_key()?;
         let mut state = lock(&self.state);
@@ -261,6 +280,7 @@ impl PeerStore {
         {
             state.by_pubkey.remove(&old_pk);
         }
+        state.unpaired_pubkeys.remove(&pk);
         state.by_pubkey.insert(pk, peer.device_id.clone());
         state.peers.insert(peer.device_id.clone(), peer.clone());
         self.persist_locked(&state)?;
@@ -268,12 +288,25 @@ impl PeerStore {
     }
 
     pub fn remove_peer(&self, device_id: &str) -> anyhow::Result<bool> {
+        self.remove_peer_with_record(device_id, true)
+    }
+
+    pub fn remove_peer_with_record(
+        &self,
+        device_id: &str,
+        record_unpaired: bool,
+    ) -> anyhow::Result<bool> {
         let mut state = lock(&self.state);
         let Some(removed) = state.peers.remove(device_id) else {
             return Ok(false);
         };
         if let Ok(pk) = removed.public_key() {
             state.by_pubkey.remove(&pk);
+            if record_unpaired {
+                state.unpaired_pubkeys.insert(pk);
+            } else {
+                state.unpaired_pubkeys.remove(&pk);
+            }
         }
         self.persist_locked(&state)?;
         Ok(true)
@@ -471,7 +504,17 @@ impl PeerStore {
     fn persist_locked(&self, state: &StoreState) -> anyhow::Result<()> {
         let mut peers: Vec<_> = state.peers.values().cloned().collect();
         peers.sort_by(|a, b| a.device_id.cmp(&b.device_id));
-        let bytes = serde_json::to_vec_pretty(&PersistedPeers { version: 1, peers })?;
+        let mut unpaired_pubkeys: Vec<String> = state
+            .unpaired_pubkeys
+            .iter()
+            .map(crate::identity::encode_public_key)
+            .collect();
+        unpaired_pubkeys.sort();
+        let bytes = serde_json::to_vec_pretty(&PersistedPeers {
+            version: 1,
+            peers,
+            unpaired_pubkeys,
+        })?;
         let tmp = self.path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
         let mut file = std::fs::OpenOptions::new()
             .write(true)

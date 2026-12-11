@@ -175,6 +175,10 @@ pub enum PeerEvent {
         device_id: String,
         reason: String,
     },
+    /// Emitted when the remote peer authenticated via mTLS explicitly unpaired us.
+    PeerUnpaired {
+        device_id: String,
+    },
     RouteSwitched {
         device_id: String,
         route_id: String,
@@ -933,7 +937,19 @@ impl PeerNode {
 
         let (conn, server_pubkey) = self
             .dial_unpinned_route(&target_route, expected_fingerprint, ALPN_PAIR_LAN)
-            .await?;
+            .await
+            .map_err(|err| {
+                let text = err.to_string();
+                if text.contains("NoApplicationProtocol")
+                    || text.to_ascii_lowercase().contains("no application protocol")
+                {
+                    anyhow::anyhow!(
+                        "The other device is running an older version of Zeronium — update or restart it to pair with a 6-digit code, or pair with a link instead"
+                    )
+                } else {
+                    err
+                }
+            })?;
 
         let mut stream = conn.open_stream(StreamKind::Pair, "").await?;
         let req = LanPairMsg::Request {
@@ -1504,14 +1520,46 @@ impl PeerNode {
         Ok(Some(updated))
     }
 
+    /// Unpair a remote device and notify it immediately if online (or on next reconnect if offline)
+    /// so both devices stay in sync.
+    pub async fn unpair_peer(&self, device_id: &str) -> anyhow::Result<bool> {
+        let active_link = lock(&self.inner.active)
+            .get(device_id)
+            .filter(|l| !l.conn.is_closed())
+            .cloned();
+        if let Some(link) = active_link {
+            let _ = link.ctrl_tx.send(CtrlMessage::Unpair).await;
+            let _ = tokio::time::timeout(Duration::from_millis(200), link.conn.closed()).await;
+        }
+        self.remove_peer_internal(device_id, true)
+    }
+
     pub fn remove_peer(&self, device_id: &str) -> anyhow::Result<bool> {
+        if let Some(link) = lock(&self.inner.active)
+            .get(device_id)
+            .filter(|l| !l.conn.is_closed())
+            .cloned()
+        {
+            let _ = link.ctrl_tx.try_send(CtrlMessage::Unpair);
+        }
+        self.remove_peer_internal(device_id, true)
+    }
+
+    fn remove_peer_internal(
+        &self,
+        device_id: &str,
+        record_unpaired: bool,
+    ) -> anyhow::Result<bool> {
         if let Some(handle) = lock(&self.inner.supervisors).remove(device_id) {
             handle.stop.cancel();
         }
         if let Some(link) = lock(&self.inner.active).remove(device_id) {
             link.conn.close("peer-removed");
         }
-        let removed = self.inner.store.remove_peer(device_id)?;
+        let removed = self
+            .inner
+            .store
+            .remove_peer_with_record(device_id, record_unpaired)?;
         self.inner.statuses_tx.send_modify(|map| {
             map.remove(device_id);
         });
@@ -1676,6 +1724,21 @@ impl PeerNode {
             return;
         }
         let Some(peer) = self.inner.store.find_by_pubkey(&peer_pubkey) else {
+            if self.inner.store.is_unpaired_pubkey(&peer_pubkey) {
+                // This peer was explicitly unpaired while offline: notify it over an authenticated
+                // mTLS Ctrl stream (the dialer already verified our pinned Ed25519 public key)
+                // so it removes us locally and stops reconnecting.
+                if let Ok(Ok((StreamKind::Ctrl, _, mut ctrl_stream))) =
+                    tokio::time::timeout(Duration::from_secs(2), conn.accept_stream()).await
+                    && let Ok(bytes) = serde_json::to_vec(&CtrlMessage::Unpair)
+                {
+                    let _ = write_frame(&mut ctrl_stream, &bytes).await;
+                    let _ = ctrl_stream.shutdown().await;
+                    let _ = tokio::time::timeout(Duration::from_millis(250), conn.closed()).await;
+                }
+                conn.close("peer-unpaired");
+                return;
+            }
             tracing::warn!("rejected inbound peer connection from untrusted Ed25519 key");
             conn.close("untrusted-peer");
             return;
@@ -2721,6 +2784,14 @@ impl PeerNode {
                                 CtrlMessage::Migrate { reason } => {
                                     tracing::debug!(peer = %peer_id, %reason, "peer signaled graceful route migration");
                                 }
+                                CtrlMessage::Unpair => {
+                                    tracing::info!(peer = %peer_id, "remote peer unpaired this device; removing locally");
+                                    let _ = node.remove_peer_internal(&peer_id, false);
+                                    let _ = node.inner.events_tx.send(PeerEvent::PeerUnpaired {
+                                        device_id: peer_id.clone(),
+                                    });
+                                    break "peer-unpaired".to_string();
+                                }
                             }
                         }
                         Err(err) => break format!("ctrl-read-failed: {err}"),
@@ -2754,7 +2825,7 @@ impl PeerNode {
                     false
                 }
             };
-            if removed_current {
+            if removed_current && node.inner.store.get(&peer_id).is_some() {
                 let last_seen_ms = node.inner.store.get(&peer_id).and_then(|p| p.last_seen_ms);
                 node.set_status(
                     &peer_id,
@@ -3461,5 +3532,85 @@ mod tests {
         node_a.shutdown();
         node_b.shutdown();
         node_ios.shutdown();
+    }
+
+    #[tokio::test]
+    async fn unpair_syncs_online_offline_and_allows_clean_repair() {
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+
+        let make_cfg = |dir: &std::path::Path, id: &str, name: &str| {
+            let mut cfg = PeerNodeConfig::new(dir.to_path_buf(), id.into(), name.into(), "macos".into());
+            cfg.listen_addr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+            cfg.port = 0;
+            cfg.enable_discovery = false;
+            cfg
+        };
+
+        let node_a = PeerNode::start(make_cfg(dir_a.path(), "dev-a", "imperium")).await.unwrap();
+        let node_b = PeerNode::start(make_cfg(dir_b.path(), "dev-b", "empire")).await.unwrap();
+
+        // 1. Pair A <-> B and wait until both are online.
+        let bundle = node_b.create_pairing(None, None).await.unwrap();
+        node_a.redeem_pairing(&bundle).await.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && (!node_a.is_online("dev-b") || !node_b.is_online("dev-a")) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(node_a.is_online("dev-b") && node_b.is_online("dev-a"));
+
+        // 2. Online unpair: A calls unpair_peer(B) -> B removes A automatically!
+        let mut events_b = node_b.subscribe_events();
+        assert!(node_a.unpair_peer("dev-b").await.unwrap());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && node_b.store().get("dev-a").is_some() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(node_a.store().get("dev-b").is_none());
+        assert!(node_b.store().get("dev-a").is_none(), "B should auto-unpair A when A unpairs online");
+
+        let mut saw_unpaired_event = false;
+        while let Ok(ev) = events_b.try_recv() {
+            if matches!(ev, PeerEvent::PeerUnpaired { ref device_id } if device_id == "dev-a") {
+                saw_unpaired_event = true;
+            }
+        }
+        assert!(saw_unpaired_event, "expected PeerEvent::PeerUnpaired on B");
+
+        // 3. Re-pair A <-> B cleanly (clears unpaired_pubkeys).
+        let bundle2 = node_b.create_pairing(None, None).await.unwrap();
+        node_a.redeem_pairing(&bundle2).await.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && (!node_a.is_online("dev-b") || !node_b.is_online("dev-a")) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(node_a.is_online("dev-b") && node_b.is_online("dev-a"));
+
+        // 4. Offline unpair: B shuts down, A unpairs B, B restarts and dials A -> B auto-unpairs A!
+        let a_port = node_a.port();
+        let b_pubkey = node_b.identity().public_key;
+        node_b.shutdown();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        assert!(node_a.unpair_peer("dev-b").await.unwrap());
+        assert!(node_a.store().is_unpaired_pubkey(&b_pubkey));
+
+        let node_b2 = PeerNode::start(make_cfg(dir_b.path(), "dev-b", "empire")).await.unwrap();
+        // Ensure B has A's current port in its routes so it dials A immediately.
+        let _ = node_b2.add_peer_route(
+            "dev-a",
+            PeerRoute::new(RouteKind::Loopback, "127.0.0.1", a_port, false),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && node_b2.store().get("dev-a").is_some() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            node_b2.store().get("dev-a").is_none(),
+            "B should auto-unpair A upon reconnecting after offline unpair"
+        );
+
+        node_a.shutdown();
+        node_b2.shutdown();
     }
 }

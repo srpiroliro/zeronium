@@ -260,13 +260,32 @@ impl WorkspaceHost {
         if ops.is_empty() {
             return false;
         }
-        let changed = lock(&self.inner.reg).apply_peer_ops(ops);
+        let changed = {
+            let mut doc = lock(&self.inner.reg);
+            let applied = doc.apply_peer_ops(ops);
+            // Never let a stale remote tombstone from a previous unpair delete this
+            // device's own row when two devices re-pair.
+            if doc.device_deleted(&self.inner.config.device_id) {
+                let _ = upsert_local_device_locked(&mut doc, &self.inner.config);
+                true
+            } else {
+                applied
+            }
+        };
         if changed {
             self.inner.local_unsaved.store(true, Ordering::Release);
             self.inner.bump_changed();
             self.inner.publish();
         }
         changed
+    }
+
+    /// Re-upsert this engine's own device row with a fresh HLC so re-pairing with a peer
+    /// that previously unpaired and tombstoned us restores this device cleanly on both sides.
+    pub fn refresh_local_device(&self) {
+        if let Err(err) = self.mutate(|doc| upsert_local_device_locked(doc, &self.inner.config)) {
+            tracing::warn!(error = %err, "local device refresh failed");
+        }
     }
 
     pub fn note_peer_online(&self, device_id: &str) {
@@ -1234,6 +1253,30 @@ fn publish_if_changed<T: PartialEq>(sender: &watch::Sender<T>, value: T) {
             true
         }
     });
+}
+
+fn upsert_local_device_locked(
+    doc: &mut RegistryDoc,
+    config: &WorkspaceHostConfig,
+) -> Result<(), zeronium_doc::DocError> {
+    let now = Utc::now();
+    let existing = doc
+        .read_devices()?
+        .into_iter()
+        .find(|d| d.id == config.device_id);
+    doc.upsert_device(&Device {
+        id: config.device_id.clone(),
+        name: device_name_on_boot(
+            existing.as_ref().map(|device| device.name.as_str()),
+            &config.device_name,
+        ),
+        platform: config.platform.clone(),
+        last_seen_at: Some(now),
+        created_at: existing.and_then(|d| d.created_at).or(Some(now)),
+        version: Some(env!("CARGO_PKG_VERSION").to_string()),
+        cursor_sdk_version: Some(zeronium_harness::CursorHarness::sdk_version().into()),
+        capabilities: device_capabilities(),
+    })
 }
 
 fn device_name_on_boot(existing_name: Option<&str>, detected_name: &str) -> String {

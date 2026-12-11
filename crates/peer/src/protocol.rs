@@ -36,6 +36,8 @@ pub enum CtrlMessage {
     Migrate {
         reason: String,
     },
+    /// Authenticated notification that the sender has unpaired this device.
+    Unpair,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

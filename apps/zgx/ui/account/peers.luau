@@ -157,28 +157,51 @@ function M.retry(device_id: string)
 	return ui.call("peers.retry", { device_id = device_id })
 end
 
+local function rejected_promise(message: string): any
+	return {
+		after = function(_self: any, _on_ok: ((any) -> ())?, on_err: ((any) -> ())?)
+			if on_err then
+				on_err({ message = message })
+			end
+		end,
+	}
+end
+
+local function safe_call(name: string, args: any?, fallback: (() -> any)?): any
+	local ok, result = pcall(ui.call, name, args)
+	if ok then
+		return result
+	end
+	if fallback then
+		return fallback()
+	end
+	return rejected_promise("Restart Zeronium after rebuilding to use this feature.")
+end
+
 function M.reset_routes(device_id: string)
-	return ui.call("peers.reset_routes", { device_id = device_id })
+	return safe_call("peers.reset_routes", { device_id = device_id })
 end
 
 function M.scan_nearby()
-	return ui.call("peers.scan_nearby")
+	return safe_call("peers.scan_nearby", nil, function()
+		return M.refresh_info()
+	end)
 end
 
 function M.start_lan_pairing(device_id: string)
-	return ui.call("peers.start_lan_pairing", { device_id = device_id })
+	return safe_call("peers.start_lan_pairing", { device_id = device_id })
 end
 
 function M.submit_lan_code(session_id: string, code: string)
-	return ui.call("peers.submit_lan_code", { session_id = session_id, code = code })
+	return safe_call("peers.submit_lan_code", { session_id = session_id, code = code })
 end
 
 function M.cancel_lan_pairing(session_id: string)
-	return ui.call("peers.cancel_lan_pairing", { session_id = session_id })
+	return safe_call("peers.cancel_lan_pairing", { session_id = session_id })
 end
 
 function M.decline_incoming_pairing(session_id: string)
-	return ui.call("peers.decline_incoming_pairing", { session_id = session_id })
+	return safe_call("peers.decline_incoming_pairing", { session_id = session_id })
 end
 
 local ROUTE_LABELS: { [string]: string } = {

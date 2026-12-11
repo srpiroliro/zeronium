@@ -5370,11 +5370,15 @@ impl RpcService for EngineRpc {
             }
             methods::REMOVE_PEER => {
                 let p: PeerDeviceParams = parse_params(params)?;
-                let removed = self
-                    .peer_node()?
-                    .remove_peer(&p.device_id)
+                let node = self.peer_node()?.clone();
+                let removed = node
+                    .unpair_peer(&p.device_id)
+                    .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 self.workspace.note_peer_offline(&p.device_id);
+                if let Err(err) = self.workspace.delete_device(&p.device_id) {
+                    tracing::debug!(peer = %p.device_id, error = %err, "delete_device after unpair failed");
+                }
                 RpcReply::value(&serde_json::json!({ "removed": removed }))
             }
             methods::RETRY_PEER => {

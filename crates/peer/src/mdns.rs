@@ -606,10 +606,7 @@ fn decode_packet(packet: &[u8], source_ip: IpAddr) -> Option<DecodedPacket> {
     let fingerprint = txt_map.remove("fp").filter(|s| !s.is_empty())?;
     let name = txt_map.remove("name").unwrap_or_else(|| device_id.clone());
     let platform = txt_map.remove("plat").unwrap_or_else(|| "unknown".into());
-    let lan_pair = txt_map
-        .remove("lp")
-        .map(|v| v == "1")
-        .unwrap_or(platform != "ios");
+    let lan_pair = txt_map.remove("lp").is_some_and(|v| v == "1");
 
     let addr = a_ips
         .into_iter()
