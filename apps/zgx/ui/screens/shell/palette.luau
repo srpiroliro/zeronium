@@ -88,17 +88,24 @@ local function projects_page(): any
 		placeholder = locale.s("shell.palette.search_projects"),
 		items = function(): { Item }
 			local out: { Item } = {}
+			local here = sessions.here:get()
+			local names: { [string]: string } = {}
+			for _, d in sessions.devices:get() do
+				names[d.id] = d.name
+			end
 			for _, p in sessions.projects:get() do
+				local away = if here ~= nil and p.device ~= here then names[p.device] or locale.s("shell.sidebar.unknown_device") else nil
 				table.insert(out, {
 					id = `project:{p.id}`,
 					label = p.name,
+					hint = away,
 					section = locale.s("shell.palette.projects"),
 					project = p.id,
 					seed = (route.look(p.id) or { seed = route.seed(p.id) }).seed,
 					hue = (route.look(p.id) or { hue = route.hue(p.id) }).hue,
 					src = (route.look(p.id) or {}).src,
 					emoji = (route.look(p.id) or {}).emoji,
-					keywords = p.path,
+					keywords = if away then `{p.path} {away}` else p.path,
 					verb = locale.s("shell.palette.start"),
 					run = function()
 						route.new_chat(p.id)

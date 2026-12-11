@@ -103,8 +103,9 @@ fn front_page_mirrors_the_desktop_sidebar() {
     assert_eq!(zeronium.indicator, ChatIndicator::AwaitingInput);
     assert!(zeronium.unseen_count >= 2);
     let clone = ws.project("space-zeronium-vps").unwrap();
-    assert_eq!(clone.group_key, zeronium.group_key);
-    assert_eq!(clone.group_name, "zeronium");
+    assert_ne!(clone.group_key, zeronium.group_key, "a clone on another device is a project of its own");
+    assert_eq!(zeronium.group_name, "zeronium · MacBook Pro");
+    assert_eq!(clone.group_name, "zeronium · hetzner-01");
     assert_eq!(clone.color_index, zeronium.color_index);
     let cjk = ws.session("chat-cjk").unwrap();
     assert_eq!(cjk.project.as_ref().unwrap().color_index, zeronium.color_index);

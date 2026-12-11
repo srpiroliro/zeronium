@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use zeronium_doc::WorkspaceState;
-use zeronium_proto::view::{attention_rank, display_status, project_key, representative_space};
+use zeronium_proto::view::{attention_rank, display_status, representative_space};
 use zeronium_proto::{
     ChangeRequestState, ChangeRequestSummary, Chat, ChatIndicator, CheckoutChangeRequestStatus,
     Device, Session, SidebarPreferences, SleepState, Space, TruchetTile, WaitingKind,
@@ -622,6 +622,14 @@ pub(crate) fn derive(
             .cmp(&b.created_at)
             .then_with(|| a.id.cmp(&b.id))
     });
+    // One environment per project: every space is a project of its own, never merged with
+    // clones on other devices. A name shared with a space on another device carries the
+    // device, so both stay listed and tell apart.
+    let names: Vec<(String, &str)> = state
+        .spaces
+        .iter()
+        .map(|s| (s.display_name().to_lowercase(), s.device_id.as_str()))
+        .collect();
     let projects: Vec<ProjectView> = spaces
         .iter()
         .map(|space| {
@@ -636,17 +644,27 @@ pub(crate) fn derive(
                 .min_by_key(|i| attention_rank(*i))
                 .unwrap_or(ChatIndicator::Idle);
             let representative = representative_space(&state.spaces, space);
+            let device_name = rc
+                .devices
+                .get(space.device_id.as_str())
+                .and_then(|d| device_display_name(d));
+            let name = space.display_name();
+            let lowered = name.to_lowercase();
+            let twin_elsewhere = names
+                .iter()
+                .any(|(other, device)| *other == lowered && *device != space.device_id);
+            let group_name = match device_name.as_deref() {
+                Some(device) if twin_elsewhere => format!("{name} · {device}"),
+                _ => name.to_owned(),
+            };
             ProjectView {
                 id: space.id.clone(),
-                name: space.display_name().to_owned(),
+                name: name.to_owned(),
                 path: space.path.clone(),
                 color_index: project_color_index(&representative.path),
                 tile: project_truchet_tile(space, representative),
                 device_id: space.device_id.clone(),
-                device_name: rc
-                    .devices
-                    .get(space.device_id.as_str())
-                    .and_then(|d| device_display_name(d)),
+                device_name,
                 device_online: device_online(
                     &space.device_id,
                     cx.presence,
@@ -656,8 +674,8 @@ pub(crate) fn derive(
                 github_repo: space.github_repo.clone(),
                 git_detected: space.git_detected,
                 created_at_ms: space.created_at.timestamp_millis(),
-                group_key: project_key(space),
-                group_name: representative.display_name().to_owned(),
+                group_key: space.id.clone(),
+                group_name,
                 indicator,
                 unseen_count: sessions.iter().filter(|r| r.unseen).count() as u32,
                 sessions,
@@ -989,5 +1007,56 @@ mod tests {
         assert_eq!(snap2.project("mac-space").unwrap().tile.mask, p_mac.tile.mask);
         assert_eq!(snap2.project("mac-space").unwrap().tile.bg, 0x523302);
         assert_eq!(snap2.project("linux-space").unwrap().tile, snap2.project("mac-space").unwrap().tile);
+    }
+
+    #[test]
+    fn same_named_projects_on_different_devices_are_each_listed_with_their_device() {
+        let now = Utc::now();
+        let space = |id: &str, device: &str, name: &str, repo: Option<&str>, secs: i64| Space {
+            id: id.to_owned(),
+            device_id: device.to_owned(),
+            path: format!("/code/{id}"),
+            name: Some(name.to_owned()),
+            git_detected: repo.is_some(),
+            git_checked_at: None,
+            checkout_id: None,
+            repository_id: repo.map(str::to_owned),
+            github_repo: None,
+            icon: None,
+            created_at: now + chrono::Duration::seconds(secs),
+        };
+        let device = |id: &str| -> zeronium_proto::Device {
+            serde_json::from_value(serde_json::json!({ "id": id, "name": id, "platform": "linux" })).unwrap()
+        };
+        let state = WorkspaceState {
+            chats: Vec::new(),
+            devices: vec![device("empire"), device("imperium")],
+            sessions: Vec::new(),
+            spaces: vec![
+                space("here", "empire", "zeronium", Some("commit:abc"), 0),
+                space("there", "imperium", "Zeronium", Some("commit:abc"), 10),
+                space("downloads", "imperium", "Downloads", None, 20),
+            ],
+        };
+        let snap = super::derive(
+            &state,
+            None,
+            &DeriveContext {
+                self_device_id: "phone",
+                now,
+                presence: &HashMap::new(),
+                change_requests: &[],
+                send_states: &HashMap::new(),
+                synced: true,
+                previous: None,
+            },
+        );
+        let here = snap.project("here").unwrap();
+        let there = snap.project("there").unwrap();
+        assert_eq!((here.group_key.as_str(), there.group_key.as_str()), ("here", "there"));
+        assert_eq!(here.group_name, "zeronium · empire");
+        assert_eq!(there.group_name, "Zeronium · imperium");
+        assert_eq!(snap.project("downloads").unwrap().group_name, "Downloads");
+        assert_eq!(here.tile, there.tile, "clones still share their look");
     }
 }

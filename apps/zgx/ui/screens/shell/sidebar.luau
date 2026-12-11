@@ -380,18 +380,39 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			listed[group] = true
 		end
 	end
+	-- A project named like one in use on another device stays shown, chats or not: the same
+	-- project on each environment is always there to start a chat in.
+	local device_of: { [string]: string } = {}
+	for _, p in now.projects do
+		device_of[p.id] = p.device
+	end
+	local in_use: { [string]: { [string]: boolean } } = {}
+	for group in listed do
+		local name = string.lower(group.name)
+		in_use[name] = in_use[name] or {}
+		in_use[name][device_of[group.id] or ""] = true
+	end
+	local function twin_in_use(group: ds.SidebarProject): boolean
+		local mine = device_of[group.id] or ""
+		for device in in_use[string.lower(group.name)] or {} do
+			if device ~= mine then
+				return true
+			end
+		end
+		return false
+	end
 	local archived: { [any]: boolean } = {}
 	for _, c in now.archived or {} do
 		local group = if c.project then by[c.project] else nil
 		if group then
 			archived[group] = true
-			if not listed[group] and group ~= just_group then
+			if not listed[group] and group ~= just_group and not twin_in_use(group) then
 				group.empty = true
 			end
 		end
 	end
 	for _, group in out do
-		if not listed[group] and not archived[group] and group ~= just_group then
+		if not listed[group] and not archived[group] and group ~= just_group and not twin_in_use(group) then
 			group.unused = true
 		end
 	end

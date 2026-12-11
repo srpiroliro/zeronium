@@ -193,13 +193,8 @@ pub fn sort_spaces(spaces: &mut [Space]) {
     });
 }
 
-pub fn project_key(space: &Space) -> String {
-    match space.repository_id.as_deref() {
-        Some(repository_id) => format!("repo:{repository_id}"),
-        None => space.id.clone(),
-    }
-}
-
+/// The oldest clone of a space's repository, whose path seeds the look (colour, tile) every
+/// clone shares. Clones are still projects of their own: this never merges them.
 pub fn representative_space<'a>(spaces: &'a [Space], space: &'a Space) -> &'a Space {
     let Some(repository_id) = space.repository_id.as_deref() else {
         return space;
@@ -242,15 +237,12 @@ mod project_tests {
     }
 
     #[test]
-    fn spaces_sharing_a_repository_are_one_project_led_by_the_oldest() {
+    fn spaces_sharing_a_repository_share_the_oldest_clones_look() {
         let spaces = vec![
             space("laptop", "mac", Some("github.com/o/r"), 2),
             space("server", "vps", Some("github.com/o/r"), 1),
             space("notes", "mac", None, 0),
         ];
-        assert_eq!(project_key(&spaces[0]), "repo:github.com/o/r");
-        assert_eq!(project_key(&spaces[0]), project_key(&spaces[1]));
-        assert_eq!(project_key(&spaces[2]), "notes");
         assert_eq!(representative_space(&spaces, &spaces[0]).id, "server");
         assert_eq!(representative_space(&spaces, &spaces[1]).id, "server");
         assert_eq!(representative_space(&spaces, &spaces[2]).id, "notes");

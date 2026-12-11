@@ -86,6 +86,44 @@ test("the same folder on two devices is two projects, each one's + its own", fun
 	expect(app:state("chat_project")).to_be("atlas")
 end)
 
+test("a project named like one in use on another device shows with no chats of its own, Empty projects off", function()
+	local app = open()
+	app:set_state(`{K}shell_sidebar_show_empty_projects`, false)
+	app:command("empty_projects")
+	app:command("atlas_twin_on_box")
+	app:frames(40)
+	local first, second = nth(app, "Atlas", 1), nth(app, "Atlas", 2)
+	local twin = if header(app, first):find('"devbox"', 1, true) then first else second
+	expect(header(app, twin)).to_contain('"devbox"')
+	expect(app:has(`{SIDE} >> role:button "Ember"`)).to_be(false)
+	expect(app:has(`{SIDE} >> role:button "Cobalt"`)).to_be(false)
+
+	app:hover(twin)
+	app:frames(20)
+	app:click(plus("New chat in Atlas on devbox"))
+	app:frames(40)
+	expect(app:state("chat_project")).to_be("atlas-box")
+	expect(app:state("chat_device")).to_be("box")
+end)
+
+test("the palette's New chat in… names the device of a project on another one", function()
+	local app = open()
+	app:command("atlas_twin_on_box")
+	app:frames(20)
+	app:command("shell.palette")
+	app:frames(30)
+	app:click('#palette-list >> role:option "New chat in…"')
+	app:frames(30)
+	local listed: { string } = {}
+	for line in app:tree("#palette-list"):gmatch("[^\n]+") do
+		local option, hint = line:match(' option "([^"]+)"'), line:match(' text "(devbox)"')
+		if option or hint then
+			table.insert(listed, (option or hint) :: string)
+		end
+	end
+	expect(table.concat(listed, ",")).to_be("Atlas,Borealis,devbox,Atlas,devbox,No project")
+end)
+
 test("chats outside any project are grouped by device: this one's Chats, then each other device's", function()
 	local app = open()
 	app:command("loose_chats")
