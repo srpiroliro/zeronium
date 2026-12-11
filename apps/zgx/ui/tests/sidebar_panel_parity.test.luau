@@ -65,7 +65,7 @@ test("every sidebar view option draws a side chat's row and group header as the 
 	local app = open()
 	local checked = 0
 	for _, compact in { true, false } do
-		for _, organize in { { "project" }, { "device" }, {}, { "project", "device" }, { "device", "project" } } do
+		for _, organize in { { "project" }, { "device" }, {}, { "device", "project" } } do
 			for _, off in { "", "harness", "project_icon", "location", "branch" } do
 				set(app, compact, organize, if off == "" then nil else off)
 				local case = `compact={compact} organize={table.concat(organize, ">")} off={off}`
@@ -90,7 +90,7 @@ test("every sidebar view option draws a side chat's row and group header as the 
 			end
 		end
 	end
-	expect(checked).to_be(50)
+	expect(checked).to_be(40)
 end)
 
 test("side chats follow the sidebar's sort: last updated, or created", function()

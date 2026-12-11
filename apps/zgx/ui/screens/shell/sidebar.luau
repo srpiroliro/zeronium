@@ -29,8 +29,7 @@ export type Props = {
 
 local shared = {
 	compact = ui.persist("shell_sidebar_compact", true),
-	organize = ui.persist("shell_sidebar_organize", { "project", "device" } :: any),
-	organize_order = ui.persist("shell_sidebar_organize_order", { "project", "device" }),
+	organize = ui.persist("shell_sidebar_organize", { "project" } :: any),
 	sort = ui.persist("shell_sidebar_sort", "updated"),
 	width = ui.persist("shell_sidebar_width", fit.SIDEBAR_DEFAULT),
 	details = {
@@ -177,28 +176,25 @@ local function devices(): ({ [string]: string }, string?)
 	return names, here
 end
 
-local function device_named(name: string, project: string?): string?
-	local now = sessions.now:peek()
-	local own: string? = nil
-	for _, p in now.projects do
-		if p.id == project then
-			own = p.device
-		end
-	end
-	local first = nil :: string?
-	for _, d in now.devices do
-		if d.name == name then
-			if d.id == own then
-				return d.id
-			else
-				first = first or d.id
-			end
-		end
-	end
-	return first
-end
-
+-- Every project in the sidebar is one environment: one device's folder (a space). Clones of a
+-- repository on other devices are projects of their own, named with their device, and nothing
+-- inside a project is split by device. Chats outside any project are grouped the same way: this
+-- device's under "Chats", each other device's under a "Chats" of its own.
 local NO_PROJECT = "none"
+local function loose_of(device: string?, here: string?): string
+	return if device == nil or here == nil or device == here then NO_PROJECT else `{NO_PROJECT}:{device}`
+end
+local function loose_device(id: string?): string?
+	return if id then string.match(id, `^{NO_PROJECT}:(.+)$`) else nil
+end
+local function elsewhere(device: string?): string?
+	local here = sessions.here:get()
+	if device == nil or here == nil or device == here then
+		return nil
+	end
+	local names = devices()
+	return names[device] or locale.s("shell.sidebar.unknown_device")
+end
 local asks = ui.shared("chat.asks", {} :: { [string]: string })
 local ASKED: { [string]: string } = { approval = "approval", question = "input" }
 local function asked_under(c: sessions.Chat, asked: { [string]: string }): string?
@@ -295,39 +291,6 @@ local function kept(row: { [string]: any }): { [string]: any }
 	return row
 end
 
-local function checkouts_of(p: any, all: { any }): { any }
-	local out: { any } = {}
-	for _, q in all do
-		if q.id == p.id or (p.repository and q.repository == p.repository) then
-			table.insert(out, q)
-		end
-	end
-	table.sort(out, function(a: any, b: any): boolean
-		local x, y = a.created or math.huge, b.created or math.huge
-		if x ~= y then
-			return x < y
-		end
-		return a.id < b.id
-	end)
-	return out
-end
-local function oldest_checkout(p: any, all: { any }): any
-	return checkouts_of(p, all)[1]
-end
-local function checkout_here(id: string?): string?
-	local now = sessions.now:peek()
-	for _, p in now.projects do
-		if p.id == id then
-			for _, q in checkouts_of(p, now.projects) do
-				if q.device == now.here then
-					return q.id
-				end
-			end
-		end
-	end
-	return id
-end
-
 route.narrowed_project(function(): string?
 	if not shared.details.project_filter:peek() then
 		return nil
@@ -335,7 +298,7 @@ route.narrowed_project(function(): string?
 	local id = shared.project:peek()
 	for _, p in sessions.now:peek().projects do
 		if p.id == id then
-			return checkout_here(id)
+			return id
 		end
 	end
 	return nil
@@ -343,24 +306,31 @@ end)
 
 type Groups = { list: { ds.SidebarProject }, of: { [string]: string } }
 local groups = ui.computed(function(): Groups
-	local all = sessions.now:get().projects
+	local now = sessions.now:get()
 	local out: Groups = { list = {}, of = {} }
-	local seen: { [string]: boolean } = {}
-	for _, p in all do
-		local first = oldest_checkout(p, all)
-		out.of[p.id] = first.id
-		if not seen[first.id] then
-			seen[first.id] = true
-			local l = route.look(first.id) or { hue = route.hue(first.id), seed = route.seed(first.id) }
-			table.insert(out.list, { id = first.id, name = first.name, hue = l.hue, seed = l.seed, src = l.src, emoji = l.emoji, sessions = {} })
+	for _, p in now.projects do
+		out.of[p.id] = p.id
+		local l = route.look(p.id) or { hue = route.hue(p.id), seed = route.seed(p.id) }
+		table.insert(out.list, { id = p.id, name = p.name, device = elsewhere(p.device), hue = l.hue, seed = l.seed, src = l.src, emoji = l.emoji, sessions = {} })
+	end
+	local chats = locale.s("shell.sidebar.chats")
+	table.insert(out.list, { id = NO_PROJECT, name = chats, icon = "side-chat", sessions = {} })
+	local listed: { [string]: boolean } = {}
+	for _, list in { now.chats, now.archived or {} } do
+		for _, c in list do
+			local id = loose_of(c.device, now.here)
+			if id ~= NO_PROJECT and not listed[id] and not (c.project and out.of[c.project]) then
+				listed[id] = true
+				table.insert(out.list, { id = id, name = chats, device = elsewhere(c.device), icon = "side-chat", sessions = {} })
+			end
 		end
 	end
-	table.insert(out.list, { id = NO_PROJECT, name = locale.s("shell.sidebar.chats"), icon = "side-chat", sessions = {} })
 	return out
 end)
 
 local shelf = ui.computed(function(): { any }
 	local names = devices()
+	local here = sessions.here:get()
 	local of = groups:get().of
 	local out = {}
 	for _, c in sessions.archived:get() do
@@ -374,7 +344,7 @@ local shelf = ui.computed(function(): { any }
 			agent_icon = c.agent_icon,
 			device = names[c.device] or locale.s("shell.sidebar.unknown_device"),
 			branch = c.branch,
-			project = (c.project and of[c.project]) or NO_PROJECT,
+			project = (c.project and of[c.project]) or loose_of(c.device, here),
 		})
 	end
 	return out
@@ -394,7 +364,7 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		local group = table.clone(g)
 		group.sessions = {}
 		made[g.id] = group
-		if g.id ~= NO_PROJECT then
+		if g.id ~= NO_PROJECT and not loose_device(g.id) then
 			table.insert(out, group)
 		end
 	end
@@ -429,7 +399,7 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		if just and not (just_group and c.project and by[c.project] == just_group) then
 			continue
 		end
-		local group = (c.project and by[c.project]) or loose
+		local group = (c.project and by[c.project]) or made[loose_of(c.device, now.here)] or loose
 		local status = ASKED[asked[c.id] or ""] or asked_under(c, asked) or c.status
 		local act = activity.on:get()
 		if act and c.woke and (status == nil or status == "done") then
@@ -454,8 +424,11 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			subagents = (c.running_subagents or 0) + (c.working_side_chats or 0),
 		}) :: any)
 	end
-	if #loose.sessions > 0 then
-		table.insert(out, loose)
+	for _, g in all.list do
+		local group = made[g.id]
+		if (g.id == NO_PROJECT or loose_device(g.id)) and #group.sessions > 0 then
+			table.insert(out, group)
+		end
 	end
 	if only then
 		local kept: { ds.SidebarProject } = {}
@@ -513,15 +486,9 @@ local function project_filter(): Node
 				},
 				items = function(): { any }
 					local out: { any } = { { value = ALL, label = locale.s("shell.sidebar.project_filter.all_projects"), icon = "folder-with-files" } }
-					local all = sessions.projects:get()
-					local seen: { [string]: boolean } = {}
-					for _, p in all do
-						local first = oldest_checkout(p, all)
-						if not seen[first.id] then
-							seen[first.id] = true
-							local l = route.look(first.id) or { hue = route.hue(first.id) }
-							table.insert(out, { value = first.id, label = first.name, hue = l.hue, src = l.src, emoji = l.emoji, project = first.id })
-						end
+					for _, p in sessions.projects:get() do
+						local l = route.look(p.id) or { hue = route.hue(p.id) }
+						table.insert(out, { value = p.id, label = p.name, hint = elsewhere(p.device), hue = l.hue, src = l.src, emoji = l.emoji, project = p.id })
 					end
 					return out
 				end,
@@ -1168,7 +1135,6 @@ M.session_menu = menu
 
 local project_acting = ui.state("shell_project_acting", nil :: string?)
 local project_remove_open = ui.state("shell_project_remove_open", false)
-local project_remove_chosen = ui.state("shell_project_remove_chosen", {} :: { [string]: boolean })
 local function project_of(id: string?): sessions.Project?
 	for _, p in sessions.projects:get() do
 		if p.id == id then
@@ -1195,14 +1161,6 @@ local function project_menu(id: string): { any }?
 			icon = "trash-bin-minimalistic",
 			danger = true,
 			on_select = function()
-				local now = sessions.now:peek()
-				local chosen: { [string]: boolean } = {}
-				for _, q in checkouts_of(p, now.projects) do
-					if q.device == now.here then
-						chosen[q.id] = true
-					end
-				end
-				project_remove_chosen:set(chosen)
 				project_acting:set(id)
 				project_remove_open:set(true)
 			end,
@@ -1210,27 +1168,6 @@ local function project_menu(id: string): { any }?
 	}
 end
 local function project_dialogs(): Node
-	local function acting_checkouts(): { any }
-		local p = project_of(project_acting:get())
-		return if p then checkouts_of(p, sessions.projects:get()) else {}
-	end
-	local function device_of(q: any): string
-		for _, d in sessions.now:peek().devices do
-			if d.id == q.device then
-				return d.name
-			end
-		end
-		return locale.s("shell.sidebar.project.its_device")
-	end
-	local function chats_in(id: string): number
-		local n = 0
-		for _, c in sessions.now:peek().chats do
-			if c.project == id then
-				n += 1
-			end
-		end
-		return n
-	end
 	local function removing(): string
 		local id = project_acting:get()
 		local p = project_of(id)
@@ -1268,67 +1205,16 @@ local function project_dialogs(): Node
 					if not id then
 						return
 					end
-					local going: { string } = { id }
-					local list = acting_checkouts()
-					if #list > 1 then
-						going = {}
-						for _, q in list do
-							if project_remove_chosen:peek()[q.id] then
-								table.insert(going, q.id)
-							end
-						end
+					local shown = route.session:peek()
+					if route.chat:peek().project == id or (shown and shown.project == id) then
+						route.new_chat()
 					end
-					for _, gone in going do
-						local shown = route.session:peek()
-						if route.chat:peek().project == gone or (shown and shown.project == gone) then
-							route.new_chat()
-						end
-						project_calls.delete(gone):after(function() end, function(err: any)
-							ds.toast.show { title = locale.s("shell.sidebar.project.couldnt_remove"), body = if type(err) == "string" then err else nil, tone = "danger" }
-						end)
-					end
+					project_calls.delete(id):after(function() end, function(err: any)
+						ds.toast.show { title = locale.s("shell.sidebar.project.couldnt_remove"), body = if type(err) == "string" then err else nil, tone = "danger" }
+					end)
 				end,
 			},
-			ui.presence(function(): string
-				return if #acting_checkouts() > 1 then "several" else "one"
-			end, function(kind: string): Node
-				if kind == "one" then
-					return ui.text { removing, w_full = true, wrap = true, text_size = "$font.size.md", line_height = 20, color = "$text.secondary" }
-				end
-				return ui.column {
-					w_full = true,
-					gap = "$space.3",
-					ui.text {
-						function(): string
-							local p = project_of(project_acting:get())
-							return locale.s("shell.sidebar.project.removing_where", { name = if p then p.name else "" })
-						end,
-						w_full = true,
-						wrap = true,
-						text_size = "$font.size.md",
-						line_height = 20,
-						color = "$text.secondary",
-					},
-					ui.each(ui.computed(acting_checkouts), function(q: any): Node
-						return ds.Checkbox {
-							label = device_of(q),
-							description = locale.s("shell.sidebar.project.checkout", { n = chats_in(q.id), path = q.path }),
-							value = function(): boolean
-								return project_remove_chosen:get()[q.id] == true
-							end,
-							on_change = function(on: boolean)
-								local next = table.clone(project_remove_chosen:peek())
-								next[q.id] = if on then true else nil
-								project_remove_chosen:set(next)
-							end,
-						}
-					end, {
-						key = function(q: any): string
-							return q.id
-						end,
-					}),
-				}
-			end, { w_full = true }),
+			ui.text { removing, w_full = true, wrap = true, text_size = "$font.size.md", line_height = 20, color = "$text.secondary" },
 		},
 	}
 end
@@ -1456,7 +1342,6 @@ M.Sidebar = ui.component(function(props: Props): Node
 	local bar = ds.Sidebar {
 		compact = shared.compact,
 		organize = shared.organize :: any,
-		organize_order = shared.organize_order,
 		sort = shared.sort :: any,
 		details = shared.details,
 		places = shared.places :: any,
@@ -1483,8 +1368,14 @@ M.Sidebar = ui.component(function(props: Props): Node
 		user = user,
 		top = props.top,
 		card = card,
-		on_new = function(project: string?, device: string?)
-			route.new_chat(if device then project else checkout_here(project), if device then device_named(device, project) else nil)
+		on_new = function(project: string?, _device: string?)
+			if project == NO_PROJECT then
+				route.new_chat(NO_PROJECT, sessions.here:peek())
+			elseif loose_device(project) then
+				route.new_chat(NO_PROJECT, loose_device(project))
+			else
+				route.new_chat(project)
+			end
 		end,
 		on_archive = M.archive,
 		archived = shelf,

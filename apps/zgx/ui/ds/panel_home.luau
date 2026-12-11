@@ -127,7 +127,7 @@ function M.Heading(props: { label: string | Message | () -> string, trail: Node?
 	}
 end
 
-export type LaneGroup = { key: string, name: string, kind: "project" | "device", hue: string?, seed: string?, src: string?, emoji: string?, project: string?, here: boolean? }
+export type LaneGroup = { key: string, name: string, kind: "project" | "device", hue: string?, seed: string?, src: string?, emoji: string?, project: string?, here: boolean?, where: string? }
 export type Lane = {
 	id: string,
 	title: string,
@@ -136,7 +136,7 @@ export type Lane = {
 	at: number?,
 	created: number?,
 	corner: string?,
-	project: { id: string, name: string, hue: string?, seed: string?, src: string?, emoji: string? }?,
+	project: { id: string, name: string, hue: string?, seed: string?, src: string?, emoji: string?, where: string? }?,
 	device: { id: string, name: string, here: boolean? }?,
 	branch: string?,
 	detail: string?,
@@ -234,7 +234,7 @@ function M.Lanes(props: LanesProps): Node
 		if level == "project" then
 			local p = l.project
 			if p then
-				return { key = `{prefix}project:{p.id}`, name = p.name, kind = "project", hue = p.hue or "gray", seed = p.seed or p.id, src = p.src, emoji = p.emoji, project = p.id }
+				return { key = `{prefix}project:{p.id}`, name = p.name, kind = "project", hue = p.hue or "gray", seed = p.seed or p.id, src = p.src, emoji = p.emoji, project = p.id, where = if prefix == "" then p.where else nil }
 			end
 			return { key = `{prefix}project:none`, name = locale.s("shell.sidebar.chats"), kind = "project", hue = "gray" }
 		end
@@ -653,6 +653,7 @@ function M.Lanes(props: LanesProps): Node
 				h = M.LANE_H,
 				SessionRow.Header {
 					trail = plus,
+					where = g.where,
 					tree = tree_of(now),
 					gap = M.LANE_H - SessionRow.SLOT,
 					leads = if g.kind == "project" then function(): boolean

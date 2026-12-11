@@ -1205,6 +1205,15 @@ ui.command {
 	end,
 }
 ui.command {
+	id = "loose_chats",
+	title = "Chats outside any project, on both devices",
+	run = function()
+		table.insert(model.chats, { id = "l1", title = "Quick question", device = "mac", updated = NOW - 10 * 60, created = NOW - 20 * 60, agent = "claude" })
+		table.insert(model.chats, { id = "l2", title = "Check the disk", device = "box", updated = NOW - 15 * 60, created = NOW - 25 * 60, agent = "claude" })
+		publish()
+	end,
+}
+ui.command {
 	id = "side_chats",
 	title = "Fix the build has two side chats",
 	run = function()

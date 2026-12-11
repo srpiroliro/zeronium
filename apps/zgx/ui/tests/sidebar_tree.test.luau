@@ -110,13 +110,6 @@ local SETTINGS = {
 		second = "Atlas · fix/build",
 	},
 	{
-		name = "project>device",
-		organize = { "project", "device" },
-		rows = "Atlas,MacBook Pro,Fix the build,Write the docs,Tidy the tests,devbox,Profile on the box,Borealis,devbox,Ship the release,Answer the review",
-		order = "a1,a2,a3,a5,b1,b2",
-		second = "fix/build",
-	},
-	{
 		name = "device>project",
 		organize = { "device", "project" },
 		rows = "MacBook Pro,Atlas,Fix the build,Write the docs,Tidy the tests,devbox,Atlas,Profile on the box,Borealis,Ship the release,Answer the review",
@@ -137,8 +130,7 @@ test("every Organize setting, both densities: the tree's rows, levels, ⌘ order
 				expect(`{case} second: {second(app, "Fix the build")}`).to_be(`{case} second: {st.second}`)
 			end
 			if #st.organize == 2 then
-				local outer = if st.organize[1] == "project" then "Atlas" else "MacBook Pro"
-				local inner = if st.organize[1] == "project" then "MacBook Pro" else "Atlas"
+				local outer, inner = "MacBook Pro", "Atlas"
 				expect(`{case}: inner {lead(app, inner) > lead(app, outer)}`).to_be(`{case}: inner true`)
 				expect(`{case}: rows {lead(app, "Fix the build") > lead(app, inner)}`).to_be(`{case}: rows true`)
 			elseif #st.organize == 1 then
@@ -151,38 +143,41 @@ end)
 
 test("folding at each level: an outer group's inner groups and sessions go, an inner group's sessions; working ones stay while kept", function()
 	local app = open()
-	set(app, { "project", "device" }, true)
-	app:click(`{SIDE} >> role:button "Atlas"`)
-	app:frames(40)
-	expect(labels(app)).to_be("Atlas,MacBook Pro,Fix the build,Borealis,devbox,Ship the release,Answer the review")
-	expect(order(app)).to_be("a1,b1,b2")
-	app:click(`{SIDE} >> role:button "Atlas"`)
-	app:frames(40)
-	app:click(`{SIDE} >> role:button "MacBook Pro"`)
-	app:frames(40)
-	expect(labels(app)).to_be("Atlas,MacBook Pro,Fix the build,devbox,Profile on the box,Borealis,devbox,Ship the release,Answer the review")
-	expect(order(app)).to_be("a1,a5,b1,b2")
-	app:set_state(`{K}shell_sidebar_keep_active`, false)
-	app:frames(40)
-	expect(labels(app)).to_be("Atlas,MacBook Pro,devbox,Profile on the box,Borealis,devbox,Ship the release,Answer the review")
-	expect(order(app)).to_be("a5,b1,b2")
-	app:set_state(`{K}shell_sidebar_keep_active`, true)
-
 	set(app, { "device", "project" }, true)
 	app:click(`{SIDE} >> role:button "devbox"`)
 	app:frames(40)
 	expect(labels(app)).to_be("MacBook Pro,Atlas,Fix the build,Write the docs,Tidy the tests,devbox,Borealis,Ship the release")
 	expect(order(app)).to_be("a1,a2,a3,b1")
+	app:click(`{SIDE} >> role:button "devbox"`)
+	app:frames(40)
+
+	app:click(`{SIDE} >> role:button "Atlas"[1]`)
+	app:frames(40)
+	expect(labels(app)).to_be("MacBook Pro,Atlas,Fix the build,devbox,Atlas,Profile on the box,Borealis,Ship the release,Answer the review")
+	expect(order(app)).to_be("a1,a5,b1,b2")
+	app:set_state(`{K}shell_sidebar_keep_active`, false)
+	app:frames(40)
+	expect(labels(app)).to_be("MacBook Pro,Atlas,devbox,Atlas,Profile on the box,Borealis,Ship the release,Answer the review")
+	expect(order(app)).to_be("a5,b1,b2")
+	app:set_state(`{K}shell_sidebar_keep_active`, true)
 end)
 
 test("Show N more is per innermost group", function()
 	local app = open()
 	app:command("crowd_atlas")
 	app:frames(10)
-	set(app, { "project", "device" }, true)
+	set(app, { "device", "project" }, true)
 	expect(app:has(`{SIDE} >> role:button "Show 4 more"`)).to_be(true)
 	expect(app:has(`{SIDE} >> role:button "Atlas 3"`)).to_be(false)
 	expect(app:has(`{SIDE} >> role:button "Profile on the box"`)).to_be(true)
+end)
+
+test("projects never split by device: the old project-then-device reads as projects alone", function()
+	local app = open()
+	set(app, { "project", "device" }, true)
+	expect(labels(app)).to_be("Atlas,Fix the build,Profile on the box,Write the docs,Tidy the tests,Borealis,Ship the release,Answer the review")
+	expect(app:has(`{SIDE} >> role:button "MacBook Pro"`)).to_be(false)
+	expect(app:has(`{SIDE} >> role:button "devbox"`)).to_be(false)
 end)
 
 local function menu_rows(app: any): string
@@ -206,7 +201,7 @@ local function organize(app: any): string
 	return table.concat((app:state(`{K}shell_sidebar_organize`) :: any) or {}, ",")
 end
 
-test("the view menu: both levels on at once, None off; their handles reorder the tree, dragged or with ⌥↑ ⌥↓", function()
+test("the view menu: both levels on put each device's projects under it, never a project's devices; None turns both off", function()
 	local app = open()
 	set(app, { "project" }, true)
 	app:click('role:button "Sidebar view options"')
@@ -224,30 +219,23 @@ test("the view menu: both levels on at once, None off; their handles reorder the
 	expect(`{(px :: number) - (prow :: number)} {(dx :: number) - (drow :: number)}`).to_be(`{(nx :: number) - (nrow :: number)} {(nx :: number) - (nrow :: number)}`)
 	app:click('role:checkbox "By device"')
 	app:frames(20)
-	expect(organize(app)).to_be("project,device")
-	expect(labels(app):sub(1, 18)).to_be("Atlas,MacBook Pro,")
-	app:drag('role:checkbox "By device"', 'role:checkbox "By project"')
-	app:frames(30)
-	expect(menu_rows(app)).to_be("By device,By project")
 	expect(organize(app)).to_be("device,project")
 	expect(labels(app):sub(1, 18)).to_be("MacBook Pro,Atlas,")
+	app:click('role:checkbox "By project"')
+	app:frames(20)
+	expect(organize(app)).to_be("device")
+	expect(labels(app):sub(1, 26)).to_be("MacBook Pro,Fix the build,")
+	app:click('role:checkbox "By project"')
+	app:frames(20)
+	expect(organize(app)).to_be("device,project")
 	app:click('role:checkbox "By device"')
-	app:frames(10)
+	app:frames(20)
 	expect(organize(app)).to_be("project")
-	app:click('role:checkbox "By device"')
-	app:frames(10)
-	expect(organize(app)).to_be("device,project")
-	app:key("alt+ArrowDown")
-	app:frames(30)
-	expect(menu_rows(app)).to_be("By project,By device")
-	expect(organize(app)).to_be("project,device")
-	app:key("alt+ArrowUp")
-	app:frames(30)
-	expect(organize(app)).to_be("device,project")
+	expect(labels(app):sub(1, 20)).to_be("Atlas,Fix the build,")
 	app:click('role:checkbox "None"')
 	app:frames(20)
 	expect(organize(app)).to_be("")
-	expect(menu_rows(app)).to_be("By device,By project")
+	expect(menu_rows(app)).to_be("By project,By device")
 	expect(app:has('role:checkbox "By project"')).to_be(true)
 end)
 
@@ -261,28 +249,28 @@ end)
 
 test("with both levels on, pinning a session takes it out of its group", function()
 	local app = open()
-	set(app, { "project", "device" }, true)
+	set(app, { "device", "project" }, true)
 	app:set_state("shell_places", { pinned = { "a2" }, sections = {} })
 	app:frames(40)
 	expect(rows(app)[1].label).to_be("Write the docs")
 	expect(order(app)).to_be("a2,a1,a3,a5,b1,b2")
-	expect(labels(app)).to_be("Write the docs,Atlas,MacBook Pro,Fix the build,Tidy the tests,devbox,Profile on the box,Borealis,devbox,Ship the release,Answer the review")
+	expect(labels(app)).to_be("Write the docs,MacBook Pro,Atlas,Fix the build,Tidy the tests,devbox,Atlas,Profile on the box,Borealis,Ship the release,Answer the review")
 end)
 
 test("with both levels on, the rail's tiles are the outer groups and a flyout holds all of its sessions", function()
 	local app = mount("sidebar_fixture.luau")
 	app:resize(900, 700)
 	app:frames(30)
-	app:set_state("test_sidebar_organize", { "project", "device" })
+	app:set_state("test_sidebar_organize", { "device", "project" })
 	app:frames(40)
-	expect(app:has('#wide >> role:button "Box"')).to_be(true)
-	expect(app:has('#rail >> role:button "Atlas"')).to_be(true)
-	expect(app:has('#rail >> role:button "Borealis"')).to_be(true)
-	expect(app:has('#rail >> role:button "Box"')).to_be(false)
-	app:click('#rail >> role:button "Borealis"')
+	expect(app:has('#wide >> role:button "Borealis"')).to_be(true)
+	expect(app:has('#rail >> role:button "Mac"')).to_be(true)
+	expect(app:has('#rail >> role:button "Box"')).to_be(true)
+	expect(app:has('#rail >> role:button "Borealis"')).to_be(false)
+	app:click('#rail >> role:button "Mac"')
 	app:frames(20)
+	expect(app:tree("#rail"):find('button "Fix the build"', 1, true) ~= nil).to_be(true)
 	expect(app:tree("#rail"):find('button "Ship the release"', 1, true) ~= nil).to_be(true)
-	expect(app:tree("#rail"):find('button "Answer the review"', 1, true) ~= nil).to_be(true)
 end)
 
 local function shows(app: any, label: string): boolean

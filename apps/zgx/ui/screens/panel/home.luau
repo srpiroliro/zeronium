@@ -750,7 +750,11 @@ local function lanes(props: Props, sid: string): Node
 	local function project_data(id: string?): any
 		local p = project_of(id)
 		local l = if p then route.look(p.id) else nil
-		return if p then { id = p.id, name = p.name, hue = if l then l.hue else route.hue(p.id), seed = if l then l.seed else route.seed(p.id), src = if l then l.src else nil, emoji = if l then l.emoji else nil } else nil
+		local here = sessions.here:get()
+		local away = p ~= nil and here ~= nil and p.device ~= here
+		local d = if away and p then device_of(p.device) else nil
+		local where = if away then (if d then d.name else locale.s("ds.sidebar.unknown_device")) else nil
+		return if p then { id = p.id, name = p.name, where = where, hue = if l then l.hue else route.hue(p.id), seed = if l then l.seed else route.seed(p.id), src = if l then l.src else nil, emoji = if l then l.emoji else nil } else nil
 	end
 	local function device_data(id: string?): any
 		local d = device_of(id)

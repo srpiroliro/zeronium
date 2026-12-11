@@ -37,7 +37,8 @@ export type Session = {
 	project: string?,
 }
 export type PullRequest = { number: number, state: ("open" | "merged" | "closed" | "draft")?, title: string? }
-export type Project = { id: string, name: string, hue: string?, seed: string?, src: string?, emoji: string?, icon: string?, empty: boolean?, unused: boolean?, sessions: { Session } }
+-- `device` names the one device a project lives on when that isn't this one.
+export type Project = { id: string, name: string, device: string?, hue: string?, seed: string?, src: string?, emoji: string?, icon: string?, empty: boolean?, unused: boolean?, sessions: { Session } }
 export type User = { id: string?, name: string, avatar: string? }
 export type Organize = string
 export type Details = {
@@ -58,7 +59,6 @@ export type Live<T> = T | State<T> | () -> T
 export type Props = {
 	compact: State<boolean>,
 	organize: State<any>?,
-	organize_order: State<{ string }>?,
 	sort: State<Sort>?,
 	details: Details?,
 	places: State<Places>?,
@@ -231,7 +231,7 @@ type Group = {
 	new_in: boolean?,
 	project: string?,
 	device: string?,
-	project_name: string?,
+	where: string?,
 	shows_tile: (() -> boolean)?,
 	children: { Group }?,
 	empty: boolean?,
@@ -270,16 +270,6 @@ type Shape = { items: { Item }, at: { [string]: number }, counts: { [string]: nu
 
 local function eased(f: () -> number, how: any): any
 	return motion.tween(ui.computed(f), how)
-end
-
-local function full_order(v: any): { string }
-	local out = SessionRow.levels(v)
-	for _, l in { "project", "device" } do
-		if not table.find(out, l) then
-			table.insert(out, l)
-		end
-	end
-	return out
 end
 
 local function follow<T>(v: Live<T>?, empty: T): T
@@ -643,16 +633,6 @@ return ui.component(function(props: Props): Node
 		return if collapsed:get() then 0 else 1
 	end, FADE)
 	local organize: State<any> = props.organize or ui.use_state({ "project" } :: any)
-	local organize_order: State<{ string }> = props.organize_order or ui.use_state({ "project", "device" })
-	ui.effect(function()
-		local on = SessionRow.levels(organize:get())
-		if #on == 2 then
-			local order = full_order(organize_order:peek())
-			if order[1] ~= on[1] then
-				organize_order:set(on)
-			end
-		end
-	end)
 	local function by_now(): Organize
 		return SessionRow.organize_key(organize:get())
 	end
@@ -1642,7 +1622,8 @@ return ui.component(function(props: Props): Node
 						sessions = own,
 						new_in = true,
 						project = p.id,
-						device = outer_device,
+						device = outer_device or p.device,
+						where = if outer then nil else p.device,
 						empty = if subset_list == nil and p.empty == true and #p.sessions == 0 then true else nil,
 						unused = if subset_list == nil and p.unused == true and #p.sessions == 0 then true else nil,
 						shows_tile = function(): boolean
@@ -1692,14 +1673,10 @@ return ui.component(function(props: Props): Node
 					else
 						on = if raw then ordered(raw, placed) else {}
 					end
-					local in_project = outer ~= nil and outer.project ~= nil and d ~= UNKNOWN
 					table.insert(groups, {
 						key = `{prefix}device:{d}`,
 						name = d,
 						device = d,
-						new_in = if in_project then true else nil,
-						project = if in_project then (outer :: Group).project else nil,
-						project_name = if in_project then (outer :: Group).name :: string else nil,
 						sessions = on,
 						tile = function(hidden: () -> boolean, live: Sessions?): Node
 							return group_tile(QUIET, Icon { name = if d == ix.here then "laptop" else "remote-server", size = 12 }, live or on, hidden)
@@ -1751,7 +1728,7 @@ return ui.component(function(props: Props): Node
 	}) :: any
 
 	local function new_corner(g: Group, now: () -> Group): Node
-		local project_name = g.project_name or g.name :: string
+		local project_name = g.name :: string
 		local key, args = "ds.sidebar.new_chat_in", { name = project_name } :: { [string]: any }
 		if g.device then
 			key, args = "ds.sidebar.new_chat_in_on", { name = project_name, device = g.device }
@@ -2996,7 +2973,8 @@ return ui.component(function(props: Props): Node
 					then function(): boolean
 						return hovered:get()
 					end
-					else nil
+					else nil,
+				g.where
 			),
 			on_click = function()
 				fold.set(fold.group(g.key), not open:peek())
@@ -3963,7 +3941,6 @@ fn layer(input:LayerInput)->vec4<f32> {
 					new_in = g.new_in,
 					project = g.project,
 					device = g.device,
-					project_name = g.project_name,
 					shows_tile = g.shows_tile,
 				}, by))
 			end
@@ -4081,185 +4058,36 @@ fn layer(input:LayerInput)->vec4<f32> {
 				local function levels(): { string }
 					return SessionRow.levels(organize:get())
 				end
-				local function order_now(): { string }
-					return full_order(organize_order:peek())
-				end
-				local function apply(order: { string }, on: { [string]: boolean })
-					organize_order:set(order)
+				local function toggle(level: string)
+					local on: { [string]: boolean } = {}
+					for _, l in SessionRow.levels(organize:peek()) do
+						on[l] = true
+					end
+					on[level] = not on[level] or nil
 					local next: { string } = {}
-					for _, l in order do
+					for _, l in SessionRow.NESTING do
 						if on[l] then
 							table.insert(next, l)
 						end
 					end
 					organize:set(next)
 				end
-				local function on_set(): { [string]: boolean }
-					local on: { [string]: boolean } = {}
-					for _, l in SessionRow.levels(organize:peek()) do
-						on[l] = true
-					end
-					return on
-				end
-				local function toggle(level: string)
-					local on = on_set()
-					on[level] = not on[level] or nil
-					apply(order_now(), on)
-				end
-				local function move(level: string, to: number)
-					local order = order_now()
-					local from = table.find(order, level)
-					if not from or from == to or to < 1 or to > #order then
-						return
-					end
-					table.remove(order, from)
-					table.insert(order, to, level)
-					apply(order, on_set())
-				end
-				local LABEL: { [string]: string } = { project = "ds.sidebar.view.by_project", device = "ds.sidebar.view.by_device" }
-				local dragging = ui.use_state(nil :: string?)
-				local function level_row(level: string): Node
-					local function name(): string
-						return locale.s(LABEL[level])
-					end
-					local hovered = ui.use_state(false)
-					local function held(): boolean
-						return dragging:get() == level
-					end
-					local function grip(lit: () -> boolean): Node
-						return ui.div {
-							w = "$zeronium.menu.glyph.box",
-							h = "$zeronium.menu.glyph.box",
-							shrink = 0,
-							items = "center",
-							justify = "center",
-							color = function(): string
-								return if lit() then "$text.secondary" else "$text.tertiary"
-							end,
-							cursor = function(): string
-								return if held() then "grabbing" else "grab"
-							end,
-							Icon { name = "grip", size = (ui.theme.get("zeronium.menu.glyph.size") :: number?) or 16 },
-						}
-					end
-					return Menu.Row {
-						class = "organize-level",
-						lead = grip(function(): boolean
-							return hovered:get() or held()
-						end),
-						on_hover = function(inside: boolean)
-							hovered:set(inside)
-						end,
-						label = name(),
-						checked = function(): boolean
-							return table.find(levels(), level) ~= nil
-						end,
-						opacity = function(): number
-							return if held() then 0.35 else 1
-						end,
-						on_click = function()
-							toggle(level)
-						end,
-						on_drag = function(): any
-							dragging:set(level)
-							return { organize_level = level }
-						end,
-						drag_preview = function()
-							local inset = (ui.theme.get("space.1") :: number?) or 4
-							local menu_w = (ui.theme.get("zeronium.menu.width") :: number?) or 232
-							local card: { [any]: any } = {
-								w = menu_w - inset * 2,
-								h = "$zeronium.menu.row",
-								px = "$space.2",
-								gap = "$space.2",
-								items = "center",
-								rounded = "$zeronium.menu.row_radius",
-								color = "$text.primary",
-								grip(function(): boolean
-									return true
-								end),
-								ui.text { name(), literal = true, grow = 1, text_size = "$font.size.md" },
-								Menu.check(function(): boolean
-									return table.find(levels(), level) ~= nil
-								end),
-							}
-							Glass.style(card, "menu")
-							return ui.row(card)
-						end,
-						on_drag_end = function()
-							dragging:set(nil)
-						end,
-						drop_when = function(payload: any): boolean
-							return type(payload) == "table" and payload.organize_level ~= nil and payload.organize_level ~= level
-						end,
-						on_drag_over = function(payload: any, e)
-							local order = order_now()
-							local from, here = table.find(order, payload.organize_level), table.find(order, level)
-							if not from or not here then
-								return
-							end
-							local past_middle = e.local_y > e.h / 2
-							if (from < here and past_middle) or (from > here and not past_middle) then
-								move(payload.organize_level, here)
-							end
-						end,
-						on_drop = function(_payload: any) end,
-						on_key = function(e: any): boolean?
-							if e.alt and (e.key == "ArrowUp" or e.key == "ArrowDown") then
-								local here = table.find(order_now(), level) or 1
-								move(level, if e.key == "ArrowUp" then here - 1 else here + 1)
-								return true
-							end
-							return nil
-						end,
-					}
-				end
-				local rows_order = ui.use_state(full_order(organize_order:peek()))
-				ui.effect(function()
-					local now = full_order(organize_order:get())
-					local was = rows_order:peek()
-					if was[1] ~= now[1] or was[2] ~= now[2] then
-						rows_order:set(now)
-					end
-				end)
 				local act = act_peek()
 				local organize_rows: { Node } = { heading = locale.s("ds.sidebar.view.organize") } :: any
-				if act then
-					for _, level in order_now() do
-						table.insert(
-							organize_rows,
-							menu_row(if level == "project" then "folder" else "laptop", locale.s(LABEL[level]), function(): boolean
-								return table.find(levels(), level) ~= nil
-							end, function() end, true)
-						)
-					end
-				end
-				if not act then table.insert(
-					organize_rows,
-					ui.each(
-						rows_order,
-						level_row,
-						{
-							key = function(level: string): string
-								return level
-							end,
-							w_full = true,
-							gap = "$zeronium.list.gap",
-							animate = motion.layout({ duration = motion.BASE, ease = motion.EASE }),
-						}
-					)
-				) end
 				for _, o in ORGANIZE do
-					if o.value == "none" then
-						table.insert(
-							organize_rows,
-							menu_row(o.icon, locale.s(o.label), function(): boolean
-								return #levels() == 0
-							end, function()
+					local value = o.value
+					table.insert(
+						organize_rows,
+						menu_row(o.icon, locale.s(o.label), function(): boolean
+							return if value == "none" then #levels() == 0 else table.find(levels(), value) ~= nil
+						end, function()
+							if value == "none" then
 								organize:set({})
-							end, act)
-						)
-					end
+							else
+								toggle(value)
+							end
+						end, act)
+					)
 				end
 				local sort_rows: { Node } = { heading = locale.s("ds.sidebar.view.sort") } :: any
 				for _, o in SORT do

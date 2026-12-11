@@ -335,6 +335,10 @@ function M.on_tree(body: Node, now_tree: () -> Tree?, lead_at: () -> number, gap
 end
 
 M.LEVELS = { project = true, device = true }
+-- Both levels on nest devices around projects, never the other way round: a project is one
+-- device's folder, so it has no devices to split into. `{ "project", "device" }` (the old
+-- default) reads as projects alone.
+M.NESTING = { "device", "project" }
 function M.levels(v: any): { string }
 	local out: { string } = {}
 	local seen: { [string]: boolean } = {}
@@ -344,6 +348,9 @@ function M.levels(v: any): { string }
 			seen[l] = true
 			table.insert(out, l)
 		end
+	end
+	if out[1] == "project" and out[2] == "device" then
+		table.remove(out, 2)
 	end
 	return out
 end
@@ -433,15 +440,28 @@ function M.pager_says(whole: () -> boolean, more: () -> number): () -> string
 	end
 end
 
-function M.header_words(name: () -> string, count: () -> string, folded: () -> boolean, trail: Node?, trail_shown: (() -> boolean)?): Node
+-- `where` names the device a project lives on when that isn't this one, quietly after its name.
+function M.header_words(name: () -> string, count: () -> string, folded: () -> boolean, trail: Node?, trail_shown: (() -> boolean)?, where: string?): Node
+	local title = FadeText {
+		name,
+		grow = if where then nil else 1,
+		shrink = if where then 1 else nil,
+		text_size = "$font.size.md",
+		weight = "$font.weight.medium",
+		color = "$text.primary",
+	}
 	return M.line(
-		FadeText {
-			name,
-			grow = 1,
-			text_size = "$font.size.md",
-			weight = "$font.weight.medium",
-			color = "$text.primary",
-		},
+		if where
+			then ui.row {
+				class = "section-where",
+				grow = 1,
+				min_w = 0,
+				gap = "$space.2",
+				items = "center",
+				title,
+				FadeText { where, shrink = 0, max_w = 96, text_size = "$font.size.xs", color = "$text.tertiary" },
+			}
+			else title,
 		ui.row {
 			shrink = 0,
 			items = "center",
@@ -771,6 +791,7 @@ export type HeaderProps = {
 	tree: (() -> Tree?)?,
 	gap: number?,
 	trail: Node?,
+	where: string?,
 }
 
 function M.Header(props: HeaderProps): Node
@@ -813,7 +834,8 @@ function M.Header(props: HeaderProps): Node
 				then function(): boolean
 					return hovered:get()
 				end
-				else nil
+				else nil,
+			props.where
 		),
 		on_click = props.on_toggle,
 	}
