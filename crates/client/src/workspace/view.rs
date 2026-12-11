@@ -954,6 +954,7 @@ mod tests {
             github_repo: None,
             icon: hue.map(|h| zeronium_proto::SpaceIcon { emoji: None, image: None, hue: Some(h.to_owned()) }),
             created_at: now + chrono::Duration::seconds(secs),
+            kind: Default::default(),
         };
         let make_chat = |id: &str, space: &str, device: &str| -> Chat {
             serde_json::from_value(serde_json::json!({
@@ -1024,6 +1025,7 @@ mod tests {
             github_repo: None,
             icon: None,
             created_at: now + chrono::Duration::seconds(secs),
+            kind: Default::default(),
         };
         let device = |id: &str| -> zeronium_proto::Device {
             serde_json::from_value(serde_json::json!({ "id": id, "name": id, "platform": "linux" })).unwrap()

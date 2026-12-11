@@ -283,6 +283,7 @@ fn space(id: &str, device_id: &str, path: &str) -> Space {
         github_repo: None,
         icon: None,
         created_at: ts(1_500),
+        kind: Default::default(),
     }
 }
 

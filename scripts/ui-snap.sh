@@ -23,7 +23,8 @@ Usage:
 Presets:
   devices     Settings → Devices (empty, active pairing QR, paired devices, narrow width)
   question    Chat interactive question composer (single-select, multi-select, paged)
-  all         Both `devices` and `question` presets
+  bots        Bot projects: the panel's bot page (each section, a new bot), New bot project, Settings → Skills
+  all         Every preset above
 
 Options:
   --spec <spec>   Add a custom audit_shots spec (repeatable), e.g.:
@@ -47,7 +48,7 @@ EOF
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
-		devices|question|all)
+		devices|question|bots|all)
 			PRESETS+=("$1")
 			shift
 			;;
@@ -120,9 +121,26 @@ add_preset() {
 				'chat@980x700|!go_s2|!ask_question_page2|~question-paged'
 			)
 			;;
+		bots)
+			SPECS+=(
+				'bots@520x900|~instructions'
+				'bots@520x900|^role:tab "Knowledge"|~knowledge'
+				'bots@520x900|^role:tab "Memory"|~memory'
+				'bots@520x900|^role:tab "Skills"|~skills'
+				'bots@520x900|^role:tab "MCP"|~mcp'
+				'bots@520x900|!bots.fresh|~fresh'
+				'bots@520x900|!bots.fresh|^role:tab "Knowledge"|~fresh-knowledge'
+				'bots@900x860|^role:tab "Skills"|^role:button "Add from library"|~add-from-library'
+				'bots@900x860|^role:tab "Skills"|^role:button "Edit triage"|~skill-editor'
+				'bots@1000x860|!bots.new|~new-bot'
+				'skills_page@1240x820|!shell.settings|^#settings-nav >> role:tab "Skills"|~library'
+				'bot_shell@1402x1000|^#shell-sidebar >> role:button "Fix the build"|^#titlebar >> role:button "Panel"|+400|~panel'
+			)
+			;;
 		all)
 			add_preset devices
 			add_preset question
+			add_preset bots
 			;;
 	esac
 }

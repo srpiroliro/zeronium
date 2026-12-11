@@ -311,7 +311,9 @@ local groups = ui.computed(function(): Groups
 	for _, p in now.projects do
 		out.of[p.id] = p.id
 		local l = route.look(p.id) or { hue = route.hue(p.id), seed = route.seed(p.id) }
-		table.insert(out.list, { id = p.id, name = p.name, device = elsewhere(p.device), hue = l.hue, seed = l.seed, src = l.src, emoji = l.emoji, sessions = {} })
+		-- A bot project wears the bot mark until the person gives it a look of its own.
+		local bot = p.kind == "bot" and not l.src and not l.emoji
+		table.insert(out.list, { id = p.id, name = p.name, device = elsewhere(p.device), hue = l.hue, seed = l.seed, src = l.src, emoji = l.emoji, icon = if bot then "bot" else nil, sessions = {} })
 	end
 	local chats = locale.s("shell.sidebar.chats")
 	table.insert(out.list, { id = NO_PROJECT, name = chats, icon = "side-chat", sessions = {} })
@@ -1169,24 +1171,33 @@ local function project_menu(id: string): { any }?
 	if not p then
 		return nil
 	end
-	return {
-		{
-			label = locale.s("shell.sidebar.menu.edit_project"),
-			icon = "pen",
+	local items: { any } = {}
+	if p.kind == "bot" then
+		table.insert(items, {
+			label = locale.s("bots.menu.settings"),
+			icon = "bot",
 			on_select = function()
-				M.edit_project(id)
+				M.bot_settings(id)
 			end,
-		},
-		{
-			label = locale.s("shell.sidebar.menu.remove"),
-			icon = "trash-bin-minimalistic",
-			danger = true,
-			on_select = function()
-				project_acting:set(id)
-				project_remove_open:set(true)
-			end,
-		},
-	}
+		})
+	end
+	table.insert(items, {
+		label = locale.s("shell.sidebar.menu.edit_project"),
+		icon = "pen",
+		on_select = function()
+			M.edit_project(id)
+		end,
+	})
+	table.insert(items, {
+		label = locale.s("shell.sidebar.menu.remove"),
+		icon = "trash-bin-minimalistic",
+		danger = true,
+		on_select = function()
+			project_acting:set(id)
+			project_remove_open:set(true)
+		end,
+	})
+	return items
 end
 local function project_dialogs(): Node
 	local function removing(): string
@@ -1490,6 +1501,18 @@ end)
 function M.edit_project(id: string, start: { [string]: any }?, also: { string }?)
 	project_editor().open(id, start, also)
 	project_editor_used:set(true)
+end
+
+-- A bot project's setup: its new-chat page, with the panel open on its home.
+function M.bot_settings(id: string)
+	local here = route.project:peek()
+	if not (here and here.id == id) then
+		route.new_chat(id)
+	end
+	local panel: any = require("@app/screens/shell/boundary").load("@app/screens/panel")
+	if panel and panel.show_home then
+		panel.show_home()
+	end
 end
 
 function M.rename(id: string)

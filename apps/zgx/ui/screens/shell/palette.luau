@@ -415,6 +415,19 @@ local function root(): { Item }
 			end,
 		},
 		{
+			id = "a-bot",
+			label = locale.s("bots.new.menu"),
+			section = locale.s("shell.palette.actions"),
+			icon = "bot",
+			keywords = "bot assistant agent skills knowledge memory mcp",
+			run = function()
+				local new_bot: any = boundary.load("@app/screens/shell/new_bot")
+				if new_bot then
+					new_bot.open()
+				end
+			end,
+		},
+		{
 			id = "a-sidebar",
 			label = locale.s("shell.palette.toggle_sidebar"),
 			section = locale.s("shell.palette.actions"),

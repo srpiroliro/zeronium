@@ -164,6 +164,7 @@ mod tests {
             github_repo: None,
             icon: hue.map(|h| SpaceIcon { emoji: None, image: None, hue: Some(h.to_owned()) }),
             created_at: Utc::now(),
+            kind: Default::default(),
         }
     }
 

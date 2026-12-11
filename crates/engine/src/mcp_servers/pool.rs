@@ -1082,9 +1082,24 @@ impl PoolInner {
         Ok(view)
     }
 
+    #[cfg(test)]
     fn resolve_server(&self, query: &str) -> Result<McpServerView, String> {
+        self.resolve_server_for(&SessionScope::default(), query)
+    }
+
+    /// The server `query` names, among those the scope's chat may use: a bot
+    /// project's chat finds only the servers attached to its project.
+    fn resolve_server_for(
+        &self,
+        scope: &SessionScope,
+        query: &str,
+    ) -> Result<McpServerView, String> {
         let mgr = self.servers()?;
-        let snap = mgr.snapshot();
+        let mut snap = mgr.snapshot();
+        let scoped = mgr.chat_scope(scope.chat_id.as_deref());
+        if let Some(allowed) = &scoped {
+            snap.servers.retain(|s| allowed.contains(&s.id));
+        }
         let needle = query.trim();
         if needle.is_empty() {
             return Err("server name cannot be empty".to_owned());
@@ -1115,7 +1130,17 @@ impl PoolInner {
                 .filter(|s| Self::is_ready(s))
                 .map(|s| display_name(s).to_owned())
                 .collect();
-            return if available.is_empty() {
+            return if scoped.is_some() && available.is_empty() {
+                Err(format!(
+                    "MCP server '{needle}' isn't attached to this project, and none are: \
+                     the person attaches servers in the project's settings"
+                ))
+            } else if scoped.is_some() {
+                Err(format!(
+                    "MCP server '{needle}' isn't attached to this project; its servers: {}",
+                    available.join(", ")
+                ))
+            } else if available.is_empty() {
                 Err(format!(
                     "MCP server '{needle}' not found (no connected MCP servers configured in Zeronium)"
                 ))
@@ -2911,13 +2936,23 @@ impl ExternalMcpPool for McpClientPool {
     }
 
     fn ready_server_names(&self) -> Vec<String> {
+        self.ready_server_names_for(None)
+    }
+
+    fn scope_for(&self, chat_id: Option<&str>) -> Option<HashSet<String>> {
+        self.inner.servers().ok()?.chat_scope(chat_id)
+    }
+
+    fn ready_server_names_for(&self, chat_id: Option<&str>) -> Vec<String> {
         let Ok(mgr) = self.inner.servers() else {
             return Vec::new();
         };
+        let allowed = mgr.chat_scope(chat_id);
         mgr.snapshot()
             .servers
             .into_iter()
             .filter(PoolInner::is_ready)
+            .filter(|v| allowed.as_ref().is_none_or(|a| a.contains(&v.id)))
             .map(|v| display_name(&v).to_owned())
             .collect()
     }
@@ -2942,13 +2977,15 @@ impl ExternalMcpPool for McpClientPool {
                 .map(str::to_ascii_lowercase);
 
             let targets: Vec<McpServerView> = if let Some(ref filter) = server {
-                vec![inner.resolve_server(filter)?]
+                vec![inner.resolve_server_for(&scope, filter)?]
             } else {
                 let mgr = inner.servers()?;
+                let allowed = mgr.chat_scope(scope.chat_id.as_deref());
                 mgr.snapshot()
                     .servers
                     .into_iter()
                     .filter(PoolInner::is_ready)
+                    .filter(|v| allowed.as_ref().is_none_or(|a| a.contains(&v.id)))
                     .collect()
             };
 
@@ -3029,7 +3066,7 @@ impl ExternalMcpPool for McpClientPool {
             if inner.is_shutdown() {
                 return Err("Zeronium MCP pool has shut down".to_owned());
             }
-            let view = inner.resolve_server(&server)?;
+            let view = inner.resolve_server_for(&scope, &server)?;
             let server_name = display_name(&view).to_owned();
             let tools = inner.fetch_server_tools(&scope, &view, false).await?;
             let found = tools
@@ -3076,7 +3113,7 @@ impl ExternalMcpPool for McpClientPool {
             if inner.is_shutdown() {
                 return Err("Zeronium MCP pool has shut down".to_owned());
             }
-            let view = inner.resolve_server(&server)?;
+            let view = inner.resolve_server_for(&scope, &server)?;
             let slot = inner.lease_session(&view.id, &scope, view.transport)?;
             let args = if arguments.is_null() {
                 json!({})

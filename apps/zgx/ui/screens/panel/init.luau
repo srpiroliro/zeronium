@@ -235,6 +235,17 @@ function M.show_terminal(): boolean
 	return true
 end
 
+-- The panel open on its home, with no tab in front: a bot project's setup page.
+function M.show_home(): boolean
+	local k = route_key() or (if shown_key then shown_key() else nil)
+	if not k then
+		return false
+	end
+	state.activate(k, nil)
+	set_panel(true)
+	return true
+end
+
 function M.toggle_files(): boolean
 	return toggle_kind("files")
 end

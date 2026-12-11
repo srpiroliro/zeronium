@@ -2605,6 +2605,22 @@
         "notice_enable": "An agent asks to turn on {name}",
         "notice_disable": "An agent asks to turn off {name}"
       }
+    },
+    "skills": {
+      "title": "Skills",
+      "terms": "skills skill library bots agents instructions",
+      "description": "Your own skills, ready to copy into bots. Each bot gets its own copy; agents can't change these.",
+      "new": "New skill",
+      "saved": "Skill saved",
+      "remove_failed": "Couldn't delete it",
+      "load_failed": "Couldn't load your skills",
+      "empty_title": "No skills yet",
+      "empty_body": "Write a skill once and copy it into any bot.",
+      "stored": "Kept on this device, apart from every agent's own skill folders.",
+      "edit": "Edit",
+      "remove": "Delete",
+      "remove_title": "Delete this skill?",
+      "remove_body": "{name} leaves your library. Bots keep their own copies."
     }
   },
   "common": {
@@ -2779,7 +2795,8 @@
         "settings": "Settings",
         "update_watch": "The update watch",
         "search": "Search",
-        "new_project": "New project"
+        "new_project": "New project",
+        "new_bot": "New bot project"
       }
     },
     "title_bar": {
@@ -4198,6 +4215,119 @@
       "skipped": "Some of its themes didn't import: {names}",
       "imported_toast": "{count, plural, one {Theme imported} other {# themes imported}}",
       "imported_body": "It's under Yours."
+    }
+  },
+  "bots": {
+    "page": {
+      "label": "Bot setup",
+      "kind": "Bot project",
+      "loading": "Loading its setup…",
+      "failed": "Couldn't load its setup: {message}",
+      "unsupported": "Update Zeronium on this bot's device to set it up here.",
+      "retry": "Try again",
+      "offline": "Its device isn't connected.",
+      "change_failed": "Couldn't change it"
+    },
+    "sections": {
+      "instructions": "Instructions",
+      "knowledge": "Knowledge",
+      "memory": "Memory",
+      "skills": "Skills",
+      "mcp": "MCP"
+    },
+    "instructions": {
+      "hint": "What it's for and how it behaves. Its agents read this at the start of every chat.",
+      "placeholder": "You answer customer email for Acme. Keep replies short and friendly.",
+      "save": "Save",
+      "revert": "Revert",
+      "saved": "Instructions saved"
+    },
+    "knowledge": {
+      "hint": "What it knows. Its agents search these before answering.",
+      "search": "Search knowledge",
+      "add_files": "Add files",
+      "new_note": "New note",
+      "empty": "Nothing yet. Add files or write a note.",
+      "no_match": "Nothing matches “{query}”.",
+      "added": "{n, plural, one {Added a file to its knowledge} other {Added # files to its knowledge}}",
+      "add_failed": "Couldn't add those files",
+      "need_title": "Give the note a title.",
+      "note_title": "New note",
+      "note_name": "Title",
+      "note_text": "Text",
+      "note_save": "Add note",
+      "remove": "Remove {name}"
+    },
+    "memory": {
+      "hint": "What its agents learned across chats. They read this when a chat starts and add to it as they learn.",
+      "empty": "Nothing yet. Its agents add here as they learn.",
+      "notes": "Notes",
+      "edit": "Edit",
+      "edit_title": "Edit its memory",
+      "index": "One line per thing it remembers",
+      "save": "Save",
+      "forget": "Forget {name}",
+      "forgot": "Its memory is empty again",
+      "forget_all": "Forget all",
+      "forget_all_title": "Forget everything it learned?",
+      "forget_all_body": "Its memory notes are deleted and the list starts over. Its instructions, knowledge and skills stay."
+    },
+    "skills": {
+      "hint": "Its own copies: changing one here changes only this bot.",
+      "add_library": "Add from library",
+      "new": "New skill",
+      "empty": "No skills yet. Add one from your library or write one.",
+      "edit": "Edit {name}",
+      "to_library": "Save {name} to your library",
+      "remove": "Remove {name}",
+      "saved_to_library": "Saved to your skill library",
+      "library_failed": "Couldn't reach your skill library",
+      "library_title": "Add from your library",
+      "library_empty": "Your library has no skills this bot doesn't have. Add skills in Settings → Skills.",
+      "editor_new": "New skill",
+      "name": "Name",
+      "name_hint": "Lowercase letters, digits and hyphens.",
+      "description": "When to use it",
+      "description_hint": "What it does and when, in a sentence or two. Agents pick skills by this.",
+      "body": "Instructions",
+      "save": "Save skill",
+      "bad_name": "A skill's name is lowercase letters, digits and single hyphens, up to 64 (like weekly-report).",
+      "need_description": "Say when to use it: agents pick skills by this.",
+      "remove_title": "Remove this skill?",
+      "remove_body": "{name} is deleted from this bot. Your library keeps its own copy.",
+      "remove_confirm": "Remove"
+    },
+    "mcp": {
+      "hint": "Only switched-on servers reach this bot's chats. Their sign-ins stay on its device.",
+      "empty": "No MCP servers yet. Add them in Settings → MCP.",
+      "manage": "Manage servers",
+      "off": "Turned off in Settings → MCP",
+      "needs_sign_in": "Needs sign-in",
+      "error": "Not working right now",
+      "toggle": "Let this bot use {server}"
+    },
+    "new": {
+      "menu": "New bot project",
+      "menu_hint": "No folder needed",
+      "section": "Bots",
+      "title": "New bot project",
+      "name": "Name",
+      "name_placeholder": "Acme Support",
+      "purpose": "What is it for?",
+      "purpose_hint": "Optional: it becomes its instructions.",
+      "purpose_placeholder": "Answers customer email for Acme. Friendly and short.",
+      "skills": "Skills from your library",
+      "skills_empty": "Your skill library is empty. Add skills in Settings → Skills.",
+      "mcp": "MCP servers it may use",
+      "mcp_empty": "No MCP servers yet. Add them in Settings → MCP.",
+      "create": "Create",
+      "creating": "Creating…",
+      "folderless": "No folder to pick: Zeronium keeps it.",
+      "need_name": "Give it a name.",
+      "failed": "Couldn't make the bot"
+    },
+    "menu": {
+      "settings": "Bot settings…"
     }
   }
 }

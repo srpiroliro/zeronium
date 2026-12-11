@@ -992,6 +992,7 @@ impl Client {
             github_repo: None,
             icon: None,
             created_at: Utc::now(),
+            kind: Default::default(),
         };
         let id = space.id.clone();
         if let Some(live) = self.inner.live() {

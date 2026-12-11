@@ -2148,8 +2148,14 @@ async fn handle_pool(
             {
                 return revoked_response("token revoked");
             }
+            let allowed = pool.scope_for(grant.origin.chat_id.as_deref());
             match run_under_grant(&grant, async move { pool.list_servers().await }).await {
-                Ok(servers) => json_response(StatusCode::OK, &json!({ "servers": servers })),
+                Ok(mut servers) => {
+                    if let Some(allowed) = allowed {
+                        servers.retain(|server| allowed.contains(&server.id));
+                    }
+                    json_response(StatusCode::OK, &json!({ "servers": servers }))
+                }
                 Err(resp) => resp,
             }
         }

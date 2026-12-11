@@ -94,7 +94,12 @@ pub struct McpServers {
     answering: Mutex<std::collections::HashSet<String>>,
     windows: Arc<std::sync::atomic::AtomicUsize>,
     pool: std::sync::OnceLock<Arc<pool::McpClientPool>>,
+    project_scope: std::sync::OnceLock<ProjectMcpScope>,
 }
+
+/// The MCP servers (by id) a chat may use, when its project limits them: a bot
+/// project's chats get only the servers attached to it. `None`: every server.
+pub type ProjectMcpScope = Arc<dyn Fn(&str) -> Option<HashSet<String>> + Send + Sync>;
 
 impl McpServers {
     pub fn new(
@@ -116,10 +121,27 @@ impl McpServers {
             answering: Mutex::default(),
             windows: Arc::default(),
             pool: std::sync::OnceLock::new(),
+            project_scope: std::sync::OnceLock::new(),
         });
 
         manager.publish_snapshot();
         manager
+    }
+
+    pub fn set_project_scope(&self, scope: ProjectMcpScope) {
+        let _ = self.project_scope.set(scope);
+    }
+
+    /// The servers `chat_id` may use, or `None` when it may use them all (no chat, or
+    /// a chat outside a bot project).
+    pub fn chat_scope(&self, chat_id: Option<&str>) -> Option<HashSet<String>> {
+        let chat_id = chat_id.filter(|c| !c.is_empty())?;
+        (self.project_scope.get()?)(chat_id)
+    }
+
+    pub fn permits(&self, chat_id: Option<&str>, server_id: &str) -> bool {
+        self.chat_scope(chat_id)
+            .is_none_or(|allowed| allowed.contains(server_id))
     }
 
     pub fn gateway(self: &Arc<Self>) -> Arc<dyn zeronium_mcp::http::ExternalMcpProxy> {
@@ -253,8 +275,11 @@ impl McpServers {
     pub fn extra_mcp_server_descriptors(
         &self,
         endpoint: Option<&zeronium_mcp::http::McpHttpServer>,
+        chat_id: Option<&str>,
     ) -> Vec<McpServer> {
-        self.build_extra_mcp_servers(endpoint, None, false).0
+        let allowed = self.chat_scope(chat_id);
+        self.build_scoped_extra_mcp_servers(endpoint, None, false, allowed.as_ref())
+            .0
     }
 
     fn build_extra_mcp_servers(
@@ -262,6 +287,17 @@ impl McpServers {
         endpoint: Option<&zeronium_mcp::http::McpHttpServer>,
         origin: Option<&zeronium_mcp::Origin>,
         mint_grants: bool,
+    ) -> (Vec<McpServer>, Vec<zeronium_mcp::http::Grant>) {
+        let allowed = self.chat_scope(origin.and_then(|o| o.chat_id.as_deref()));
+        self.build_scoped_extra_mcp_servers(endpoint, origin, mint_grants, allowed.as_ref())
+    }
+
+    fn build_scoped_extra_mcp_servers(
+        &self,
+        endpoint: Option<&zeronium_mcp::http::McpHttpServer>,
+        origin: Option<&zeronium_mcp::Origin>,
+        mint_grants: bool,
+        allowed: Option<&HashSet<String>>,
     ) -> (Vec<McpServer>, Vec<zeronium_mcp::http::Grant>) {
         let mut out = Vec::new();
         let mut grants = Vec::new();
@@ -320,6 +356,9 @@ impl McpServers {
 
         for server in self.local_store.list_raw() {
             if !server.enabled {
+                continue;
+            }
+            if allowed.is_some_and(|allowed| !allowed.contains(&server.id)) {
                 continue;
             }
             let view = server.to_view();

@@ -1085,6 +1085,7 @@ mod tests {
             github_repo: None,
             icon: None,
             created_at: Utc::now(),
+            kind: Default::default(),
         }
     }
 
