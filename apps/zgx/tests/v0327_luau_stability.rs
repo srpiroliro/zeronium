@@ -111,39 +111,35 @@ fn file_tree_survives_deleted_and_detached_nodes() {
 fn composer_transcript_and_markdown_do_not_oscillate_across_resizes() {
     let mut app = mount_fixture();
 
-    // Verify Composer starts unfolded at wide width
+    // The Access chip is its mode's glyph alone, at every width
     let wide_access_w = app.bounds(r#"#sec-composer >> role:button "Access""#).width;
     assert!(
-        wide_access_w > 60.0,
-        "Composer Access chip should start unfolded at 640px (got {wide_access_w})"
+        wide_access_w > 0.0 && wide_access_w <= 36.0,
+        "Composer Access chip should be a glyph alone at 640px (got {wide_access_w})"
     );
 
     // Sweep Composer width across all fold/unfold boundaries (level 0 -> 5 -> 0)
     let widths = [640., 480., 420., 380., 350., 330., 310., 280., 240., 180., 240., 320., 360., 410., 500., 640.];
-    let mut saw_access_folded = false;
     let mut saw_model_folded = false;
     for w in widths {
         app.host.set_state("v0327_composer_w", Value::Num(w)).unwrap();
         app.frames(12);
         assert_eq!(app.error(), None, "Composer layout oscillated at width {w}");
-        if w <= 260. {
-            if app.bounds(r#"#sec-composer >> role:button "Access""#).width <= 36.0 {
-                saw_access_folded = true;
-            }
-        }
+        assert!(
+            app.bounds(r#"#sec-composer >> role:button "Access""#).width <= 36.0,
+            "Composer Access chip grew past its glyph at width {w}"
+        );
         if w <= 190. {
             if app.bounds(r#"#sec-composer >> role:button "Model""#).width <= 36.0 {
                 saw_model_folded = true;
             }
         }
     }
-    assert!(saw_access_folded, "Composer sweep never crossed the Access chip fold boundary");
     assert!(saw_model_folded, "Composer sweep never crossed the Model chip fold boundary");
-    let restored_access_w = app.bounds(r#"#sec-composer >> role:button "Access""#).width;
     let restored_model_w = app.bounds(r#"#sec-composer >> role:button "Model""#).width;
     assert!(
-        restored_access_w > 60.0 && restored_model_w > 60.0,
-        "Composer chips did not unfold back at 640px (access={restored_access_w}, model={restored_model_w})"
+        restored_model_w > 60.0,
+        "Composer chips did not unfold back at 640px (model={restored_model_w})"
     );
 
     // Fine-grained sweep across the exact fold thresholds (180..440)

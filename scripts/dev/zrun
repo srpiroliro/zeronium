@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# zrun [-d|--debug] [--pull] [--mock] [--keep-engine] [screen] [app args...]
+#   Build engine + app, restart the dev engine, and launch the app.
+#   screen: main (default), intro, onboarding, gallery.
+source "$(dirname "$(readlink -f "$0")")/_lib.sh"
+
+pull=0 keep=0 args=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -d | --debug) PROFILE=debug ;;
+    --pull) pull=1 ;;
+    --mock) export ZERONIUM_ZGX_MOCK=1 ZERONIUM_HARNESS=mock ;;
+    --keep-engine) keep=1 ;;
+    -h | --help) sed -n '2,4p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --) shift; args+=("$@"); break ;;
+    *) args+=("$1") ;;
+  esac
+  shift
+done
+[ ${#args[@]} -eq 0 ] && args=(main)
+
+if [ "$pull" = 1 ]; then
+  say "pulling latest changes"
+  git -C "$ROOT" pull --ff-only
+fi
+
+build_engine
+build_app
+# Only after a successful build, so a broken build leaves the old engine up.
+[ "$keep" = 1 ] || stop_engines
+
+say "launching app: ${args[*]}"
+cd "$ROOT/apps/zgx"
+exec cargo run -q $(profile_flag) -- "${args[@]}"

@@ -967,6 +967,7 @@ local function Composer(): Node
 			end,
 			project = project,
 			projects = where.projects,
+			place_apart = shown_new,
 			on_new_project = function()
 				local add: any = require("@app/screens/shell/boundary").load("@app/screens/shell/add_project")
 				if add then

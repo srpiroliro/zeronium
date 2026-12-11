@@ -20,6 +20,13 @@ multi-device app working across versions.
 The toolchain is pinned by [`rust-toolchain.toml`](rust-toolchain.toml)
 (stable, with `rustfmt` and `clippy`).
 
+**Nix / NixOS:** `nix develop` (or `direnv allow`, via the checked-in `.envrc`)
+opens a shell with the pinned toolchain and every library below, so nothing
+needs installing system-wide. Run all the commands in this guide from inside it.
+The shell also puts the dev commands in [`scripts/dev/`](scripts/dev) on `PATH`
+(`zrun`, `zbuild`, `zengine`, `ztest`, ...; `zhelp` lists them). They are plain
+bash, so outside Nix you can run them as `scripts/dev/zrun` and so on.
+
 **Linux** needs the desktop system libraries CI installs:
 
 ```sh

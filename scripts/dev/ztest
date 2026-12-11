@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# ztest [all|zgx|engine|harness|sync|preview]...  — run the CI test suites (default: all).
+#   Mirrors the "Tests" section of CONTRIBUTORS.md.
+source "$(dirname "$(readlink -f "$0")")/_lib.sh"
+
+suites=("$@")
+[ ${#suites[@]} -eq 0 ] && suites=(all)
+[ "${suites[0]}" = all ] && suites=(engine harness sync preview zgx)
+
+failed=()
+run() {
+  local name="$1"; shift
+  say "test: $name"
+  if ! (cd "$ROOT" && "$@"); then failed+=("$name"); fi
+}
+
+for suite in "${suites[@]}"; do
+  case "$suite" in
+    engine) run engine cargo test --locked -p zeronium-engine --lib ;;
+    harness) run harness cargo test --locked -p zeronium-harness ;;
+    sync) run sync cargo test --locked -p zeronium-sync --lib ;;
+    preview) run preview cargo test --locked -p zeronium-preview ;;
+    zgx)
+      run zgx-rust scripts/ci/test-zgx.sh rust
+      run zgx-tests scripts/ci/test-zgx.sh tests
+      ;;
+    -h | --help) sed -n '2,3p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) die "unknown suite: $suite (try ztest --help)" ;;
+  esac
+done
+
+if [ ${#failed[@]} -gt 0 ]; then
+  die "failed: ${failed[*]}"
+fi
+say "all tests passed"
