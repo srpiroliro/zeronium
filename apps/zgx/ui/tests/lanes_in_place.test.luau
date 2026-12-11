@@ -235,6 +235,17 @@ test("a message that didn't go says so above the side chat's composer, never ove
 	expect(app:text('.side-chat-tab >> role:textbox')).to_contain("lost words")
 end)
 
+-- The access chip is a glyph alone; its tooltip names the mode.
+local function access_says(app: any): string
+	app:hover(".side-chat-tab >> #composer-access")
+	app:wait('role:dialog "Tooltip"', { timeout_ms = 2000 })
+	app:frames(5)
+	local words = app:tree('role:dialog "Tooltip"')
+	app:hover(".side-chat-tab >> role:textbox")
+	app:frames(10)
+	return words
+end
+
 local function footer_words(app: any): string
 	local out = {}
 	for t in app:tree(".side-chat-tab"):gmatch('text "([^"]*)"') do
@@ -248,7 +259,7 @@ test("a new side chat's footer is the chat page's: access, where it works, the m
 	app:click('#session-lanes >> role:button "New side chat"')
 	app:frames(40)
 	expect(app:has('.side-chat-tab >> role:button "Access"')).to_be(true)
-	expect(footer_words(app)).to_contain("Supervised")
+	expect(access_says(app)).to_contain("Supervised")
 	expect(app:has('.side-chat-tab >> role:button "Branch"')).to_be(true)
 	expect(footer_words(app)).to_contain("atlas")
 	expect(footer_words(app)).to_contain("main")
@@ -256,7 +267,7 @@ test("a new side chat's footer is the chat page's: access, where it works, the m
 		return tonumber((app:tree(target):match(" (%-?%d+),%-?%d+ %d+x%d+"))) or -1
 	end
 	local a, b, m = x('.side-chat-tab >> role:button "Access"'), x('.side-chat-tab >> role:button "Branch"'), x('.side-chat-tab >> role:button "Model"')
-	expect(a < b and b < m).to_be(true)
+	expect(b < a and a < m).to_be(true)
 	app:type('.side-chat-tab >> role:textbox', "hi")
 	app:key("Enter")
 	app:frames(30)
@@ -325,13 +336,13 @@ test("a side chat's access and place picks stick per chat and go with its first 
 	app:set_state(`chat_lane_checkout_{chat}`, "worktree")
 	app:set_state(`chat_lane_branch_{chat}`, "feature")
 	app:frames(20)
-	expect(footer_words(app)).to_contain("Auto-accept edits")
+	expect(access_says(app)).to_contain("Auto-accept edits")
 	expect(footer_words(app)).to_contain("zephyr")
 	app:command("panel_home")
 	app:frames(10)
 	app:command("panel_back")
 	app:frames(30)
-	expect(footer_words(app)).to_contain("Auto-accept edits")
+	expect(access_says(app)).to_contain("Auto-accept edits")
 	expect(footer_words(app)).to_contain("zephyr")
 	app:type('.side-chat-tab >> role:textbox', "over there")
 	app:key("Enter")
@@ -348,7 +359,7 @@ test("a side chat that's made shows where it works, fixed, and its own access", 
 	app:frames(30)
 	expect(app:has('.side-chat-tab >> role:button "Branch"')).to_be(false)
 	expect(app:has('.side-chat-tab >> "Branch feature"')).to_be(true)
-	expect(footer_words(app)).to_contain("Auto-accept edits")
+	expect(access_says(app)).to_contain("Auto-accept edits")
 	app:type('.side-chat-tab >> role:textbox', "next")
 	app:key("Enter")
 	app:frames(20)

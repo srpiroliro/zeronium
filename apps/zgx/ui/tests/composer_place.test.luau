@@ -167,14 +167,14 @@ test("composer place: on the tray the chips keep the pill's inset, lined up with
 		return { tonumber(x) or -1, tonumber(y) or -1, tonumber(w) or -1, tonumber(h) or -1 }
 	end
 	local plus, send = box('role:button "Attach"'), box('role:button "Send message"')
-	local access, ring = box('role:button "Access"'), box("#composer-context")
-	expect(access[2] - (plus[2] + plus[4])).to_be(18)
-	expect(access[1]).to_be(plus[1])
+	local place, ring = box('role:button "Branch"'), box("#composer-context")
+	expect(place[2] - (plus[2] + plus[4])).to_be(18)
+	expect(place[1]).to_be(plus[1])
 	expect(ring[1] + ring[3]).to_be(send[1] + send[3])
 	app:set_state("test_place_art", false)
 	rested(app)
-	access, plus = box('role:button "Access"'), box('role:button "Attach"')
-	expect(access[2] - (plus[2] + plus[4])).to_be(20)
+	place, plus = box('role:button "Branch"'), box('role:button "Attach"')
+	expect(place[2] - (plus[2] + plus[4])).to_be(20)
 	expect(app:error()).to_be(nil)
 end)
 
