@@ -128,9 +128,24 @@ xcodebuild … -only-testing:ZeroniumUITests/ScrollPerformanceTests test
 
 ## TestFlight release
 
-Run the **TestFlight** workflow from GitHub Actions on `main`. It installs the
-Rust iOS targets, selects the next build number from App Store Connect,
-archives (device, Release — the Rust core builds in the archive) with
-automatic signing, and uploads a TestFlight build (internal, or external with
-beta review). Secrets: `AC_API_KEY_P8`, `AC_API_KEY_ID`,
-`AC_API_ISSUER_ID`.
+Run `scripts/ios/release-testflight.sh` from a Mac with Xcode selected, Node.js
+20+, `jq`, and the `aarch64-apple-ios` Rust target. The script defaults to
+internal testing. It reads the bundle ID, team and marketing version from the
+Release scheme, finds the next build number in App Store Connect, archives
+the device build, uploads with cloud signing, and waits for Apple to report
+`VALID`.
+
+Set these variables in the repository's ignored `.env.local` or export them
+in your shell. Keep the .p8 file outside the repository.
+
+```sh
+AC_API_KEY_PATH=/absolute/path/to/AuthKey_KEYID.p8
+AC_API_KEY_ID=KEYID
+AC_API_ISSUER_ID=ISSUER_UUID
+```
+
+GitHub Actions runs the same script on `ios-v*` tags and can be dispatched
+manually from `main`. The `apple-release` environment supplies
+`AC_API_KEY_P8` (the file contents), `AC_API_KEY_ID`, and `AC_API_ISSUER_ID`.
+Tag builds use internal testing with automatic distribution to the internal
+group. Manual runs also offer external testing with beta review.

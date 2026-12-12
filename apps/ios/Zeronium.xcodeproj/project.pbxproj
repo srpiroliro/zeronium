@@ -405,7 +405,9 @@
 					"DEBUG=1",
 					"$(inherited)",
 				);
+				DEVELOPMENT_TEAM = 9LD79362X8;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				ZERONIUM_IOS_BUNDLE_ID = io.github.srpiroliro.zeronium;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -427,7 +429,9 @@
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu17;
+				DEVELOPMENT_TEAM = 9LD79362X8;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				ZERONIUM_IOS_BUNDLE_ID = io.github.srpiroliro.zeronium;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				SDKROOT = iphoneos;
@@ -458,7 +462,6 @@
 				CODE_SIGN_ENTITLEMENTS = Zeronium.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 5XY3M483YQ;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Zeronium/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -466,7 +469,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0.2;
-				PRODUCT_BUNDLE_IDENTIFIER = sh.zeronium.ios;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ZERONIUM_IOS_BUNDLE_ID)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
@@ -497,7 +500,6 @@
 				CODE_SIGN_ENTITLEMENTS = Zeronium.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 5XY3M483YQ;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Zeronium/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -505,7 +507,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0.2;
-				PRODUCT_BUNDLE_IDENTIFIER = sh.zeronium.ios;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ZERONIUM_IOS_BUNDLE_ID)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
@@ -525,7 +527,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0.2;
-				PRODUCT_BUNDLE_IDENTIFIER = sh.zeronium.ios.tests;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ZERONIUM_IOS_BUNDLE_ID).tests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_EMIT_LOC_STRINGS = NO;
@@ -543,7 +545,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0.2;
-				PRODUCT_BUNDLE_IDENTIFIER = sh.zeronium.ios.uitests;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ZERONIUM_IOS_BUNDLE_ID).uitests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_EMIT_LOC_STRINGS = NO;
@@ -563,7 +565,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0.2;
-				PRODUCT_BUNDLE_IDENTIFIER = sh.zeronium.ios.tests;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ZERONIUM_IOS_BUNDLE_ID).tests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_EMIT_LOC_STRINGS = NO;
@@ -581,7 +583,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0.2;
-				PRODUCT_BUNDLE_IDENTIFIER = sh.zeronium.ios.uitests;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ZERONIUM_IOS_BUNDLE_ID).uitests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_EMIT_LOC_STRINGS = NO;
@@ -597,7 +599,6 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 5XY3M483YQ;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ZeroniumLiveActivity/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Zeronium;
@@ -607,7 +608,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 1.0.2;
-				PRODUCT_BUNDLE_IDENTIFIER = sh.zeronium.ios.LiveActivity;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ZERONIUM_IOS_BUNDLE_ID).LiveActivity";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -624,7 +625,6 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 5XY3M483YQ;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ZeroniumLiveActivity/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Zeronium;
@@ -634,7 +634,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 1.0.2;
-				PRODUCT_BUNDLE_IDENTIFIER = sh.zeronium.ios.LiveActivity;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ZERONIUM_IOS_BUNDLE_ID).LiveActivity";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";

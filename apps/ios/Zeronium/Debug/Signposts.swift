@@ -1,7 +1,8 @@
+import Foundation
 import os
 
 enum Signposts {
-    static let transcript = OSSignposter(subsystem: "sh.zeronium.ios", category: "transcript")
+    static let transcript = OSSignposter(subsystem: Bundle.main.bundleIdentifier ?? "Zeronium", category: "transcript")
 }
 
 enum TranscriptPerf {

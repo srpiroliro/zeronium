@@ -84,6 +84,7 @@ Use this catalog to:
 | Feature | Status | Implementation / Paths | Comparison Notes |
 | --- | --- | --- | --- |
 | Shared Rust mobile core + native iOS app | `Custom (Implemented)` | `crates/client/src/live/peer.rs`, `crates/mobile/src/client_ffi/`, `apps/ios/CoreFFI/`, `apps/ios/Zeronium/` | UniFFI Rust core & regenerated Swift bindings boot native iOS directly into `Credentials::Peer` mTLS QUIC/TCP (`ClientPeerMesh` + `LinkCache::from_peer_node` + direct `term-link` PTYs + `StreamKind::Blob` + `StreamKind::Preview`) with `zeronium://pair` deep links and Settings pairing/route UI (`DIV-003`). |
+| TestFlight distribution | `Custom (Implemented)` | `apps/ios/Zeronium.xcodeproj/`, `scripts/ios/release-testflight.sh`, `.github/workflows/testflight.yml` | Fork-owned signing and bundle IDs. Local releases and GitHub Actions share build numbering, cloud signing, upload and processing verification. The workflow runs on iOS release tags or manual dispatch (`DIV-010`). |
 | Android app (`apps/android`) | `Removed` | Deleted `apps/android/`, `scripts/android/`, `.github/workflows/android.yml`, `crates/mobile/uniffi.toml` | `zeronium` targets iOS and desktop/server only (`DIV-007`). |
 
 ---
