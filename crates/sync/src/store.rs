@@ -429,6 +429,8 @@ pub struct DocsStore {
     delta_merges: std::sync::atomic::AtomicU64,
     path: PathBuf,
     recovery: Option<crate::store_recovery::Recovery>,
+    previous_unclean: bool,
+    track_clean: bool,
     sync_jobs_changed: tokio::sync::watch::Sender<u64>,
     outbox_changed: tokio::sync::watch::Sender<u64>,
     outbox_changed_docs: Mutex<HashSet<String>>,
@@ -436,12 +438,33 @@ pub struct DocsStore {
 
 impl DocsStore {
     pub fn open(data_dir: impl AsRef<Path>) -> Result<Self, StoreError> {
-        let data_dir = data_dir.as_ref();
+        Self::open_with(data_dir.as_ref(), true)
+    }
+
+    /// Open without the integrity check (a scan of the whole file), for
+    /// clients that open on their UI thread and are suspended rather than
+    /// shut down (iOS). A check that was asked for (corruption seen while
+    /// running) still runs here. Otherwise the caller runs
+    /// [`DocsStore::background_check`] off-thread when
+    /// [`DocsStore::previous_run_unclean`] says the last run didn't end in
+    /// [`DocsStore::mark_clean`].
+    pub fn open_deferring_check(data_dir: impl AsRef<Path>) -> Result<Self, StoreError> {
+        Self::open_with(data_dir.as_ref(), false)
+    }
+
+    fn open_with(data_dir: &Path, check_at_open: bool) -> Result<Self, StoreError> {
         std::fs::create_dir_all(data_dir)?;
         let path = data_dir.join("docs.sqlite3");
+        let running = crate::store_recovery::running_marker_path(&path);
+        let previous_unclean = !check_at_open && path.exists() && running.exists();
         let damaged = path
             .exists()
-            .then(|| crate::store_recovery::damage(&path))
+            .then(|| {
+                let asked = crate::store_recovery::marker_path(&path).exists();
+                (check_at_open || asked)
+                    .then(|| crate::store_recovery::damage(&path))
+                    .flatten()
+            })
             .flatten()
             .map(|reason| -> Result<_, StoreError> {
                 tracing::error!(%reason, path = %path.display(), "docs store: damaged; rebuilding it");
@@ -475,7 +498,12 @@ impl DocsStore {
         snap_conn.busy_timeout(STORE_BUSY_TIMEOUT)?;
         snap_conn.pragma_update(None, "synchronous", "NORMAL")?;
         snap_conn.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT_BYTES)?;
+        if !check_at_open {
+            let _ = std::fs::write(&running, b"running\n");
+        }
         Ok(Self {
+            previous_unclean,
+            track_clean: !check_at_open,
             conn: TimedMutex::new(conn),
             snap_conn: TimedMutex::new(snap_conn),
             outbox_gate: (
@@ -581,6 +609,42 @@ impl DocsStore {
 
     pub fn recovery(&self) -> Option<&crate::store_recovery::Recovery> {
         self.recovery.as_ref()
+    }
+
+    /// Opened with [`DocsStore::open_deferring_check`] and the last run
+    /// didn't end in [`DocsStore::mark_clean`] (a crash, or a kill while
+    /// active).
+    pub fn previous_run_unclean(&self) -> bool {
+        self.previous_unclean
+    }
+
+    /// Everything is saved and the process may be killed without notice
+    /// (backgrounded on iOS): the next open needn't check the database.
+    pub fn mark_clean(&self) {
+        if self.track_clean {
+            let _ = std::fs::remove_file(crate::store_recovery::running_marker_path(&self.path));
+        }
+    }
+
+    /// Active again after [`DocsStore::mark_clean`].
+    pub fn mark_running(&self) {
+        if self.track_clean {
+            let running = crate::store_recovery::running_marker_path(&self.path);
+            if !running.exists() {
+                let _ = std::fs::write(running, b"running\n");
+            }
+        }
+    }
+
+    /// The deferred integrity check (blocking: run it off the UI thread).
+    /// Damage found asks the next open to rebuild the database, before
+    /// anything reads it.
+    pub fn background_check(&self) -> Option<String> {
+        let found = crate::store_recovery::damage(&self.path);
+        if found.is_some() {
+            crate::store_recovery::request_check(&self.path);
+        }
+        found
     }
 
     pub fn flush_for_sleep(&self) -> bool {

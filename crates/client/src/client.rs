@@ -24,7 +24,14 @@ use crate::workspace::{SearchHit, WorkspaceSnapshot, WorkspaceStore};
 use crate::{lock, now_ms, read, write};
 
 const ATTACHMENT_CACHE_BYTES: usize = 48 * 1024 * 1024;
+/// The clock while something counts seconds: a send waiting on its host, a
+/// connectivity change inside its grace, a viewed chat still loading.
 const TICK: Duration = Duration::from_secs(1);
+/// The clock otherwise: time labels ("now", "3m") and presence expiry move
+/// in tens of seconds, and every real change arrives as an event anyway.
+fn idle_tick() -> Duration {
+    crate::energy::pick(Duration::from_secs(15), Duration::from_secs(30))
+}
 pub const WARM_SESSION_CAP: usize = 6;
 pub const PRELOAD_CAP: usize = 4;
 
@@ -62,6 +69,11 @@ pub(crate) struct ClientInner {
     path_online: AtomicBool,
     foreground: AtomicBool,
     synced: AtomicBool,
+    /// A workspace recompute was skipped in the background; foreground
+    /// catches up.
+    workspace_stale: AtomicBool,
+    ticker_wake: Arc<tokio::sync::Notify>,
+    ticker_fast: AtomicBool,
     pub(crate) harness_catalogs: Mutex<HashMap<String, Vec<HarnessInfo>>>,
     pub(crate) remote_terminals: zeronium_term_link::remote::RemoteTerminals,
     pub(crate) terminals_wake: Arc<tokio::sync::Notify>,
@@ -109,6 +121,13 @@ impl ClientInner {
     }
 
     pub(crate) fn recompute_workspace(self: &Arc<Self>) {
+        // Nobody sees the workspace while the app is in the background
+        // (presence ticks, registry heartbeats): derive it once on return.
+        if !self.foreground.load(Ordering::Acquire) && !self.is_demo() {
+            self.workspace_stale.store(true, Ordering::Release);
+            return;
+        }
+        self.workspace_stale.store(false, Ordering::Release);
         let send_states: HashMap<String, SendState> = self
             .cores()
             .iter()
@@ -154,8 +173,10 @@ impl ClientInner {
         self.recompute_connectivity();
         self.recompute_workspace();
         self.reconcile_change_request_watches();
+        // A chat row may have arrived (its room can open now) or a host may
+        // have started or stopped asking a question: let each chat re-check.
         for core in self.cores() {
-            core.ensure_room(self);
+            core.wake_keeper();
         }
     }
 
@@ -233,7 +254,15 @@ impl ClientInner {
                 }
             }
         };
-        let next = lock(&self.connectivity_tracker).compute(&raw, now_ms());
+        let (next, settling) = {
+            let mut tracker = lock(&self.connectivity_tracker);
+            let now = now_ms();
+            let next = tracker.compute(&raw, now);
+            (next, tracker.awaiting_grace(now))
+        };
+        if settling {
+            self.wake_ticker();
+        }
         let changed = {
             let mut current = write(&self.connectivity);
             if *current == next {
@@ -408,22 +437,55 @@ impl ClientInner {
     }
 
     pub(crate) fn evict_sessions(&self) {
-        let mut sessions = lock(&self.sessions);
-        let mut idle: Vec<(i64, String)> = sessions
-            .values()
-            .filter(|core| {
-                !core.view_attached() && !core.has_pending_sends() && !core.snapshot().streaming
-            })
-            .map(|core| (core.touched_ms(), core.chat_id.clone()))
-            .collect();
-        if idle.len() <= WARM_SESSION_CAP {
-            return;
+        let evicted: Vec<Arc<SessionCore>> = {
+            let mut sessions = lock(&self.sessions);
+            let mut idle: Vec<(i64, String)> = sessions
+                .values()
+                .filter(|core| {
+                    !core.view_attached()
+                        && !core.has_pending_sends()
+                        && !core.unsynced()
+                        && !core.snapshot().streaming
+                })
+                .map(|core| (core.touched_ms(), core.chat_id.clone()))
+                .collect();
+            if idle.len() <= WARM_SESSION_CAP {
+                return;
+            }
+            idle.sort();
+            let excess = idle.len() - WARM_SESSION_CAP;
+            idle.into_iter()
+                .take(excess)
+                .filter_map(|(_, chat_id)| {
+                    tracing::debug!(chat = %chat_id, "evicting warm session");
+                    sessions.remove(&chat_id)
+                })
+                .collect()
+        };
+        // Evicting stops the chat's sync (an evicted chat used to keep
+        // importing every delta and re-syncing on each reconnect); dropping
+        // the core may flush its snapshot, so do it off the caller's thread.
+        for core in &evicted {
+            core.close_room();
         }
-        idle.sort();
-        let excess = idle.len() - WARM_SESSION_CAP;
-        for (_, chat_id) in idle.into_iter().take(excess) {
-            tracing::debug!(chat = %chat_id, "evicting warm session");
-            sessions.remove(&chat_id);
+        if !evicted.is_empty() {
+            crate::runtime::shared().spawn_blocking(move || drop(evicted));
+        }
+    }
+
+    /// How soon the clock needs to tick again.
+    fn tick_interval(&self) -> Duration {
+        let counting = self.cores().iter().any(|core| {
+            core.has_pending_sends() || (core.view_attached() && core.snapshot().entries.is_empty())
+        }) || lock(&self.connectivity_tracker).awaiting_grace(now_ms());
+        if counting { TICK } else { idle_tick() }
+    }
+
+    /// Something started counting seconds (a send, a loading view, a
+    /// connectivity grace): bring the next tick forward if the clock is slow.
+    pub(crate) fn wake_ticker(&self) {
+        if !self.ticker_fast.swap(true, Ordering::AcqRel) {
+            self.ticker_wake.notify_one();
         }
     }
 
@@ -483,6 +545,11 @@ impl Client {
             return Err(ClientError::InvalidArgument("device_id is required".into()));
         }
         let events = EventPump::new(listener);
+        if !credentials.is_demo() {
+            // The app reports resumes itself (`on_foreground`); without this
+            // a task polls the clock every second to spot a suspend.
+            zeronium_sync::wake::use_os_wake_events();
+        }
         let (registry, store) = if credentials.is_demo() {
             let mut registry = RegistryDoc::new(config.device_id.clone());
             registry.set_local_only(true);
@@ -510,6 +577,9 @@ impl Client {
             path_online: AtomicBool::new(true),
             foreground: AtomicBool::new(true),
             synced: AtomicBool::new(false),
+            workspace_stale: AtomicBool::new(false),
+            ticker_wake: Arc::new(tokio::sync::Notify::new()),
+            ticker_fast: AtomicBool::new(true),
             harness_catalogs: Mutex::new(HashMap::new()),
             remote_terminals: Default::default(),
             terminals_wake: Arc::new(tokio::sync::Notify::new()),
@@ -547,20 +617,26 @@ impl Client {
         }
         let ticker = Arc::downgrade(&inner);
         let cancel = inner.cancel.clone();
+        let wake = inner.ticker_wake.clone();
         crate::runtime::shared().spawn(async move {
-            let mut interval = tokio::time::interval(TICK);
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut wait = TICK;
             loop {
                 tokio::select! {
                     _ = cancel.cancelled() => return,
-                    _ = interval.tick() => {}
+                    _ = tokio::time::sleep(wait) => {}
+                    _ = wake.notified() => {}
                 }
                 let Some(inner) = ticker.upgrade() else {
                     return;
                 };
                 if inner.foreground.load(Ordering::Acquire) {
                     inner.tick();
+                    wait = inner.tick_interval();
+                } else {
+                    // Backgrounded: nothing ticks until on_foreground wakes us.
+                    wait = Duration::from_secs(3600);
                 }
+                inner.ticker_fast.store(wait == TICK, Ordering::Release);
             }
         });
         Ok(Self { inner })
@@ -680,6 +756,9 @@ impl Client {
         };
         let id = chat.id.clone();
         self.inner.registry_write(|doc| doc.upsert_chat(&chat))?;
+        if let Some(live) = self.inner.live() {
+            live.note_local_chat(&id);
+        }
         Ok(id)
     }
 
@@ -705,6 +784,9 @@ impl Client {
         chat.room_gen = Some(2);
         let id = chat.id.clone();
         self.inner.registry_write(|doc| doc.upsert_chat(&chat))?;
+        if let Some(live) = self.inner.live() {
+            live.note_local_chat(&id);
+        }
         Ok(id)
     }
 
@@ -732,6 +814,9 @@ impl Client {
             Ok(chat) => {
                 if self.inner.workspace.chat(&chat.id).is_none() {
                     self.inner.registry_write(|doc| doc.upsert_chat(&chat))?;
+                    if let Some(live) = self.inner.live() {
+                        live.note_local_chat(&chat.id);
+                    }
                 }
                 Ok(chat.id)
             }
@@ -1083,9 +1168,11 @@ impl Client {
         if hydrated {
             core.set_hydrated();
         }
+        // The room (live doc sync) opens when a view attaches or something
+        // else needs the chat; until then it shows its saved copy.
         core.ensure_room(&self.inner);
         core.touch();
-        core.refresh();
+        core.refresh_now();
         if let Some(demo) = self.inner.demo() {
             demo.session_opened(&core);
         }
@@ -1392,14 +1479,19 @@ impl Client {
         self.inner.foreground.store(true, Ordering::Release);
         if !self.inner.is_demo() {
             zeronium_sync::wake::set_resting(false);
+            // iOS suspends the process instead of sleeping the machine: this
+            // is the "system resumed" signal backoffs wait on.
+            zeronium_sync::wake::notify_wake();
         }
         self.inner.terminals_wake.notify_waiters();
         if let Some(live) = self.inner.live() {
+            live.store.mark_running();
             live.kick();
             live.relay.clear_unsupported();
             self.inner.reconcile_change_request_watches();
         }
         self.inner.tick();
+        self.inner.ticker_wake.notify_one();
     }
 
     pub fn on_background(&self) {
@@ -1410,6 +1502,9 @@ impl Client {
             for core in self.inner.cores() {
                 core.flush();
             }
+            // Everything is saved: a kill while suspended isn't a crash, so
+            // the next launch skips the database check.
+            live.store.mark_clean();
         }
     }
 
@@ -1423,20 +1518,29 @@ impl Client {
         }
     }
 
+    /// Warm the first front-page chats from their saved copies so opening one
+    /// is instant. Local only: they don't sync until someone opens them, and
+    /// the loading happens off the caller's (main) thread.
     pub fn preload_sessions(&self) {
         let workspace = self.workspace();
         let front = &workspace.front;
-        let candidates = front
+        let ids: Vec<String> = front
             .pinned
             .iter()
             .chain(front.sections.iter().flat_map(|s| s.sessions.iter()))
             .chain(front.recent.iter())
-            .filter(|row| row.room_gen >= 2);
-        for row in candidates.take(PRELOAD_CAP) {
-            if self.inner.session_core(&row.id).is_none() {
-                let _ = self.open_session(&row.id);
+            .filter(|row| row.room_gen >= 2)
+            .take(PRELOAD_CAP)
+            .map(|row| row.id.clone())
+            .collect();
+        let client = self.clone();
+        crate::runtime::shared().spawn_blocking(move || {
+            for id in ids {
+                if client.inner.session_core(&id).is_none() {
+                    let _ = client.open_session(&id);
+                }
             }
-        }
+        });
     }
 
     pub fn open_session_ids(&self) -> Vec<String> {

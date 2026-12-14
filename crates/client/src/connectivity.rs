@@ -57,6 +57,14 @@ impl ConnectivityTracker {
         !self.degraded_since.is_empty()
     }
 
+    /// A degradation is still inside its grace: the state flips when it
+    /// ends, so the client's clock must tick until then.
+    pub fn awaiting_grace(&self, now: i64) -> bool {
+        self.degraded_since
+            .values()
+            .any(|since| now - since < DEGRADE_GRACE_MS)
+    }
+
     pub fn compute(&mut self, raw: &RawConnectivity, now: i64) -> Connectivity {
         let offline = self.graced("os", raw.path_offline, now);
         let registry_down = self.graced("registry", !raw.registry_connected, now);
