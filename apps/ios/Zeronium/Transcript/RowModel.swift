@@ -71,7 +71,7 @@ final class RowModel: @unchecked Sendable {
 
     private func drawRun(_ i: Int, _ line: CTLine, in ctx: CGContext, hairline: CGFloat) {
         let run = display.runs[i]
-        let color = Palette.color(run.color).cgColor
+        let color = Palette.cgColor(run.color)
         ctx.saveGState()
         ctx.setFillColor(color)
         ctx.translateBy(x: CGFloat(run.x), y: CGFloat(run.baseline))
@@ -93,7 +93,7 @@ final class RowModel: @unchecked Sendable {
         var origin = CGPoint.zero
         let scale = CGFloat(g.size) / Fonts.mathReferenceSize
         ctx.saveGState()
-        ctx.setFillColor(Palette.color(g.color).cgColor)
+        ctx.setFillColor(Palette.cgColor(g.color))
         ctx.translateBy(x: CGFloat(g.x), y: CGFloat(g.y))
         ctx.scaleBy(x: scale, y: -scale)
         ctx.textMatrix = .identity
@@ -169,7 +169,7 @@ final class RowModel: @unchecked Sendable {
                 case let .fresh(from): guard let start = b.start, start >= from else { continue }
                 }
                 let rect = CGRect(x: CGFloat(b.x), y: CGFloat(b.y), width: CGFloat(b.w), height: CGFloat(b.h))
-                let color = Palette.color(b.color).cgColor
+                let color = Palette.cgColor(b.color)
                 switch b.style {
                 case .fill:
                     let path = CGPath(roundedRect: rect, cornerWidth: CGFloat(b.radius), cornerHeight: CGFloat(b.radius), transform: nil)

@@ -37,6 +37,33 @@ enum Palette {
         UIColor { $0.userInterfaceStyle == .dark ? dark : light }
     }
 
+    private struct ResolvedKey: Hashable {
+        let role: ColorRole
+        let dark: Bool
+    }
+
+    private static let resolvedLock = NSLock()
+    nonisolated(unsafe) private static var resolved: [ResolvedKey: CGColor] = [:]
+
+    /// `color(role)` resolved for the current trait collection, cached: text
+    /// drawing asks for a colour per run per redraw, and most roles would
+    /// otherwise build a fresh dynamic UIColor each time.
+    static func cgColor(_ role: ColorRole) -> CGColor {
+        let traits = UITraitCollection.current
+        let key = ResolvedKey(role: role, dark: traits.userInterfaceStyle == .dark)
+        resolvedLock.lock()
+        if let hit = resolved[key] {
+            resolvedLock.unlock()
+            return hit
+        }
+        resolvedLock.unlock()
+        let cg = color(role).resolvedColor(with: traits).cgColor
+        resolvedLock.lock()
+        resolved[key] = cg
+        resolvedLock.unlock()
+        return cg
+    }
+
     static func color(_ role: ColorRole) -> UIColor {
         switch role {
         case .text: text

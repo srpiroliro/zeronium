@@ -35,6 +35,14 @@ final class VisualView: UIView {
                 self?.foreground = true
                 self?.updateAttachment()
             },
+            center.addObserver(forName: PowerPolicy.changed, object: nil, queue: .main) { [weak self] _ in
+                guard let self, self.attached, self.attachedCalm != PowerPolicy.calmNow else { return }
+                // Re-attach so the worker picks up the new motion setting
+                // (still frames under Low Power Mode, heat, or Reduce Motion).
+                self.session.detach()
+                self.attached = false
+                self.updateAttachment()
+            },
         ]
     }
 
@@ -48,18 +56,29 @@ final class VisualView: UIView {
         didSet { if active != oldValue { updateAttachment() } }
     }
 
+    /// Whether any of it is inside the transcript's visible bounds (not just
+    /// its overscan): the worker only runs, and animates, while it is.
+    var onScreen = true {
+        didSet { if onScreen != oldValue { updateAttachment() } }
+    }
+
+    private var attachedCalm: Bool?
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
         DispatchQueue.main.async { [weak self] in self?.updateAttachment() }
     }
 
     private func updateAttachment() {
-        let wanted = window != nil && active && foreground
+        let wanted = window != nil && active && onScreen && foreground
         guard wanted != attached else { return }
         attached = wanted
         if wanted {
-            session.attach(listener: sink, dark: traitCollection.userInterfaceStyle == .dark, reduceMotion: UIAccessibility.isReduceMotionEnabled)
+            let calm = PowerPolicy.calmNow
+            attachedCalm = calm
+            session.attach(listener: sink, dark: traitCollection.userInterfaceStyle == .dark, reduceMotion: calm)
         } else {
+            attachedCalm = nil
             session.detach()
         }
     }

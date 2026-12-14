@@ -80,10 +80,13 @@ final class AppModel {
     private var workspaceRevision: UInt64 = 0
     private var observers: [UUID: () -> Void] = [:]
     private var sessionObservers: [String: [UUID: () -> Void]] = [:]
+    private var composerObservers: [String: [UUID: () -> Void]] = [:]
     private var workspaceObservers: [UUID: () -> Void] = [:]
     private lazy var bridge = ListenerBridge(app: self)
     private var refreshScheduled = false
+    private var lastRefresh: CFTimeInterval = 0
     private var clock: Timer?
+    private var saverToken: AnyObject?
     private let path = NWPathMonitor()
     private var pathShape: String?
 
@@ -153,6 +156,9 @@ final class AppModel {
         } else {
             start(.peer)
         }
+        saverToken = PowerPolicy.shared.observeSaver { [weak self] on in
+            self?.client?.setEnergySaver(on: on)
+        }
     }
 
     static func demoOptions() -> DemoOptions {
@@ -199,16 +205,26 @@ final class AppModel {
         )
         do {
             client = try CoreClient(config: config, credentials: credentials, listener: bridge)
+            client?.setEnergySaver(on: PowerPolicy.shared.saver)
             refreshWorkspace()
             client?.preloadSessions()
-            clock?.invalidate()
-            clock = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.refreshWorkspace() }
+            startClock()
             return true
         } catch {
             NSLog("core start failed: \(error)")
             client = nil
             return false
         }
+    }
+
+    /// A slow safety-net refresh while the app is on screen (workspace
+    /// events do the real work); stopped in the background.
+    private func startClock() {
+        clock?.invalidate()
+        let timer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in self?.refreshWorkspace() }
+        timer.tolerance = 10
+        RunLoop.main.add(timer, forMode: .common)
+        clock = timer
     }
 
     static var deviceId: String {
@@ -260,22 +276,36 @@ final class AppModel {
         deliveryBackgroundTask = .invalid
     }
 
+    /// The delivery grace period is over (or there was none): let the core
+    /// rest until the app comes back.
+    private func settleInBackground() {
+        endDeliveryBackgroundTask()
+        guard UIApplication.shared.applicationState == .background else { return }
+        client?.onBackgroundIdle()
+    }
+
     func didEnterBackground() {
         endDeliveryBackgroundTask()
+        clock?.invalidate()
+        clock = nil
+        var delivering = false
         if client != nil, !isDemo,
            Date().timeIntervalSince(lastDeliveryActivity) < 120 || rows.values.contains(where: { $0.sendState == .sending || $0.sendState == .queued }) {
+            delivering = true
             deliveryBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Finish message delivery") { [weak self] in
-                self?.endDeliveryBackgroundTask()
+                self?.settleInBackground()
             }
-            let deadline = DispatchWorkItem { [weak self] in self?.endDeliveryBackgroundTask() }
+            let deadline = DispatchWorkItem { [weak self] in self?.settleInBackground() }
             deliveryBackgroundDeadline = deadline
             DispatchQueue.main.asyncAfter(deadline: .now() + 25, execute: deadline)
         }
         client?.onBackground()
+        if !delivering { client?.onBackgroundIdle() }
     }
     func willEnterForeground() {
         endDeliveryBackgroundTask()
         client?.onForeground()
+        if client != nil { startClock() }
         refreshWorkspace()
     }
 
@@ -315,10 +345,19 @@ final class AppModel {
         return Token { [weak self] in self?.workspaceObservers[id] = nil }
     }
 
+    /// Any change to a chat: its transcript or its composer state.
     func observeSession(_ chatId: String, _ handler: @escaping () -> Void) -> AnyObject {
         let id = UUID()
         sessionObservers[chatId, default: [:]][id] = handler
         return Token { [weak self] in self?.sessionObservers[chatId]?[id] = nil }
+    }
+
+    /// Composer state only (send state, queue, live status, questions): not
+    /// woken by every streamed transcript delta.
+    func observeComposer(_ chatId: String, _ handler: @escaping () -> Void) -> AnyObject {
+        let id = UUID()
+        composerObservers[chatId, default: [:]][id] = handler
+        return Token { [weak self] in self?.composerObservers[chatId]?[id] = nil }
     }
 
     fileprivate final class Token {
@@ -327,22 +366,35 @@ final class AppModel {
         deinit { cancel() }
     }
 
-    fileprivate func handle(_ event: ClientEvent) {
-        switch event {
-        case .workspaceChanged:
-            scheduleRefresh()
-        case let .sessionChanged(chatId, _), let .composerChanged(chatId, _):
-            sessionObservers[chatId]?.values.forEach { $0() }
-        case let .connectivityChanged(c):
+    fileprivate struct EventBatch {
+        var workspace = false
+        var sessions = Set<String>()
+        var composers = Set<String>()
+        var connectivity: Connectivity?
+    }
+
+    fileprivate func handle(_ batch: EventBatch) {
+        if let c = batch.connectivity {
             connectivity = c
             observers.values.forEach { $0() }
         }
+        if batch.workspace { scheduleRefresh() }
+        for chatId in batch.sessions.union(batch.composers) {
+            sessionObservers[chatId]?.values.forEach { $0() }
+        }
+        for chatId in batch.composers {
+            composerObservers[chatId]?.values.forEach { $0() }
+        }
     }
 
+    /// Workspace events refresh at most four times a second (once a second
+    /// under the energy saver); the first one after a quiet spell is immediate.
     private func scheduleRefresh() {
         guard !refreshScheduled else { return }
         refreshScheduled = true
-        DispatchQueue.main.async { [weak self] in
+        let gap: CFTimeInterval = PowerPolicy.saverNow ? 1 : 0.25
+        let wait = max(0, lastRefresh + gap - CACurrentMediaTime())
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
             self?.refreshScheduled = false
             self?.refreshWorkspace()
         }
@@ -352,7 +404,9 @@ final class AppModel {
 
     private func refreshWorkspace() {
         guard let client else { return }
+        lastRefresh = CACurrentMediaTime()
         let ws = client.workspace()
+        let revisionChanged = ws.revision != workspaceRevision
         workspaceRevision = ws.revision
         var all: [String: SessionRow] = [:]
         func vm(_ r: SessionRow) -> SessionRowVM {
@@ -393,7 +447,8 @@ final class AppModel {
         frontPage = page
         archived = archivedVMs
         if changed { observers.values.forEach { $0() } }
-        workspaceObservers.values.forEach { $0() }
+        // Open transcripts re-lay out on these; skip it when nothing moved.
+        if changed || revisionChanged { workspaceObservers.values.forEach { $0() } }
         sweepIdle(pinsReady: ws.pinsReady)
     }
 
@@ -829,13 +884,45 @@ extension StagedImage {
     var outgoing: OutgoingAttachment { OutgoingAttachment(name: name, mimeType: "image/jpeg", data: data) }
 }
 
+/// Collects core events and hands them to the main thread in batches: one
+/// main-queue hop per batch, each chat named once, at most ten batches a
+/// second (four under the energy saver).
 private final class ListenerBridge: ClientListener, @unchecked Sendable {
     weak var app: AppModel?
+    private let lock = NSLock()
+    private var batch = AppModel.EventBatch()
+    private var scheduled = false
+    private var lastDrain: CFTimeInterval = 0
 
     init(app: AppModel) { self.app = app }
 
     func onEvent(event: ClientEvent) {
-        DispatchQueue.main.async { [weak self] in self?.app?.handle(event) }
+        lock.lock()
+        switch event {
+        case .workspaceChanged: batch.workspace = true
+        case let .sessionChanged(chatId, _): batch.sessions.insert(chatId)
+        case let .composerChanged(chatId, _): batch.composers.insert(chatId)
+        case let .connectivityChanged(c): batch.connectivity = c
+        }
+        guard !scheduled else {
+            lock.unlock()
+            return
+        }
+        scheduled = true
+        let gap: CFTimeInterval = PowerPolicy.saverNow ? 0.25 : 0.1
+        let wait = max(0, lastDrain + gap - CACurrentMediaTime())
+        lock.unlock()
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.drain() }
+    }
+
+    private func drain() {
+        lock.lock()
+        let ready = batch
+        batch = AppModel.EventBatch()
+        scheduled = false
+        lastDrain = CACurrentMediaTime()
+        lock.unlock()
+        app?.handle(ready)
     }
 }
 

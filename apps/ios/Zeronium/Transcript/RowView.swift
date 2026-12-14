@@ -112,16 +112,22 @@ final class RowView: UIView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    /// Rows taller than this skip the streaming fade: it draws the row twice
+    /// per applied frame (settled text, plus the fresh tail fading in), which
+    /// grows with the row while a long block streams.
+    private static let fadeMaxHeight: CGFloat = 480
+
     func configure(_ model: RowModel, kind: RowKind) {
         let previous = self.model?.display
-        let grew = previous.map { $0.key == model.display.key && model.display.text.hasPrefix($0.text) && model.display.text.count > $0.text.count } ?? false
+        let d = model.display
+        let fades = CGFloat(d.height) <= Self.fadeMaxHeight && !PowerPolicy.calmNow
+        let grew = fades && (previous.map { $0.key == d.key && d.text.utf8.count > $0.text.utf8.count && d.text.hasPrefix($0.text) } ?? false)
         let veilFrom = grew ? UInt32((previous?.text ?? "").utf16.count) : 0
         self.model = model
         self.kind = kind
-        let d = model.display
         let bounds = CGRect(x: 0, y: 0, width: CGFloat(d.width), height: CGFloat(d.height))
         canvas.frame = bounds
-        if grew, !UIAccessibility.isReduceMotionEnabled {
+        if grew {
             canvas.pass = .settled(veilFrom: veilFrom)
             fresh.frame = bounds
             fresh.pass = .fresh(veilFrom: veilFrom)
@@ -475,6 +481,7 @@ final class WorkingIndicatorView: UIView {
         guard window != nil else { return }
         tick()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+        timer?.tolerance = 0.2
     }
 
     override func layoutSubviews() {

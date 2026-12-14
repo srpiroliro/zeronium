@@ -202,7 +202,10 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         companionTokens = [
             app.observeSession(chatId) { [weak self] in self?.scheduleCompanionSync() },
             app.observe { [weak self] in self?.scheduleCompanionSync() },
-            app.observeWorkspace { [weak self] in self?.engine.workspaceChanged() },
+            app.observeWorkspace { [weak self] in
+                guard let self else { return }
+                if self.covered { self.workspaceDue = true } else { self.engine.workspaceChanged() }
+            },
             app.terminals.observe { [weak self] chat in
                 guard let self, chat == self.chatId else { return }
                 self.scheduleCompanionSync()
@@ -231,18 +234,58 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private var parentId: String? { app.row(chatId)?.parentChatId }
 
     private var companionSyncScheduled = false
+    private var companionSyncDue = false
+    private var lastCompanionSync: CFTimeInterval = 0
+    /// Another screen is pushed or presented full screen over this one.
+    private var covered = false
+    private var workspaceDue = false
 
+    /// Companion counts (subagents, side chats, terminals) refresh at most
+    /// once a second while a reply streams (every two under the energy
+    /// saver), and not at all while the chat is covered.
     private func scheduleCompanionSync() {
+        if covered {
+            companionSyncDue = true
+            return
+        }
         guard !companionSyncScheduled else { return }
         companionSyncScheduled = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+        let gap: CFTimeInterval = PowerPolicy.saverNow ? 2 : 1
+        let wait = max(0.25, lastCompanionSync + gap - CACurrentMediaTime())
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
             guard let self else { return }
             self.companionSyncScheduled = false
+            if self.covered {
+                self.companionSyncDue = true
+                return
+            }
             self.syncCompanions()
         }
     }
 
+    /// Stop laying out and applying frames while covered; the newest frame
+    /// lands when the chat shows again.
+    private func setCovered(_ value: Bool) {
+        guard covered != value, !tornDown else { return }
+        covered = value
+        relay.paused = value
+        if value {
+            source.pause()
+            return
+        }
+        source.reattach()
+        if workspaceDue {
+            workspaceDue = false
+            engine.workspaceChanged()
+        }
+        if companionSyncDue {
+            companionSyncDue = false
+            syncCompanions()
+        }
+    }
+
     private func syncCompanions(animated: Bool = true) {
+        lastCompanionSync = CACurrentMediaTime()
         let agents = app.sessionSubagents(chatId)
         let tabs = app.terminals.tabs(for: chatId)
         let sides = parentId == nil ? app.sideChats(of: chatId).count : 0
@@ -339,7 +382,11 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        if hasAppeared { source.reattach() }
+        if covered {
+            setCovered(false)
+        } else if hasAppeared {
+            source.reattach()
+        }
     }
 
     private var hasAppeared = false
@@ -500,7 +547,13 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         app.openChatIds.remove(chatId)
-        if relocating || navigationController?.viewControllers.contains(self) == true { return }
+        if relocating { return }
+        if navigationController?.viewControllers.contains(self) == true {
+            // Still in the stack: something was pushed (or presented full
+            // screen) over this chat.
+            setCovered(true)
+            return
+        }
         if isMovingFromParent || navigationController == nil { teardown() }
     }
 
@@ -912,6 +965,7 @@ final class StatusPill: UIControl {
             }
             render()
             timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in render() }
+            timer?.tolerance = 0.2
         case .sending:
             grid.kind = .trailer
             label.text = "Sending to host…"
