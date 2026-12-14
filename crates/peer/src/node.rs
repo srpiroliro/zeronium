@@ -271,6 +271,9 @@ struct NodeInner {
     mdns: Mutex<Option<MdnsService>>,
     generation_seq: AtomicU64,
     stop: CancellationToken,
+    /// The runtime the node was started on. Sync entry points (FFI callers on the iOS main
+    /// thread, for one) spawn here, since `tokio::spawn` panics outside a runtime.
+    rt: tokio::runtime::Handle,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -349,6 +352,7 @@ impl PeerNode {
                 mdns: Mutex::new(None),
                 generation_seq: AtomicU64::new(1),
                 stop: CancellationToken::new(),
+                rt: tokio::runtime::Handle::current(),
             }),
         };
 
@@ -685,7 +689,7 @@ impl PeerNode {
         let node = self.clone();
         let device_id = device_id.to_string();
         let chat_id = chat_id.to_string();
-        tokio::spawn(async move {
+        self.inner.rt.spawn(async move {
             let _ = node.send_ctrl(&device_id, CtrlMessage::WakeDoc { chat_id }).await;
         });
     }
@@ -698,7 +702,7 @@ impl PeerNode {
             .filter(|l| !l.conn.is_closed())
             .map(|l| l.ctrl_tx.clone())
             .collect();
-        tokio::spawn(async move {
+        self.inner.rt.spawn(async move {
             for tx in senders {
                 let _ = tx
                     .send(CtrlMessage::PreviewCatalog {
@@ -756,7 +760,7 @@ impl PeerNode {
     /// and immediately wakes every peer supervisor to reconnect or probe faster routes.
     pub fn notify_network_changed(&self) {
         let node = self.clone();
-        tokio::spawn(async move {
+        self.inner.rt.spawn(async move {
             node.refresh_local_routes().await;
             let handles: Vec<(Arc<Notify>, Arc<Mutex<HashMap<String, RouteHealth>>>)> =
                 lock(&node.inner.supervisors)
@@ -1627,7 +1631,7 @@ impl PeerNode {
 
         let node = self.clone();
         let peer_id = device_id.to_string();
-        tokio::spawn(async move {
+        self.inner.rt.spawn(async move {
             node.run_peer_supervisor(peer_id, wake, stop, health).await;
         });
     }
@@ -3151,6 +3155,35 @@ async fn bind_listeners(
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// The iOS app calls these from its main thread, outside any Tokio runtime
+    /// (TestFlight 1.0.2 (2) crashed on launch in `notify_network_changed`).
+    #[test]
+    fn sync_entry_points_work_outside_a_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = PeerNodeConfig::new(dir.path().into(), "ios-1".into(), "iPhone".into(), "ios".into());
+        cfg.listen_addr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        cfg.port = 0;
+        cfg.enable_discovery = false;
+        cfg.enable_lan_pairing = false;
+
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let node = rt.block_on(PeerNode::start(cfg)).unwrap();
+
+        std::thread::spawn({
+            let node = node.clone();
+            move || {
+                assert!(tokio::runtime::Handle::try_current().is_err());
+                node.notify_network_changed();
+                node.publish_local_previews(Vec::new());
+                node.send_wake_doc("dev-b", "chat-1");
+            }
+        })
+        .join()
+        .expect("sync PeerNode entry points must not panic outside a runtime");
+
+        node.shutdown();
+    }
 
     #[tokio::test]
     async fn pair_and_exchange_multiplexed_streams_over_quic() {
