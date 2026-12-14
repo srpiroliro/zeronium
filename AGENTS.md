@@ -45,3 +45,21 @@ Before designing any non-trivial feature, protocol, transport, or UX flow from s
 - **Available repo skills** (source in `.agents/skills/`, symlinked to `.claude/`, `.codex/`, `.cursor/`, `.gemini/`):
   - `prior-art-research` — Study external ADEs/projects, compare multiple solutions, and persist findings to `docs/zeronium/comparisons/`.
   - `upstream-sync` — Analyze, triage, and selectively integrate upstream changes from `zeronsh/zeron` while protecting `docs/zeronium/differences.md`.
+
+## 5. Apple Developer Seat (iOS releases, TestFlight, App Store Connect)
+
+A persistent `seatbox` desktop seat is signed in to the Apple Developer account that owns the iOS app (`io.github.srpiroliro.zeronium`, App Store Connect app `6846422597`). **Always use this seat** for anything in developer.apple.com or App Store Connect that needs a browser: TestFlight testers and feedback, certificates/identifiers/profiles, membership, app settings. Do it yourself through the seat rather than asking the person to do it, and don't sign in anywhere else or start another seat for this account. Don't create new API keys or certificates when the existing ones work: the release key is already on `imperium` (below).
+
+- **Where:** seat `zeronium` (project `zeronium`) on the device `empire`, run by the `seatbox` MCP server (load the `seatbox` skill first). Its viewer is served over Tailscale HTTPS at `https://empire.tail1fdcd6.ts.net:6911/`; get the full link with its token from `seat_url` (seat `zeronium`). Never write the token into files, commits, or messages to anyone but the person.
+- **How:** `seat_acquire(seat="zeronium", project="zeronium")` → drive it (screenshot → act → `computer_wait` → screenshot) → always `seat_release` when done. If it's stopped, `seat_start` it; stopping and starting keep the sign-in.
+- **Never destroy, recreate, or reset this seat.** It is `"protected": true` in `~/.seatbox/seats/zeronium/seat.json`, so `seat_destroy` refuses it even with `force`; never edit that flag or delete the seat's folder. Don't commit it into a Golden Base either (that would sign every future seat into this account).
+- **Sign-in and 2FA belong to the person.** No Apple password is stored anywhere. If Apple asks for a password, a 2FA code, or a CAPTCHA, stop and give the person the viewer link so they can do it themselves.
+- **Prefer the API for data:** read-only App Store Connect data (builds, TestFlight crash logs via `betaFeedbackCrashSubmissions/{id}/crashLog`) is faster through the App Store Connect API key used by `scripts/ios/release-testflight.sh` (`.env.local` in `~/Projects/zeronium` on `imperium`). Use the seat for what the API can't do.
+
+## 6. Every Mobile Update Ships to TestFlight
+
+Any change that alters the shipped iOS app ends with an internal TestFlight upload, so the phone always runs what was just built. That means anything under `apps/ios/` other than the test targets, plus any crate the iOS core links (`cargo tree -p zeronium-mobile`: `mobile`, `client`, `peer`, `proto`, `doc`, `sync`, `rpc`, …). Changes that touch only tests or docs don't need an upload.
+
+- **When:** after the change is merged into `main`, upload from `main`'s tip. If the person wants to try a branch on the phone before merging, upload that branch merged with `main` (the bundle ID and release script live on `main`; older branches still say `sh.zeronium.ios` and won't find the app).
+- **How:** on `imperium` (macOS, Xcode), run `scripts/ios/release-testflight.sh internal` from a checkout of exactly the commit you ship, with the `AC_API_*` variables from `~/Projects/zeronium/.env.local` (that checkout tracks GitHub; for an unpushed commit, send a `git bundle` to a scratch clone and `source ~/Projects/zeronium/.env.local` there). From another device use `run_command` with `"background": true` and poll `command_output`; an archive, upload and Apple's processing take about 10–20 minutes. The script picks the next build number, waits for `VALID`, and prints the TestFlight link. The Internal Testers group gets every build automatically.
+- **Report** the version, build number and link to the person. Upload for external testing (beta review) only when asked. If the upload can't run (imperium offline, Apple wants a sign-in), say so; never skip it silently.
