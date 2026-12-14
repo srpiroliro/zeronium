@@ -16,11 +16,12 @@ final class FrameRelay: LayoutListener, @unchecked Sendable {
     private let apply: @MainActor () -> Void
     private var observers: [NSObjectProtocol] = []
 
-    /// Frames per second while streaming: smooth enough to read along,
-    /// a third of the display rate.
-    static let rate: Double = 20
+    /// Frames per second while streaming: enough to read along. Each applied
+    /// frame is one redraw of the screen (the glass composer re-blurs what
+    /// scrolled under it), so this is the streaming energy budget.
+    static let rate: Double = 12
     /// Under Low Power Mode, heat, or an inactive app.
-    static let saverRate: Double = 8
+    static let saverRate: Double = 5
 
     init(apply: @escaping @MainActor () -> Void) {
         self.apply = apply

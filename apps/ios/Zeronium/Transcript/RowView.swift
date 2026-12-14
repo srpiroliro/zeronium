@@ -112,15 +112,19 @@ final class RowView: UIView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    /// Rows taller than this skip the streaming fade: it draws the row twice
-    /// per applied frame (settled text, plus the fresh tail fading in), which
-    /// grows with the row while a long block streams.
+    /// The streaming veil (each new tail fading in) draws the row twice per
+    /// applied frame and keeps the screen redrawing for its whole fade, so a
+    /// streaming reply never let the render server rest. Off: streamed text
+    /// lands with the frame, new rows still fade in once (TranscriptListView).
+    static var streamingVeil = false
+
+    /// Rows taller than this skip the streaming fade even when it's on.
     private static let fadeMaxHeight: CGFloat = 480
 
     func configure(_ model: RowModel, kind: RowKind) {
         let previous = self.model?.display
         let d = model.display
-        let fades = CGFloat(d.height) <= Self.fadeMaxHeight && !PowerPolicy.calmNow
+        let fades = Self.streamingVeil && CGFloat(d.height) <= Self.fadeMaxHeight && !PowerPolicy.calmNow
         let grew = fades && (previous.map { $0.key == d.key && d.text.utf8.count > $0.text.utf8.count && d.text.hasPrefix($0.text) } ?? false)
         let veilFrom = grew ? UInt32((previous?.text ?? "").utf16.count) : 0
         self.model = model

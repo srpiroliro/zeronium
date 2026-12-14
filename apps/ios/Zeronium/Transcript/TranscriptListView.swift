@@ -559,21 +559,17 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
     /// Keep the newest line in view while a reply streams in.
     ///
     /// A glide that's already running (the jump button, the runway after a
-    /// send) keeps tracking the bottom itself. Otherwise Core Animation eases
-    /// the offset in the render server, so following a streaming reply costs
-    /// one layout pass per applied frame rather than one per display frame.
+    /// send) keeps tracking the bottom itself. Otherwise the offset moves with
+    /// the applied frame and isn't animated: an ease outlasting the gap
+    /// between frames kept the screen redrawing at 30 fps for a whole reply,
+    /// where a step costs one redraw per applied frame.
     private func followBottom() {
         guard spring == nil else { return }
         let target = maxOffsetY
         guard abs(target - contentOffset.y) > 0.5 else { return }
         if runwayHeight != nil, !PowerPolicy.calmNow, window != nil { return startSpring() }
-        guard window != nil, !PowerPolicy.calmNow else {
-            contentOffset.y = target
-            return
-        }
-        UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction, .preferredFramesPerSecond30]) {
-            self.contentOffset.y = target
-        }
+        dropFollowAnimation()
+        contentOffset.y = target
     }
 
     private func dropFollowAnimation() {

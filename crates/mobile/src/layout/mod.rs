@@ -538,11 +538,12 @@ struct HeightMemo {
     seen: u64,
 }
 
-/// The shortest gap between layout passes while a reply streams: about 20
-/// passes a second, 6–7 when the phone is saving energy. Swift can't paint
-/// faster than it gets frames, and every pass costs a frame on both sides.
+/// The shortest gap between layout passes while a reply streams: about 12
+/// passes a second, 5 when the phone is saving energy — the rate Swift
+/// applies frames at (`FrameRelay`), so no pass is laid out only to be
+/// dropped. Every pass costs a frame on both sides.
 pub(crate) fn stream_interval() -> std::time::Duration {
-    zeronium_client::energy::pick(std::time::Duration::from_millis(50), std::time::Duration::from_millis(150))
+    zeronium_client::energy::pick(std::time::Duration::from_millis(80), std::time::Duration::from_millis(200))
 }
 
 /// Whether a pass produced exactly the frame Swift already has: the same

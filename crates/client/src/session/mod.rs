@@ -52,11 +52,12 @@ const RESYNC_RETRY: Duration = Duration::from_millis(400);
 
 /// The pace of push-driven refreshes. Each refresh decodes the changed
 /// entries and rebuilds the snapshot every consumer diffs, so a viewed chat
-/// streaming a reply refreshes at ~15 Hz (5 Hz when saving energy) rather
-/// than per token; the first change after a quiet spell is immediate.
+/// streaming a reply refreshes at ~12 Hz (5 Hz when saving energy) — the
+/// rate the iOS transcript paints at — rather than per token; the first
+/// change after a quiet spell is immediate.
 fn refresh_frame(viewed: bool) -> Duration {
     if viewed {
-        crate::energy::pick(Duration::from_millis(66), Duration::from_millis(200))
+        crate::energy::pick(Duration::from_millis(80), Duration::from_millis(200))
     } else {
         crate::energy::pick(Duration::from_millis(250), Duration::from_millis(500))
     }
