@@ -503,7 +503,18 @@ pub(crate) fn learn_labels(harness: &str, models: &[ModelInfo]) {
             map.insert((harness.to_owned(), m.id.clone()), m.label.clone());
         }
     }
+    drop(map);
+    if let Ok(mut memo) = MODEL_LABELS.write() {
+        memo.clear();
+    }
 }
+
+/// `model_label` answers, which only change when labels are learned. The
+/// workspace view asks once per chat on every derive, and each answer
+/// rebuilt the harness's whole fallback catalog.
+static MODEL_LABELS: std::sync::LazyLock<
+    std::sync::RwLock<std::collections::HashMap<(String, String), String>>,
+> = std::sync::LazyLock::new(Default::default);
 
 fn learned_label(harness: &str, model_id: &str) -> Option<String> {
     let map = LEARNED_LABELS.read().ok()?;
@@ -515,6 +526,18 @@ fn learned_label(harness: &str, model_id: &str) -> Option<String> {
 }
 
 pub fn model_label(harness: &str, model_id: &str) -> String {
+    let key = (harness.to_owned(), model_id.to_owned());
+    if let Some(hit) = MODEL_LABELS.read().ok().and_then(|memo| memo.get(&key).cloned()) {
+        return hit;
+    }
+    let label = compute_model_label(harness, model_id);
+    if let Ok(mut memo) = MODEL_LABELS.write() {
+        memo.insert(key, label.clone());
+    }
+    label
+}
+
+fn compute_model_label(harness: &str, model_id: &str) -> String {
     let catalog = fallback_models(harness);
     if let Some(found) = catalog
         .iter()

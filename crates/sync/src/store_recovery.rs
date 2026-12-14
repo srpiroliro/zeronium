@@ -32,6 +32,14 @@ pub fn marker_path(store: &Path) -> PathBuf {
     name.into()
 }
 
+/// Present while a client that defers its integrity check is active; left
+/// behind by a crash. See `DocsStore::open_deferring_check`.
+pub fn running_marker_path(store: &Path) -> PathBuf {
+    let mut name = store.as_os_str().to_owned();
+    name.push(".running");
+    name.into()
+}
+
 pub fn request_check(store: &Path) {
     let _ = std::fs::write(marker_path(store), b"corruption reported while running\n");
 }

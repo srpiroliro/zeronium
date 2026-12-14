@@ -22,6 +22,7 @@ use zeronium_preview::mux::BoxIo;
 use zeronium_term_link::remote::Direct;
 
 use crate::client::ClientInner;
+use crate::live::doc_sync::DocSync;
 use crate::live::persister::Persister;
 use crate::{lock, now_ms};
 
@@ -112,6 +113,7 @@ struct RegisteredDoc {
     persister: Arc<Persister>,
     on_applied: Arc<dyn Fn() + Send + Sync>,
     on_status: Arc<dyn Fn() + Send + Sync>,
+    sync: Arc<DocSync>,
 }
 
 pub(crate) struct ClientPeerMesh {
@@ -279,6 +281,7 @@ impl ClientPeerMesh {
         self.node.shutdown();
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn register_doc(
         self: &Arc<Self>,
         host_device: String,
@@ -287,6 +290,7 @@ impl ClientPeerMesh {
         persister: Arc<Persister>,
         on_applied: Arc<dyn Fn() + Send + Sync>,
         on_status: Arc<dyn Fn() + Send + Sync>,
+        sync: Arc<DocSync>,
     ) {
         {
             let mut map = lock(&self.registered_docs);
@@ -298,14 +302,33 @@ impl ClientPeerMesh {
                     persister,
                     on_applied,
                     on_status,
+                    sync,
                 },
             );
         }
+        // A stream still running belongs to an earlier registration (its doc,
+        // persister and callbacks): replace it, or the new doc never syncs.
+        self.cancel_doc_streams(&chat_id);
         self.ensure_doc_sync(&host_device, &chat_id);
     }
 
     pub(crate) fn unregister_doc(&self, chat_id: &str) {
         lock(&self.registered_docs).remove(chat_id);
+        self.cancel_doc_streams(chat_id);
+    }
+
+    /// Restart a registered doc's stream: the new handshake returns the
+    /// host's version vector, which confirms (or re-sends) local writes.
+    pub(crate) fn resync_doc(self: &Arc<Self>, chat_id: &str) {
+        let host = lock(&self.registered_docs)
+            .get(chat_id)
+            .map(|d| d.host_device.clone());
+        let Some(host) = host else { return };
+        self.cancel_doc_streams(chat_id);
+        self.ensure_doc_sync(&host, chat_id);
+    }
+
+    fn cancel_doc_streams(&self, chat_id: &str) {
         let mut streams = lock(&self.doc_streams);
         let keys: Vec<(String, String)> = streams
             .keys()
@@ -319,19 +342,26 @@ impl ClientPeerMesh {
         }
     }
 
-    pub(crate) fn mark_doc_dirty(&self, chat_id: &str, urgent: bool) {
-        if let Some(reg) = lock(&self.registered_docs).get(chat_id) {
-            reg.persister.dirty(urgent);
-        }
+    #[cfg(test)]
+    pub(crate) fn registered_doc_count(&self) -> usize {
+        lock(&self.registered_docs).len()
     }
 
-    pub(crate) fn flush_doc(&self, chat_id: &str) {
-        let persister = lock(&self.registered_docs)
-            .get(chat_id)
-            .map(|r| r.persister.clone());
-        if let Some(persister) = persister {
-            persister.flush();
-        }
+    /// Stand in for a doc stream that is still running.
+    #[cfg(test)]
+    pub(crate) fn fake_doc_stream(&self, host_device: &str, chat_id: &str) -> CancellationToken {
+        let token = self.stop.child_token();
+        let id = self.stream_gen.fetch_add(1, Ordering::Relaxed);
+        lock(&self.doc_streams).insert(
+            (host_device.to_owned(), chat_id.to_owned()),
+            (id, token.clone()),
+        );
+        token
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_doc_registered(&self, chat_id: &str) -> bool {
+        lock(&self.registered_docs).contains_key(chat_id)
     }
 
     pub(crate) fn ensure_doc_sync(self: &Arc<Self>, host_device: &str, chat_id: &str) {
@@ -689,10 +719,11 @@ impl ClientPeerMesh {
                     d.persister.clone(),
                     d.on_applied.clone(),
                     d.on_status.clone(),
+                    d.sync.clone(),
                 )
             })
         };
-        let Some((doc, persister, on_applied, on_status)) = reg else {
+        let Some((doc, persister, on_applied, on_status, sync)) = reg else {
             return;
         };
 
@@ -755,6 +786,7 @@ impl ClientPeerMesh {
                             let Ok(vv) = loro::VersionVector::decode(&bytes[1..]) else {
                                 break;
                             };
+                            sync.confirm(&vv);
                             match peer_vv.as_mut() {
                                 Some(existing) => existing.merge(&vv),
                                 None => peer_vv = Some(vv),
@@ -775,6 +807,7 @@ impl ClientPeerMesh {
                             let Ok(sender_vv) = loro::VersionVector::decode(&bytes[5..5 + vv_len]) else {
                                 break;
                             };
+                            sync.confirm(&sender_vv);
                             match peer_vv.as_mut() {
                                 Some(existing) => existing.merge(&sender_vv),
                                 None => peer_vv = Some(sender_vv),

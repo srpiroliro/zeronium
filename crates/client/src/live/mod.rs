@@ -1,9 +1,10 @@
+pub(crate) mod doc_sync;
 pub(crate) mod escort;
 pub(crate) mod peer;
 pub(crate) mod persister;
 pub(crate) mod relay;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -17,7 +18,13 @@ use crate::client::ClientInner;
 use crate::error::{ClientError, Result};
 use crate::{lock, now_ms};
 
-const REGISTRY_SAVE_DEBOUNCE: Duration = Duration::from_secs(1);
+/// The registry snapshot is a full export of every row. Remote rows change
+/// constantly (session heartbeats, previews), so batch them; backgrounding
+/// and shutdown flush, and chats created here are saved before their first
+/// command (`ensure_chat_saved`).
+fn registry_save_debounce() -> Duration {
+    crate::energy::pick(Duration::from_secs(5), Duration::from_secs(10))
+}
 const OFFLINE_PARK: Duration = Duration::from_secs(30);
 
 pub(crate) async fn wait_backoff(cancel: &CancellationToken, wait: Duration) -> bool {
@@ -55,6 +62,8 @@ pub(crate) struct LiveBackend {
     registry_save: Arc<Notify>,
     registry_save_gate: Mutex<()>,
     registry_dirty: Arc<AtomicBool>,
+    /// Chats created on this device whose registry row isn't saved yet.
+    unsaved_chats: Mutex<HashSet<String>>,
     pub(crate) relay: relay::Relay,
     pub(crate) peer_mesh: Arc<peer::ClientPeerMesh>,
     pub(crate) escorts: escort::Escorts,
@@ -67,7 +76,10 @@ impl LiveBackend {
         device_id: &str,
     ) -> Result<(DocsStore, RegistryDoc)> {
         std::fs::create_dir_all(data_dir).map_err(|e| ClientError::Storage(e.to_string()))?;
-        let store = DocsStore::open(data_dir).map_err(|e| ClientError::Storage(e.to_string()))?;
+        // The integrity check runs later, off this (main) thread, and only
+        // after a run that didn't end cleanly (`LiveBackend::start`).
+        let store = DocsStore::open_deferring_check(data_dir)
+            .map_err(|e| ClientError::Storage(e.to_string()))?;
         let registry = match store.load_snapshot(REGISTRY_DOC_ID) {
             Ok(Some(bytes)) => RegistryDoc::from_bytes(&bytes, device_id).unwrap_or_else(|err| {
                 tracing::warn!(error = %err, "registry snapshot unreadable; starting fresh");
@@ -92,6 +104,7 @@ impl LiveBackend {
             registry_save: Arc::new(Notify::new()),
             registry_save_gate: Mutex::new(()),
             registry_dirty: Arc::new(AtomicBool::new(false)),
+            unsaved_chats: Mutex::new(HashSet::new()),
             cancel: inner.cancel.child_token(),
         })
     }
@@ -99,6 +112,31 @@ impl LiveBackend {
     pub(crate) fn start(&self, inner: &Arc<ClientInner>) {
         self.spawn_registry_saver(inner);
         self.escorts.respawn(inner);
+        if self.store.previous_run_unclean() {
+            let store = self.store.clone();
+            crate::runtime::shared().spawn_blocking(move || {
+                if let Some(reason) = store.background_check() {
+                    tracing::error!(%reason, "docs store damaged; it is rebuilt on the next launch");
+                }
+            });
+        }
+    }
+
+    /// A chat was created here: its row must be saved before its doc is.
+    pub(crate) fn note_local_chat(&self, chat_id: &str) {
+        lock(&self.unsaved_chats).insert(chat_id.to_owned());
+    }
+
+    /// Save the registry now if `chat_id` was created here and isn't saved
+    /// yet; otherwise nothing (the debounced saver handles the rest).
+    pub(crate) fn ensure_chat_saved(&self, inner: &ClientInner, chat_id: &str) -> Result<()> {
+        if !lock(&self.unsaved_chats).contains(chat_id) {
+            return Ok(());
+        }
+        self.registry_dirty.store(false, Ordering::Release);
+        self.persist_registry(inner).inspect_err(|_| {
+            self.registry_dirty.store(true, Ordering::Release);
+        })
     }
 
     pub(crate) fn peer_mesh(&self) -> &Arc<peer::ClientPeerMesh> {
@@ -152,10 +190,16 @@ impl LiveBackend {
 
     pub(crate) fn persist_registry(&self, inner: &ClientInner) -> Result<()> {
         let _gate = lock(&self.registry_save_gate);
+        let covered: Vec<String> = lock(&self.unsaved_chats).iter().cloned().collect();
         let bytes = inner.workspace.mutate(|doc| doc.to_bytes())?;
         self.store
             .save_snapshot(REGISTRY_DOC_ID, &bytes)
-            .map_err(|err| ClientError::Storage(err.to_string()))
+            .map_err(|err| ClientError::Storage(err.to_string()))?;
+        let mut unsaved = lock(&self.unsaved_chats);
+        for chat_id in covered {
+            unsaved.remove(&chat_id);
+        }
+        Ok(())
     }
 
     pub(crate) fn flush_registry(&self, inner: &ClientInner) {
@@ -178,7 +222,7 @@ impl LiveBackend {
                 }
                 tokio::select! {
                     _ = cancel.cancelled() => {}
-                    _ = tokio::time::sleep(REGISTRY_SAVE_DEBOUNCE) => {}
+                    _ = tokio::time::sleep(registry_save_debounce()) => {}
                 }
                 let Some(inner) = weak.upgrade() else { return };
                 let weak_inner = Arc::downgrade(&inner);
