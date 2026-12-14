@@ -748,13 +748,13 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         let banner: SessionChrome.Banner = editingQueueId != nil ? .editing : c.banner
         let changes = {
             let asking = c.questions != nil
-            self.questions.isHidden = !asking
-            self.composer.isHidden = asking
+            self.questions.setHiddenIfChanged(!asking)
+            self.composer.setHiddenIfChanged(asking)
             if let q = c.questions { self.questions.configure(q.items) }
-            self.queue.isHidden = c.queue.isEmpty || asking
+            self.queue.setHiddenIfChanged(c.queue.isEmpty || asking)
             self.queue.configure(c.queue)
-            self.pill.isHidden = banner == .none
-            self.pill.superview?.isHidden = banner == .none && self.strip.state.isEmpty
+            self.pill.setHiddenIfChanged(banner == .none)
+            self.pill.superview?.setHiddenIfChanged(banner == .none && self.strip.state.isEmpty)
             self.pill.banner = banner
             self.bottom.layoutIfNeeded()
             self.view.layoutIfNeeded()
@@ -1009,5 +1009,14 @@ enum Drafts {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         all[chatId] = trimmed.isEmpty ? nil : text
         UserDefaults.standard.set(all, forKey: key)
+    }
+}
+
+private extension UIView {
+    /// A stack view counts each `isHidden = true` set inside an animation block, even on a view
+    /// that is already hidden, and a later single `false` then leaves it hidden (the queue panel
+    /// never showed after the "Sending…" pill had come and gone). Only write real changes.
+    func setHiddenIfChanged(_ hidden: Bool) {
+        if isHidden != hidden { isHidden = hidden }
     }
 }
