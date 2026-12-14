@@ -135,7 +135,7 @@ final class RowView: UIView {
             fresh.isHidden = false
             fresh.layer.removeAllAnimations()
             fresh.alpha = 0
-            UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+            UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .allowUserInteraction, .preferredFramesPerSecond30]) {
                 self.fresh.alpha = 1
             } completion: { [weak self] done in
                 guard done, let self, self.model === model else { return }
