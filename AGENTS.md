@@ -45,3 +45,13 @@ Before designing any non-trivial feature, protocol, transport, or UX flow from s
 - **Available repo skills** (source in `.agents/skills/`, symlinked to `.claude/`, `.codex/`, `.cursor/`, `.gemini/`):
   - `prior-art-research` — Study external ADEs/projects, compare multiple solutions, and persist findings to `docs/zeronium/comparisons/`.
   - `upstream-sync` — Analyze, triage, and selectively integrate upstream changes from `zeronsh/zeron` while protecting `docs/zeronium/differences.md`.
+
+## 5. Apple Developer Seat (iOS releases, TestFlight, App Store Connect)
+
+A persistent `seatbox` desktop seat is signed in to the Apple Developer account that owns the iOS app (`io.github.srpiroliro.zeronium`, App Store Connect app `6846422597`). Use it for anything in developer.apple.com or App Store Connect that needs a browser: TestFlight testers and feedback, certificates/identifiers/profiles, membership, app settings.
+
+- **Where:** seat `zeronium` (project `zeronium`) on the device `empire`, run by the `seatbox` MCP server (load the `seatbox` skill first). Its viewer is served over Tailscale HTTPS at `https://empire.tail1fdcd6.ts.net:6911/`; get the full link with its token from `seat_url` (seat `zeronium`). Never write the token into files, commits, or messages to anyone but the person.
+- **How:** `seat_acquire(seat="zeronium", project="zeronium")` → drive it (screenshot → act → `computer_wait` → screenshot) → always `seat_release` when done. If it's stopped, `seat_start` it; stopping and starting keep the sign-in.
+- **Never destroy, recreate, or reset this seat.** It is `"protected": true` in `~/.seatbox/seats/zeronium/seat.json`, so `seat_destroy` refuses it even with `force`; never edit that flag or delete the seat's folder. Don't commit it into a Golden Base either (that would sign every future seat into this account).
+- **Sign-in and 2FA belong to the person.** No Apple password is stored anywhere. If Apple asks for a password, a 2FA code, or a CAPTCHA, stop and give the person the viewer link so they can do it themselves.
+- **Prefer the API for data:** read-only App Store Connect data (builds, TestFlight crash logs via `betaFeedbackCrashSubmissions/{id}/crashLog`) is faster through the App Store Connect API key used by `scripts/ios/release-testflight.sh` (`.env.local` in `~/Projects/zeronium` on `imperium`). Use the seat for what the API can't do.
