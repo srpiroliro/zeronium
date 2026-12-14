@@ -278,13 +278,33 @@ final class AppModel {
 
     /// The delivery grace period is over (or there was none): let the core
     /// rest until the app comes back.
-    private func settleInBackground() {
+    @MainActor private func settleInBackground() {
         endDeliveryBackgroundTask()
+        restWhenQuiet()
+    }
+
+    private var voiceRestToken: AnyObject?
+
+    /// `onBackgroundIdle` pauses the peer mesh (every link closed until
+    /// `onForeground`), so it waits while a voice call is live in the
+    /// background (it needs its host) and runs once the call ends.
+    @MainActor private func restWhenQuiet() {
         guard UIApplication.shared.applicationState == .background else { return }
+        if voice.live {
+            voiceRestToken = voice.observe { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, !self.voice.live else { return }
+                    self.voiceRestToken = nil
+                    self.restWhenQuiet()
+                }
+            }
+            return
+        }
+        voiceRestToken = nil
         client?.onBackgroundIdle()
     }
 
-    func didEnterBackground() {
+    @MainActor func didEnterBackground() {
         endDeliveryBackgroundTask()
         clock?.invalidate()
         clock = nil
@@ -293,16 +313,19 @@ final class AppModel {
            Date().timeIntervalSince(lastDeliveryActivity) < 120 || rows.values.contains(where: { $0.sendState == .sending || $0.sendState == .queued }) {
             delivering = true
             deliveryBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Finish message delivery") { [weak self] in
-                self?.settleInBackground()
+                MainActor.assumeIsolated { self?.settleInBackground() }
             }
-            let deadline = DispatchWorkItem { [weak self] in self?.settleInBackground() }
+            let deadline = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated { self?.settleInBackground() }
+            }
             deliveryBackgroundDeadline = deadline
             DispatchQueue.main.asyncAfter(deadline: .now() + 25, execute: deadline)
         }
         client?.onBackground()
-        if !delivering { client?.onBackgroundIdle() }
+        if !delivering { restWhenQuiet() }
     }
-    func willEnterForeground() {
+    @MainActor func willEnterForeground() {
+        voiceRestToken = nil
         endDeliveryBackgroundTask()
         client?.onForeground()
         if client != nil { startClock() }
