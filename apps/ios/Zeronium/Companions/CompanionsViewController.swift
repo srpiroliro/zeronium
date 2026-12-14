@@ -154,6 +154,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         app.client?.warmDirect(chatId: chatId)
         ticker?.invalidate()
         ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+        ticker?.tolerance = 0.2
         if let section = initialSection {
             initialSection = nil
             if let path = dataSource.indexPath(for: .header(section)) {

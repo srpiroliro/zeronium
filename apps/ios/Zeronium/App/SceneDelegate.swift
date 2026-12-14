@@ -146,6 +146,14 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         return true
     }
 
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        PowerPolicy.shared.setActive(true)
+    }
+
+    func sceneWillResignActive(_ scene: UIScene) {
+        PowerPolicy.shared.setActive(false)
+    }
+
     func sceneDidEnterBackground(_ scene: UIScene) {
         app.didEnterBackground()
     }

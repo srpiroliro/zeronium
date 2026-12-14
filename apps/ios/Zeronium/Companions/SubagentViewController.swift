@@ -82,7 +82,7 @@ final class SubagentViewController: UIViewController {
                 engine.setVisualSource(client: client, deviceId: host, pixelScale: Float(max(2, traitCollection.displayScale)))
             }
         }
-        sessionToken = app.observeSession(rootChatId) { [weak self] in self?.syncStatus() }
+        sessionToken = app.observeSession(rootChatId) { [weak self] in self?.scheduleSyncStatus() }
         syncStatus()
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
             guard let self, !self.seenRows else { return }
@@ -127,16 +127,43 @@ final class SubagentViewController: UIViewController {
         bar.configure(.unavailable, model: nil, since: nil)
     }
 
+    private var syncScheduled = false
+
+    /// The root chat changes with every streamed delta; its subagent's status
+    /// needs a look at most once a second.
+    private func scheduleSyncStatus() {
+        guard !syncScheduled else { return }
+        syncScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + (PowerPolicy.saverNow ? 2 : 1)) { [weak self] in
+            self?.syncScheduled = false
+            self?.syncStatus()
+        }
+    }
+
+    private struct ShownStatus: Equatable {
+        var state: SubagentStatusBar.State
+        var model: String?
+        var since: Date?
+    }
+
+    private var shownStatus: ShownStatus?
+
     private func syncStatus() {
         let spawn = app.sessionSubagents(rootChatId).first { $0.docId == docId }
+        let next: ShownStatus
         if let spawn {
             running = spawn.state == .running
             let since = Date(timeIntervalSince1970: Double(spawn.startedAtMs) / 1000)
             let model = [spawn.model.map(SubagentFormat.model), spawn.kind].compactMap { $0 }.joined(separator: " · ")
-            bar.configure(spawn.state == .running ? .working : spawn.state == .failed ? .failed : .done, model: model.isEmpty ? nil : model, since: since)
-            navigationItem.subtitle = ["Subagent", model.isEmpty ? nil : model].compactMap { $0 }.joined(separator: " · ")
+            next = ShownStatus(state: spawn.state == .running ? .working : spawn.state == .failed ? .failed : .done, model: model.isEmpty ? nil : model, since: since)
         } else {
-            bar.configure(running ? .working : .done, model: nil, since: nil)
+            next = ShownStatus(state: running ? .working : .done, model: nil, since: nil)
+        }
+        guard next != shownStatus else { return }
+        shownStatus = next
+        bar.configure(next.state, model: next.model, since: next.since)
+        if spawn != nil {
+            navigationItem.subtitle = ["Subagent", next.model].compactMap { $0 }.joined(separator: " · ")
         }
     }
 
@@ -217,7 +244,10 @@ final class SubagentStatusBar: UIView {
         case .working:
             glyph.kind = .trailer
             render()
-            timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.render() }
+            let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.render() }
+            t.tolerance = 0.2
+            RunLoop.main.add(t, forMode: .common)
+            timer = t
         case .done:
             glyph.kind = .check(StatusTone.done)
             label.text = "Finished"
