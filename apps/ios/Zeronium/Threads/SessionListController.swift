@@ -117,7 +117,13 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         let refresh = UIRefreshControl()
         refresh.addAction(UIAction { [weak self, weak refresh] _ in
             guard let self else { return refresh?.endRefreshing() ?? () }
-            self.app.refresh { refresh?.endRefreshing() }
+            self.holdingReloads = true
+            self.app.refresh { [weak self, weak refresh] in
+                CATransaction.begin()
+                CATransaction.setCompletionBlock { self?.refreshSettled() }
+                refresh?.endRefreshing()
+                CATransaction.commit()
+            }
         }, for: .valueChanged)
         refresh.accessibilityIdentifier = "pull-to-refresh"
         collectionView.refreshControl = refresh
@@ -125,7 +131,34 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
 
     func buildSections() -> [(id: String, header: String?, folders: [FolderRowVM], sessions: [SessionRowVM])] { [] }
 
+    // Pull-to-refresh: a list update or row resize landing while the control's
+    // inset collapses (any chat working is enough) can strand the list ~60 pt
+    // short of rest with the large title folded away. Hold updates until the
+    // control has settled, then put the list back where the pull started.
+    private var holdingReloads = false
+    private var reloadHeld = false
+    private var restBeforePull: CGFloat?
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        let rest = -scrollView.adjustedContentInset.top
+        restBeforePull = abs(scrollView.contentOffset.y - rest) < 1 ? rest : nil
+    }
+
+    private func refreshSettled() {
+        holdingReloads = false
+        if let rest = restBeforePull, let list = collectionView,
+           !list.isDragging, !list.isDecelerating, list.contentOffset.y > rest + 1 {
+            list.setContentOffset(CGPoint(x: list.contentOffset.x, y: rest), animated: true)
+        }
+        restBeforePull = nil
+        if reloadHeld {
+            reloadHeld = false
+            reload(animated: true)
+        }
+    }
+
     func reload(animated: Bool) {
+        if holdingReloads { reloadHeld = true; return }
         let sections = buildSections()
         var snapshot = NSDiffableDataSourceSnapshot<String, Item>()
         var nextSessions: [String: SessionRowVM] = [:]
