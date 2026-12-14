@@ -136,6 +136,69 @@ struct State {
     scroll_frac: f32,
     wheel_remainder: f32,
     expiry: u64,
+    /// The host's number for the last output chunk on the screen.
+    applied_seq: u64,
+    /// Detached and kept for a later attach: output still in flight from the
+    /// old link is dropped, and the next link starts after `applied_seq`.
+    parked: bool,
+    /// Just (re)connected: the next chunk tells whether the host still had
+    /// everything after `applied_seq`.
+    fresh: bool,
+}
+
+impl State {
+    fn new(cols: u16, rows: u16) -> Self {
+        Self {
+            emu: Emulator::new(cols, rows),
+            predictor: Predictor::default(),
+            phase: TerminalPhase::Connecting,
+            direct: false,
+            scroll_frac: 0.0,
+            wheel_remainder: 0.0,
+            expiry: 0,
+            applied_seq: 0,
+            parked: false,
+            fresh: true,
+        }
+    }
+}
+
+/// Terminals detached from their view, kept (screen, scrollback and the
+/// host's sequence number) so showing one again only fetches what it missed
+/// instead of replaying the host's whole buffer into a fresh emulator. A
+/// hidden terminal holds no connection and parses nothing.
+struct Parked {
+    key: (String, String),
+    state: Arc<Mutex<State>>,
+    revision: Arc<AtomicU64>,
+    at: Instant,
+}
+
+static PARKED: Mutex<Vec<Parked>> = Mutex::new(Vec::new());
+const PARKED_MAX: usize = 4;
+const PARKED_FOR: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+fn parked() -> std::sync::MutexGuard<'static, Vec<Parked>> {
+    PARKED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn park(entry: Parked) {
+    let mut all = parked();
+    all.retain(|p| p.key != entry.key && p.at.elapsed() < PARKED_FOR);
+    all.push(entry);
+    let extra = all.len().saturating_sub(PARKED_MAX);
+    all.drain(..extra);
+}
+
+fn unpark(key: &(String, String)) -> Option<Parked> {
+    let mut all = parked();
+    all.retain(|p| p.at.elapsed() < PARKED_FOR);
+    let i = all.iter().position(|p| &p.key == key)?;
+    Some(all.remove(i))
+}
+
+fn park_key(info: &TerminalRef) -> (String, String) {
+    (info.device_id.clone(), info.id.clone())
 }
 
 impl State {
@@ -152,6 +215,7 @@ pub struct TerminalSession {
     listener: Arc<dyn TerminalListener>,
     revision: Arc<AtomicU64>,
     dark: AtomicBool,
+    closed: AtomicBool,
 }
 
 struct Sink {
@@ -167,7 +231,51 @@ fn lock(state: &Mutex<State>) -> std::sync::MutexGuard<'_, State> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+impl Sink {
+    fn feed(&self, s: &mut State, bytes: &[u8]) -> (bool, Option<Instant>) {
+        let answers = s.emu.feed(bytes);
+        let State { emu, predictor, .. } = s;
+        predictor.output(emu, Instant::now());
+        let bell = s.emu.take_bell();
+        let sync_deadline = s.emu.sync_deadline();
+        s.phase = TerminalPhase::Live;
+        if !answers.is_empty()
+            && let Some(replies) = self
+                .replies
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+        {
+            replies.write(answers);
+        }
+        (bell, sync_deadline)
+    }
+}
+
 impl zc::TerminalSink for Sink {
+    fn output(&self, seq: u64, bytes: Vec<u8>) {
+        let Some(state) = self.state.upgrade() else {
+            return;
+        };
+        let (bell, sync_deadline) = {
+            let mut s = lock(&state);
+            if s.parked || seq <= s.applied_seq {
+                return;
+            }
+            if std::mem::take(&mut s.fresh) && s.applied_seq > 0 && seq > s.applied_seq + 1 {
+                // The host no longer has what this screen missed: start the
+                // screen over from what it kept, as a fresh attach would.
+                let (cols, rows) = (s.emu.cols() as u16, s.emu.rows() as u16);
+                s.emu = Emulator::new(cols, rows);
+                s.predictor.reset();
+                s.scroll_frac = 0.0;
+            }
+            s.applied_seq = seq;
+            self.feed(&mut s, &bytes)
+        };
+        self.after(bell, sync_deadline);
+    }
+
     fn update(&self, update: zc::TerminalUpdate) {
         let Some(state) = self.state.upgrade() else {
             return;
@@ -177,24 +285,16 @@ impl zc::TerminalSink for Sink {
         {
             let mut s = lock(&state);
             match update {
-                zc::TerminalUpdate::Connected => s.phase = TerminalPhase::Live,
+                zc::TerminalUpdate::Connected => {
+                    s.phase = TerminalPhase::Live;
+                    s.fresh = true;
+                }
                 zc::TerminalUpdate::Path(path) => s.direct = path == zc::TerminalPath::Direct,
                 zc::TerminalUpdate::Output(bytes) => {
-                    let answers = s.emu.feed(&bytes);
-                    let State { emu, predictor, .. } = &mut *s;
-                    predictor.output(emu, Instant::now());
-                    bell = s.emu.take_bell();
-                    sync_deadline = s.emu.sync_deadline();
-                    s.phase = TerminalPhase::Live;
-                    if !answers.is_empty()
-                        && let Some(replies) = self
-                            .replies
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .as_ref()
-                    {
-                        replies.write(answers);
+                    if s.parked {
+                        return;
                     }
+                    (bell, sync_deadline) = self.feed(&mut s, &bytes);
                 }
                 zc::TerminalUpdate::Exited { code, signal } => {
                     s.predictor.reset();
@@ -206,6 +306,12 @@ impl zc::TerminalSink for Sink {
                 zc::TerminalUpdate::Gone => s.phase = TerminalPhase::Gone,
             }
         }
+        self.after(bell, sync_deadline);
+    }
+}
+
+impl Sink {
+    fn after(&self, bell: bool, sync_deadline: Option<Instant>) {
         if bell {
             self.listener.bell();
         }
@@ -325,16 +431,43 @@ impl TerminalSession {
         rows: u16,
         listener: Arc<dyn TerminalListener>,
     ) -> Arc<Self> {
-        let state = Arc::new(Mutex::new(State {
-            emu: Emulator::new(cols, rows),
-            predictor: Predictor::default(),
-            phase: TerminalPhase::Connecting,
-            direct: false,
-            scroll_frac: 0.0,
-            wheel_remainder: 0.0,
-            expiry: 0,
-        }));
-        let revision = Arc::new(AtomicU64::new(1));
+        let state = Arc::new(Mutex::new(State::new(cols, rows)));
+        Self::connect(client, info, state, Arc::new(AtomicU64::new(1)), listener)
+    }
+
+    /// Shows a parked terminal again: its screen as it was, then only the
+    /// output it missed (or, if the host no longer has all of it, the screen
+    /// starts over from what the host kept).
+    fn resume(
+        client: &zc::Client,
+        info: zc::TerminalInfo,
+        cols: u16,
+        rows: u16,
+        parked: Parked,
+        listener: Arc<dyn TerminalListener>,
+    ) -> Arc<Self> {
+        {
+            let mut s = lock(&parked.state);
+            s.parked = false;
+            s.fresh = true;
+            s.phase = TerminalPhase::Connecting;
+            if s.emu.cols() != cols as usize || s.emu.rows() != rows as usize {
+                s.emu.resize(cols, rows);
+                s.predictor.reset();
+            }
+        }
+        parked.revision.fetch_add(1, Ordering::AcqRel);
+        Self::connect(client, info, parked.state, parked.revision, listener)
+    }
+
+    fn connect(
+        client: &zc::Client,
+        info: zc::TerminalInfo,
+        state: Arc<Mutex<State>>,
+        revision: Arc<AtomicU64>,
+        listener: Arc<dyn TerminalListener>,
+    ) -> Arc<Self> {
+        let after_seq = lock(&state).applied_seq;
         let sink = Arc::new(Sink {
             state: Arc::downgrade(&state),
             listener: listener.clone(),
@@ -342,7 +475,7 @@ impl TerminalSession {
             replies: Mutex::new(None),
         });
         let host_replies = info.host_replies;
-        let link = client.attach_terminal(info.clone(), 0, sink.clone());
+        let link = client.attach_terminal(info.clone(), after_seq, sink.clone());
         if !host_replies {
             *sink
                 .replies
@@ -356,6 +489,7 @@ impl TerminalSession {
             listener,
             revision,
             dark: AtomicBool::new(true),
+            closed: AtomicBool::new(false),
         })
     }
 
@@ -674,6 +808,8 @@ impl TerminalSession {
     }
 
     pub fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        unpark(&park_key(&self.info));
         if let Some(link) = self
             .link
             .lock()
@@ -684,11 +820,35 @@ impl TerminalSession {
         }
     }
 
+    /// Lets go of the terminal's connection: nothing more arrives or gets
+    /// parsed. Unless it was closed or has ended, its screen is kept for a
+    /// while, so attaching it again (`attach_terminal`) only fetches what it
+    /// missed.
     pub fn detach(&self) {
-        self.link
+        let Some(link) = self
+            .link
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+            .take()
+        else {
+            return;
+        };
+        let keep = {
+            let mut s = lock(&self.state);
+            let ended = matches!(s.phase, TerminalPhase::Exited { .. } | TerminalPhase::Gone);
+            let keep = !ended && !self.closed.load(Ordering::Acquire);
+            s.parked = keep;
+            keep
+        };
+        drop(link);
+        if keep {
+            park(Parked {
+                key: park_key(&self.info),
+                state: self.state.clone(),
+                revision: self.revision.clone(),
+                at: Instant::now(),
+            });
+        }
     }
 }
 
@@ -710,6 +870,8 @@ impl CoreClient {
         Ok(TerminalSession::start(&client, info, cols, rows, listener))
     }
 
+    /// Attaches a terminal's view. One detached a little while ago comes
+    /// back with its screen and only fetches the output it missed.
     pub fn attach_terminal(
         &self,
         terminal: TerminalRef,
@@ -717,13 +879,102 @@ impl CoreClient {
         rows: u16,
         listener: Arc<dyn TerminalListener>,
     ) -> Arc<TerminalSession> {
-        TerminalSession::start(&self.client, terminal.into(), cols, rows, listener)
+        match unpark(&park_key(&terminal)) {
+            Some(parked) => TerminalSession::resume(&self.client, terminal.into(), cols, rows, parked, listener),
+            None => TerminalSession::start(&self.client, terminal.into(), cols, rows, listener),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Ticks(AtomicU64);
+    impl TerminalListener for Ticks {
+        fn changed(&self) {
+            self.0.fetch_add(1, Ordering::AcqRel);
+        }
+        fn bell(&self) {}
+    }
+
+    fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !f() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "timed out waiting for {what}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_reconnect_past_the_hosts_buffer_starts_the_screen_over() {
+        use zc::TerminalSink;
+        let state = Arc::new(Mutex::new(State::new(20, 3)));
+        let sink = Sink {
+            state: Arc::downgrade(&state),
+            listener: Arc::new(Ticks(AtomicU64::new(0))),
+            revision: Arc::new(AtomicU64::new(1)),
+            replies: Mutex::new(None),
+        };
+        sink.output(1, b"old".to_vec());
+        sink.output(2, b" line".to_vec());
+        sink.output(2, b" dup".to_vec());
+        assert_eq!(lock(&state).emu.text(true).trim(), "old line", "a chunk seen twice is applied once");
+
+        sink.update(zc::TerminalUpdate::Connected);
+        sink.output(3, b"!".to_vec());
+        assert_eq!(lock(&state).emu.text(true).trim(), "old line!", "no gap: carry on");
+
+        sink.update(zc::TerminalUpdate::Connected);
+        sink.output(9, b"kept".to_vec());
+        assert_eq!(lock(&state).emu.text(true).trim(), "kept", "a gap: only what the host kept");
+
+        lock(&state).parked = true;
+        sink.output(10, b" late".to_vec());
+        assert_eq!(lock(&state).applied_seq, 9, "a parked screen takes nothing in");
+    }
+
+    #[test]
+    fn a_detached_terminal_comes_back_with_its_screen_and_only_what_it_missed() {
+        let dir = std::env::temp_dir().join(format!("zeronium-terminal-park-{}", std::process::id()));
+        let mut config = zc::ClientConfig::new(&dir);
+        config.device_id = "terminal-test".into();
+        let client = zc::Client::new(
+            config,
+            zc::Credentials::Demo(Default::default()),
+            Arc::new(zc::events::NullListener),
+        )
+        .unwrap();
+        let core = CoreClient { client: client.clone() };
+        let opener = client.clone();
+        let info: TerminalRef = zc::runtime::shared()
+            .block_on(async move { opener.open_terminal("chat-veil", 80, 24).await })
+            .unwrap()
+            .into();
+        let first = core.attach_terminal(info.clone(), 80, 24, Arc::new(Ticks(AtomicU64::new(0))));
+        wait_for("the prompt", || first.text(true).contains("❯"));
+        first.type_text("echo before\r".into(), KeyModifiers::default());
+        wait_for("its output", || first.text(true).matches("before").count() >= 2);
+        assert!(lock(&first.state).applied_seq > 0);
+
+        first.detach();
+        struct Ignore;
+        impl zc::TerminalSink for Ignore {
+            fn update(&self, _: zc::TerminalUpdate) {}
+        }
+        let elsewhere = client.attach_terminal(info.clone().into(), 0, Arc::new(Ignore));
+        elsewhere.write(b"echo while hidden\r".to_vec());
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!first.text(true).contains("while hidden"), "a parked screen parses nothing");
+        drop(elsewhere);
+
+        let back = core.attach_terminal(info, 80, 24, Arc::new(Ticks(AtomicU64::new(0))));
+        assert!(back.text(true).contains("before"), "the screen comes back at once");
+        wait_for("what it missed", || back.text(true).contains("while hidden"));
+        assert_eq!(back.text(true).matches("echo before").count(), 1, "nothing is replayed twice");
+        back.close();
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn rows_become_styled_runs() {

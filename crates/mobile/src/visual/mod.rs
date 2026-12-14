@@ -673,9 +673,7 @@ impl Worker {
     /// to handle instead). Holding the port's lock while checking the queue
     /// means nothing can be sent between the check and the leaving.
     fn retire(&mut self) -> Option<Vec<Cmd>> {
-        let Some(port) = self.port.upgrade() else {
-            return None;
-        };
+        let port = self.port.upgrade()?;
         let mut tx = port.tx.lock().unwrap();
         let queued: Vec<Cmd> = self.rx.try_iter().collect();
         if queued.is_empty() {
