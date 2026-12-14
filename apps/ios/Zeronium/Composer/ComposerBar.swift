@@ -181,10 +181,8 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         content.addSubview(micButton)
         voiceStrip.translatesAutoresizingMaskIntoConstraints = false
         voiceStrip.alpha = 0
-        voiceStrip.isUserInteractionEnabled = false
         voiceStrip.onCancel = { [weak self] in self?.voiceNotes?.cancel() }
         voiceStrip.level = { [weak self] in self?.voiceNotes?.level ?? 0 }
-        content.addSubview(voiceStrip)
 
         let c = Self.control
         textHeight = textView.heightAnchor.constraint(equalToConstant: Self.compactHeight)
@@ -225,11 +223,6 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             micButton.widthAnchor.constraint(equalToConstant: c),
             micButton.heightAnchor.constraint(equalToConstant: c),
             micButton.centerYAnchor.constraint(equalTo: actionButton.centerYAnchor),
-
-            voiceStrip.leadingAnchor.constraint(equalTo: attachButton.leadingAnchor),
-            voiceStrip.trailingAnchor.constraint(equalTo: micButton.leadingAnchor, constant: -8),
-            voiceStrip.centerYAnchor.constraint(equalTo: micButton.centerYAnchor),
-            voiceStrip.heightAnchor.constraint(equalToConstant: c),
 
             chipScroll.leadingAnchor.constraint(equalTo: attachButton.trailingAnchor, constant: 8),
             chipScroll.trailingAnchor.constraint(equalTo: micButton.leadingAnchor, constant: -8),
@@ -665,12 +658,34 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         voiceState = state
         voiceStrip.show(state)
         refreshMic()
-        let change = { self.applyVoiceChrome() }
-        if wasActive != voiceActive, window != nil, !PowerPolicy.calmNow {
-            UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: change)
-        } else {
-            change()
+        // The strip is in the view tree only while a note is in progress, so
+        // nothing (VoiceOver, UI automation) can reach it when idle.
+        if voiceActive { mountStrip() }
+        let settle = { [weak self] in
+            guard let self, !self.voiceActive else { return }
+            self.voiceStrip.removeFromSuperview()
         }
+        if wasActive != voiceActive, window != nil, !PowerPolicy.calmNow {
+            UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.applyVoiceChrome()
+            } completion: { _ in settle() }
+        } else {
+            applyVoiceChrome()
+            settle()
+        }
+    }
+
+    private func mountStrip() {
+        guard voiceStrip.superview == nil else { return }
+        let content = glass.contentView
+        content.addSubview(voiceStrip)
+        NSLayoutConstraint.activate([
+            voiceStrip.leadingAnchor.constraint(equalTo: attachButton.leadingAnchor),
+            voiceStrip.trailingAnchor.constraint(equalTo: micButton.leadingAnchor, constant: -8),
+            voiceStrip.centerYAnchor.constraint(equalTo: micButton.centerYAnchor),
+            voiceStrip.heightAnchor.constraint(equalToConstant: Self.control),
+        ])
+        content.layoutIfNeeded()
     }
 
     /// While a note records or transcribes, the strip takes the row the
@@ -678,9 +693,9 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     private func applyVoiceChrome() {
         let active = voiceActive
         voiceStrip.alpha = active ? 1 : 0
-        voiceStrip.isUserInteractionEnabled = active
         attachButton.alpha = active ? 0 : 1
         attachButton.isUserInteractionEnabled = !active
+        attachButton.accessibilityElementsHidden = active
         chipScroll.alpha = isCard && !active ? 1 : 0
         chipScroll.isUserInteractionEnabled = !active
         let hideText = active && !isCard

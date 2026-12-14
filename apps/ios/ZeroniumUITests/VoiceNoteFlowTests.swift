@@ -39,6 +39,8 @@ final class VoiceNoteFlowTests: XCTestCase {
         let mic = app.buttons["composer-mic"]
         XCTAssertTrue(mic.waitForExistence(timeout: 15))
         XCTAssertEqual(mic.label, "Record a voice note")
+        let stray = app.buttons["voice-note-cancel"]
+        XCTAssertFalse(stray.exists, "no strip before recording: \(stray.exists ? stray.debugDescription : "")")
         snapshot(app, "voice-note-idle")
 
         startRecording(app)
@@ -50,6 +52,7 @@ final class VoiceNoteFlowTests: XCTestCase {
         expectation(for: gone, evaluatedWith: mic)
         waitForExpectations(timeout: 3)
         XCTAssertFalse(app.alerts.firstMatch.exists, "discarding says nothing")
+        XCTAssertFalse(app.buttons["voice-note-cancel"].exists, "the hidden strip isn't reachable by VoiceOver")
         XCTAssertTrue(app.textViews["composer-input"].isHittable, "the composer is back")
     }
 
