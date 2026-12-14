@@ -207,12 +207,22 @@ pub fn classify_host(host: &str) -> RouteKind {
 }
 
 /// Per-route runtime failure tracking for exponential silent-route backoff & flap cooldown.
+///
+/// Two independent timers: `backoff_until` (the route failed; skip it when dialing) and
+/// `probe_after` (the route works but was not faster than the active link; skip it when
+/// probing for a better route, but keep it as a failover candidate).
 #[derive(Debug, Default, Clone)]
 pub struct RouteHealth {
     pub failures: u32,
     pub backoff_until: Option<Instant>,
     pub last_rtt_ms: Option<u32>,
+    pub not_faster: u32,
+    pub probe_after: Option<Instant>,
 }
+
+/// First "probe succeeded but not faster" deferral; doubles per repeat up to the cap.
+pub const PROBE_DEFER_BASE: Duration = Duration::from_secs(60);
+pub const PROBE_DEFER_MAX: Duration = Duration::from_secs(600);
 
 impl RouteHealth {
     pub fn record_failure(&mut self, now: Instant) {
@@ -227,13 +237,29 @@ impl RouteHealth {
         self.last_rtt_ms = Some(rtt_ms);
     }
 
+    /// The route connected but did not beat the active link: don't probe it again for a
+    /// while (60 s, doubling to 10 min). Dialing it on failover is unaffected.
+    pub fn defer_probe(&mut self, now: Instant) {
+        let step = PROBE_DEFER_BASE.saturating_mul(1u32 << self.not_faster.min(4));
+        self.not_faster = self.not_faster.saturating_add(1);
+        self.probe_after = Some(now + step.min(PROBE_DEFER_MAX));
+    }
+
+    pub fn probe_deferred(&self, now: Instant) -> bool {
+        self.probe_after.is_some_and(|until| until > now)
+    }
+
     pub fn is_cooled_down(&self, now: Instant) -> bool {
         self.backoff_until.is_some_and(|until| until > now)
     }
 
+    /// Network changed (or the person asked to retry): every route gets a fresh chance,
+    /// both for dialing and for probing.
     pub fn reset_backoff(&mut self) {
         self.failures = 0;
         self.backoff_until = None;
+        self.not_faster = 0;
+        self.probe_after = None;
     }
 }
 
