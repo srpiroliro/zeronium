@@ -66,6 +66,11 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     private let placeholderLabel = UILabel()
     private let attachButton = UIButton(type: .system)
     private let actionButton = UIButton(type: .system)
+    private let micButton = UIButton(type: .system)
+    private let voiceStrip = VoiceNoteStrip()
+    /// Created on the first mic tap; nothing voice-related exists before.
+    private var voiceNotes: VoiceNoteController?
+    private var voiceState: VoiceNoteController.State = .idle
     private let thumbs = UIStackView()
     private let thumbsScroll = FadingScrollView()
     private let toolbar = UIView()
@@ -170,6 +175,17 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         actionButton.setContentHuggingPriority(.required, for: .horizontal)
         content.addSubview(actionButton)
 
+        micButton.translatesAutoresizingMaskIntoConstraints = false
+        micButton.accessibilityIdentifier = "composer-mic"
+        micButton.addAction(UIAction { [weak self] _ in self?.micTapped() }, for: .touchUpInside)
+        content.addSubview(micButton)
+        voiceStrip.translatesAutoresizingMaskIntoConstraints = false
+        voiceStrip.alpha = 0
+        voiceStrip.isUserInteractionEnabled = false
+        voiceStrip.onCancel = { [weak self] in self?.voiceNotes?.cancel() }
+        voiceStrip.level = { [weak self] in self?.voiceNotes?.level ?? 0 }
+        content.addSubview(voiceStrip)
+
         let c = Self.control
         textHeight = textView.heightAnchor.constraint(equalToConstant: Self.compactHeight)
         thumbsHeight = thumbsScroll.heightAnchor.constraint(equalToConstant: 0)
@@ -206,9 +222,17 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             attachButton.heightAnchor.constraint(equalToConstant: c),
             actionButton.heightAnchor.constraint(equalToConstant: c),
             actionButton.widthAnchor.constraint(greaterThanOrEqualToConstant: c),
+            micButton.widthAnchor.constraint(equalToConstant: c),
+            micButton.heightAnchor.constraint(equalToConstant: c),
+            micButton.centerYAnchor.constraint(equalTo: actionButton.centerYAnchor),
+
+            voiceStrip.leadingAnchor.constraint(equalTo: attachButton.leadingAnchor),
+            voiceStrip.trailingAnchor.constraint(equalTo: micButton.leadingAnchor, constant: -8),
+            voiceStrip.centerYAnchor.constraint(equalTo: micButton.centerYAnchor),
+            voiceStrip.heightAnchor.constraint(equalToConstant: c),
 
             chipScroll.leadingAnchor.constraint(equalTo: attachButton.trailingAnchor, constant: 8),
-            chipScroll.trailingAnchor.constraint(equalTo: actionButton.leadingAnchor, constant: -8),
+            chipScroll.trailingAnchor.constraint(equalTo: micButton.leadingAnchor, constant: -8),
             chipScroll.centerYAnchor.constraint(equalTo: toolbar.centerYAnchor),
             chipScroll.heightAnchor.constraint(equalToConstant: c),
             chipStrip.topAnchor.constraint(equalTo: chipScroll.contentLayoutGuide.topAnchor),
@@ -222,14 +246,16 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             attachButton.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -8),
             actionButton.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -8),
             actionButton.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -8),
+            micButton.trailingAnchor.constraint(equalTo: actionButton.leadingAnchor, constant: -6),
             textView.leadingAnchor.constraint(equalTo: attachButton.trailingAnchor, constant: 10),
-            textView.trailingAnchor.constraint(equalTo: actionButton.leadingAnchor, constant: -8),
+            textView.trailingAnchor.constraint(equalTo: micButton.leadingAnchor, constant: -6),
         ]
         cardConstraints = [
             attachButton.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 10),
             attachButton.centerYAnchor.constraint(equalTo: toolbar.centerYAnchor),
             actionButton.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -10),
             actionButton.centerYAnchor.constraint(equalTo: toolbar.centerYAnchor),
+            micButton.trailingAnchor.constraint(equalTo: actionButton.leadingAnchor, constant: -8),
             textView.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
             textView.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
         ]
@@ -239,6 +265,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         suggestions.translatesAutoresizingMaskIntoConstraints = false
         suggestions.onPick = { [weak self] file in self?.insertMention(file) }
         refreshAction(animated: false)
+        refreshMic()
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
@@ -256,6 +283,8 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        // Leaving the screen ends a note in progress; its text still lands here.
+        if window == nil, case .recording = voiceState { voiceNotes?.finish() }
         guard let root = findViewController()?.view, suggestions.superview !== root else { return }
         root.addSubview(suggestions)
         NSLayoutConstraint.activate([
@@ -285,6 +314,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             self.chipScroll.alpha = card ? 1 : 0
             self.textView.textContainerInset = card ? UIEdgeInsets(top: 14, left: 0, bottom: 6, right: 0) : UIEdgeInsets(top: 14, left: 0, bottom: 14, right: 0)
             self.glass.cornerConfiguration = .uniformCorners(radius: .fixed(card ? 26 : 25))
+            self.applyVoiceChrome()
             self.recomputeTextHeight()
             self.onHeightChange?()
             self.superview?.layoutIfNeeded()
@@ -601,6 +631,115 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         textView.text = ""
         images = []
         textChanged()
+    }
+
+    // MARK: Voice notes
+
+    private var voiceActive: Bool { voiceState != .idle }
+
+    private func micTapped() {
+        switch voiceState {
+        case .idle:
+            let notes = voiceNotes ?? makeVoiceNotes()
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            notes.start()
+        case .recording:
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            voiceNotes?.finish()
+        case .transcribing:
+            break
+        }
+    }
+
+    private func makeVoiceNotes() -> VoiceNoteController {
+        let notes = VoiceNoteController()
+        notes.onState = { [weak self] state in self?.voiceStateChanged(state) }
+        notes.onText = { [weak self] text in self?.insertTranscript(text) }
+        notes.onError = { [weak self] error in self?.showVoiceError(error) }
+        voiceNotes = notes
+        return notes
+    }
+
+    private func voiceStateChanged(_ state: VoiceNoteController.State) {
+        let wasActive = voiceActive
+        voiceState = state
+        voiceStrip.show(state)
+        refreshMic()
+        let change = { self.applyVoiceChrome() }
+        if wasActive != voiceActive, window != nil, !PowerPolicy.calmNow {
+            UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: change)
+        } else {
+            change()
+        }
+    }
+
+    /// While a note records or transcribes, the strip takes the row the
+    /// attach button and chips (card) or the text (compact) use.
+    private func applyVoiceChrome() {
+        let active = voiceActive
+        voiceStrip.alpha = active ? 1 : 0
+        voiceStrip.isUserInteractionEnabled = active
+        attachButton.alpha = active ? 0 : 1
+        attachButton.isUserInteractionEnabled = !active
+        chipScroll.alpha = isCard && !active ? 1 : 0
+        chipScroll.isUserInteractionEnabled = !active
+        let hideText = active && !isCard
+        textView.alpha = hideText ? 0 : 1
+        placeholderLabel.alpha = hideText ? 0 : 1
+    }
+
+    private func refreshMic() {
+        var config = UIButton.Configuration.filled()
+        config.cornerStyle = .capsule
+        config.contentInsets = .zero
+        let symbol: String
+        switch voiceState {
+        case .idle, .transcribing:
+            symbol = "mic"
+            config.baseBackgroundColor = Palette.controlFill
+            config.baseForegroundColor = Palette.text
+            micButton.accessibilityLabel = "Record a voice note"
+        case .recording:
+            symbol = "checkmark"
+            config.baseBackgroundColor = Palette.accent
+            config.baseForegroundColor = .white
+            micButton.accessibilityLabel = "Finish voice note"
+        }
+        config.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
+        micButton.configuration = config
+        micButton.isEnabled = voiceState != .transcribing
+    }
+
+    /// Puts the transcript at the cursor when the composer is focused, at the
+    /// end otherwise, for review before sending.
+    private func insertTranscript(_ spoken: String) {
+        let ns = textView.text as NSString
+        var range = textView.isFirstResponder ? textView.selectedRange : NSRange(location: ns.length, length: 0)
+        if range.location == NSNotFound || NSMaxRange(range) > ns.length {
+            range = NSRange(location: ns.length, length: 0)
+        }
+        let before = ns.substring(to: range.location)
+        let after = ns.substring(from: NSMaxRange(range))
+        var piece = spoken
+        if let last = before.last, !last.isWhitespace { piece = " " + piece }
+        if let first = after.first, !first.isWhitespace { piece += " " }
+        textView.text = before + piece + after
+        textView.selectedRange = NSRange(location: (before as NSString).length + (piece as NSString).length, length: 0)
+        textChanged()
+        styleMentions()
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
+
+    private func showVoiceError(_ error: Error) {
+        if error is CancellationError { return }
+        UINotificationFeedbackGenerator().notificationOccurred(.error)
+        guard let host = findViewController(), host.presentedViewController == nil else { return }
+        let alert = UIAlertController(title: "Voice note", message: error.localizedDescription, preferredStyle: .alert)
+        if case .microphoneDenied? = error as? VoiceNoteError, let url = URL(string: UIApplication.openSettingsURLString) {
+            alert.addAction(UIAlertAction(title: "Open Settings", style: .default) { _ in UIApplication.shared.open(url) })
+        }
+        alert.addAction(UIAlertAction(title: "OK", style: .cancel))
+        host.present(alert, animated: true)
     }
 
     override var keyCommands: [UIKeyCommand]? {

@@ -74,7 +74,18 @@ Notes on the numbers:
 
 ---
 
-## Recommendation
+## Decision (2026-12-14)
+
+The person asked for **the lightest model available**, so the shipped engine is Apple's `SpeechAnalyzer` + `SpeechTranscriber` (en-US), falling back to `DictationTranscriber` on devices that lack `SpeechTranscriber`. It adds no package or download to the app, the model runs out of process, and it is loaded only while a finished note is transcribed. Other choices made for v1:
+- tap to record, tap ✓ to stop, ✕ to discard
+- the transcript goes into the composer for review and is never auto-sent
+- the live voice call is kept as is
+
+The analyzer does not convert file audio itself; `analyzeSequence(from: AVAudioFile)` fails with "Audio format is not supported". The recording is therefore converted in one-second chunks to `SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith:)`. No speech-recognition authorization prompt is requested; `NSSpeechRecognitionUsageDescription` is present anyway. See `features.md` and `DIV-013`.
+
+FluidAudio + Parakeet below remains the upgrade path if jargon accuracy proves to be a problem in daily use.
+
+## Recommendation (research, before the decision)
 
 **Primary: FluidAudio (SPM, Apache-2.0) with Parakeet TDT 0.6B v2 Core ML (English, CC-BY-4.0) on the Neural Engine.**
 - It does batch transcription when recording stops.

@@ -159,6 +159,7 @@ final class AppModel {
         saverToken = PowerPolicy.shared.observeSaver { [weak self] on in
             self?.client?.setEnergySaver(on: on)
         }
+        VoiceNoteController.callActive = { [weak self] in self?.voice.live ?? false }
     }
 
     static func demoOptions() -> DemoOptions {
