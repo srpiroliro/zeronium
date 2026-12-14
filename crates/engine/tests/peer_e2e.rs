@@ -1254,6 +1254,45 @@ async fn e2e_mobile_client_pairs_syncs_and_runs_remote_chat_over_direct_quic() {
     mobile.network_path_changed();
     mobile.warm_direct(&chat_id);
 
+    // The desktop recognizes the thin client (it never dials or pings it).
+    let host_node = rt_host.core().peer_node().expect("host peer node");
+    let phone_id = mobile.device_id().to_string();
+    assert!(host_node.peer_is_mobile(&phone_id));
+
+    // Background: once nothing is left to deliver, the phone closes its links...
+    mobile.on_background();
+    mobile.on_background_idle();
+    wait_for("Desktop-Host sees the paused phone go offline", || {
+        std::future::ready(!host_node.is_online(&phone_id))
+    })
+    .await;
+
+    // ...and foreground redials, after which the chat keeps syncing both ways.
+    mobile.on_foreground();
+    wait_for("Desktop-Host sees the phone back", || {
+        std::future::ready(host_node.is_online(&phone_id))
+    })
+    .await;
+    handle
+        .send(zeronium_client::SendRequest::text("again after a background pause"))
+        .expect("mobile handle.send after resume");
+    wait_for("Mobile receives the second reply after resume", || {
+        let replies = handle
+            .snapshot()
+            .entries
+            .iter()
+            .filter(|e| {
+                e.role() == zeronium_doc::MessageRole::Assistant
+                    && e.parts().iter().any(|p| match p {
+                        zeronium_doc::MessagePart::Text { text, .. } => text.contains("DESKTOP: direct-p2p-ok"),
+                        _ => false,
+                    })
+            })
+            .count();
+        std::future::ready(replies >= 2)
+    })
+    .await;
+
     mobile.shutdown();
     rt_host.shutdown().await;
 }

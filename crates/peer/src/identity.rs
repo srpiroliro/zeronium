@@ -1,6 +1,7 @@
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
@@ -165,8 +166,9 @@ impl PeerIdentity {
         let quic_crypto = quinn::crypto::rustls::QuicServerConfig::try_from(tls)?;
         let mut server_cfg = quinn::ServerConfig::with_crypto(Arc::new(quic_crypto));
         let mut transport = quinn::TransportConfig::default();
-        transport.max_idle_timeout(Some(std::time::Duration::from_secs(20).try_into()?));
-        transport.keep_alive_interval(Some(std::time::Duration::from_secs(5)));
+        let timers = QuicTimers::SERVER;
+        transport.max_idle_timeout(Some(timers.idle_timeout.try_into()?));
+        transport.keep_alive_interval(timers.keep_alive);
         transport.max_concurrent_bidi_streams(256u32.into());
         transport.max_concurrent_uni_streams(64u32.into());
         // Conservative initial MTU keeps Tailscale (1280B WireGuard MTU) free of PMTUD stalls.
@@ -181,9 +183,10 @@ impl PeerIdentity {
         expected_server_pubkey: [u8; 32],
         alpn: &[u8],
         clamp_mtu_1200: bool,
+        timers: QuicTimers,
     ) -> anyhow::Result<quinn::ClientConfig> {
         let tls = self.client_tls_config(expected_server_pubkey, vec![alpn.to_vec()])?;
-        build_client_quic_config(tls, clamp_mtu_1200)
+        build_client_quic_config(tls, clamp_mtu_1200, timers)
     }
 
     pub fn client_quic_config_unpinned(
@@ -191,21 +194,55 @@ impl PeerIdentity {
         expected_fingerprint: Option<String>,
         alpn: &[u8],
         clamp_mtu_1200: bool,
+        timers: QuicTimers,
     ) -> anyhow::Result<quinn::ClientConfig> {
         let tls = self.client_tls_config_unpinned(expected_fingerprint, vec![alpn.to_vec()])?;
-        build_client_quic_config(tls, clamp_mtu_1200)
+        build_client_quic_config(tls, clamp_mtu_1200, timers)
     }
+}
+
+/// QUIC idle timeout and transport keep-alive for one side of a connection.
+///
+/// The idle timeout is negotiated as the minimum of both sides, so a server
+/// offering 60 s keeps desktop dialers at their own 20 s while a phone that
+/// asks for 60 s gets it. Keep-alive is sent by each side independently and
+/// only when it has sent nothing else for that long; links already carry the
+/// app-level `Ping` heartbeat, so the server (which never needs to keep a NAT
+/// binding open) and phones (whose `Ping` is the heartbeat) send none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuicTimers {
+    pub idle_timeout: Duration,
+    pub keep_alive: Option<Duration>,
+}
+
+impl QuicTimers {
+    /// Desktop/server dialers: unchanged from the original transport.
+    pub const DESKTOP_CLIENT: Self = Self {
+        idle_timeout: Duration::from_secs(20),
+        keep_alive: Some(Duration::from_secs(5)),
+    };
+    /// Phones: the app-level heartbeat keeps the link and its NAT binding alive.
+    pub const MOBILE_CLIENT: Self = Self {
+        idle_timeout: Duration::from_secs(60),
+        keep_alive: None,
+    };
+    /// Every accepting endpoint.
+    pub const SERVER: Self = Self {
+        idle_timeout: Duration::from_secs(60),
+        keep_alive: None,
+    };
 }
 
 fn build_client_quic_config(
     tls: Arc<rustls::ClientConfig>,
     clamp_mtu_1200: bool,
+    timers: QuicTimers,
 ) -> anyhow::Result<quinn::ClientConfig> {
     let quic_crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls)?;
     let mut client_cfg = quinn::ClientConfig::new(Arc::new(quic_crypto));
     let mut transport = quinn::TransportConfig::default();
-    transport.max_idle_timeout(Some(std::time::Duration::from_secs(20).try_into()?));
-    transport.keep_alive_interval(Some(std::time::Duration::from_secs(5)));
+    transport.max_idle_timeout(Some(timers.idle_timeout.try_into()?));
+    transport.keep_alive_interval(timers.keep_alive);
     transport.max_concurrent_bidi_streams(256u32.into());
     transport.max_concurrent_uni_streams(64u32.into());
     if clamp_mtu_1200 {

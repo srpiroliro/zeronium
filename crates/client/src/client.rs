@@ -108,6 +108,10 @@ impl ClientInner {
         self.path_online.load(Ordering::Acquire)
     }
 
+    pub(crate) fn is_foreground(&self) -> bool {
+        self.foreground.load(Ordering::Acquire)
+    }
+
     pub(crate) fn recompute_workspace(self: &Arc<Self>) {
         let send_states: HashMap<String, SendState> = self
             .cores()
@@ -1361,20 +1365,21 @@ impl Client {
         if !self.inner.is_demo() {
             zeronium_sync::wake::set_path_online(online);
         }
+        if let Some(live) = self.inner.live() {
+            // Offline parks every peer supervisor instead of redialing on a timer; coming
+            // back online is one (coalesced) network change that redials at once.
+            live.peer_mesh().set_path_online(online);
+        }
         if was != online {
             self.inner.recompute_connectivity();
-            if online && let Some(live) = self.inner.live() {
-                live.kick();
-            }
             if online {
-                self.network_path_changed();
+                self.inner.terminals_wake.notify_waiters();
             }
         }
     }
 
     pub fn network_path_changed(&self) {
         if let Some(live) = self.inner.live() {
-            live.peer_mesh().node().notify_network_changed();
             live.kick();
         }
         self.inner.terminals_wake.notify_waiters();
@@ -1395,7 +1400,9 @@ impl Client {
         }
         self.inner.terminals_wake.notify_waiters();
         if let Some(live) = self.inner.live() {
-            live.kick();
+            // Redial after a background pause; otherwise verify live links in ≤ 3 s and
+            // retry offline peers. (A network change while away arrives as its own event.)
+            live.peer_mesh().resume();
             live.relay.clear_unsupported();
             self.inner.reconcile_change_request_watches();
         }
@@ -1420,6 +1427,9 @@ impl Client {
         zeronium_sync::wake::set_resting(true);
         if let Some(live) = self.inner.live() {
             live.relay.release();
+            // Nothing left to deliver: close every link and stop dialing until foreground,
+            // rather than letting iOS freeze them half-open.
+            live.peer_mesh().pause();
         }
     }
 

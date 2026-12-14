@@ -15,6 +15,11 @@ pub enum CtrlMessage {
         capabilities: Vec<String>,
         #[serde(default)]
         routes: Vec<PeerRoute>,
+        /// How often the sender sends `Ping` on this link (ms). Peers that understand it
+        /// (`peer-heartbeat-v1`) settle on the slower of the two intervals and only the
+        /// slower side pings; older peers ignore the field and keep their 5 s pings.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heartbeat_ms: Option<u32>,
     },
     RoutesUpdate {
         routes: Vec<PeerRoute>,

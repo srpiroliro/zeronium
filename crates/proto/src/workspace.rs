@@ -18,6 +18,12 @@ pub mod capabilities {
 
     pub const ASYNC_DELEGATION_V1: &str = "async-delegation-v1";
     pub const DIRECT_PEER_V1: &str = "direct-peer-v1";
+    /// Peer links negotiate one heartbeat (`Hello.heartbeat_ms`): the slower side pings,
+    /// the faster side only answers, and silence limits scale with the agreed interval.
+    pub const PEER_HEARTBEAT_V1: &str = "peer-heartbeat-v1";
+    /// Advertised only by thin mobile clients (the iOS app): they always dial out, never
+    /// accept inbound links, and must not be dialed, probed or pinged by desktops.
+    pub const PEER_MOBILE_V1: &str = "peer-mobile-v1";
 
     pub const CURRENT: &[&str] = &[
         COMPOSER_REFERENCES_V1,
@@ -34,6 +40,7 @@ pub mod capabilities {
         ZGX_INTERFACE_V1,
         ASYNC_DELEGATION_V1,
         DIRECT_PEER_V1,
+        PEER_HEARTBEAT_V1,
         crate::voice::remote::CAPABILITY,
     ];
 

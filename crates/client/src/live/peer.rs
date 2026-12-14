@@ -136,10 +136,10 @@ impl ClientPeerMesh {
             inner.config.device_name.clone(),
             inner.config.platform.clone(),
         );
-        // Mobile clients use an ephemeral listening port to avoid conflicts and OS restrictions,
-        // and pair exclusively via QR code / pairing URI (no LAN code pairing).
-        cfg.port = 0;
-        cfg.enable_lan_pairing = false;
+        // The phone is a remote control: it dials out only (no listeners, no mDNS, no
+        // advertised routes), pairs by QR code / pairing URI, sends one heartbeat every 20 s
+        // that desktops answer instead of pinging, and probes routes only when woken.
+        cfg.apply_mobile_profile();
 
         // Start PeerNode on the client's dedicated background runtime so Client::new
         // works safely both from synchronous FFI threads and from inside a Tokio runtime.
@@ -184,7 +184,9 @@ impl ClientPeerMesh {
             });
         }
 
-        // Periodic presence heartbeat for connected peers.
+        // Keep connected peers' presence fresh (it expires after 45 s) while someone can see
+        // it: in the background or while paused this re-derived the workspace for no one,
+        // and `resume` refreshes it at once.
         {
             let mesh_hb = mesh.clone();
             let stop = mesh.stop.child_token();
@@ -195,7 +197,9 @@ impl ClientPeerMesh {
                     tokio::select! {
                         _ = stop.cancelled() => break,
                         _ = tick.tick() => {
-                            mesh_hb.refresh_presence();
+                            if mesh_hb.presence_visible() {
+                                mesh_hb.refresh_presence();
+                            }
                         }
                     }
                 }
@@ -226,6 +230,31 @@ impl ClientPeerMesh {
 
     pub(crate) fn kick(&self) {
         self.node.notify_network_changed();
+    }
+
+    /// Background: close every link and stop dialing until [`resume`](Self::resume).
+    pub(crate) fn pause(&self) {
+        self.node.pause();
+    }
+
+    /// Foreground: redial everything after a pause; otherwise make live links prove they're
+    /// alive (a link iOS froze in the background is dropped within 3 s and redialed) and
+    /// retry offline peers. Presence is refreshed right away either way.
+    pub(crate) fn resume(&self) {
+        self.node.resume();
+        self.refresh_presence();
+    }
+
+    pub(crate) fn set_path_online(&self, online: bool) {
+        self.node.set_path_online(online);
+    }
+
+    fn presence_visible(&self) -> bool {
+        !self.node.is_paused()
+            && self
+                .weak_inner
+                .upgrade()
+                .is_some_and(|inner| inner.is_foreground())
     }
 
     pub(crate) fn warm_peer(&self, device_id: &str) {
