@@ -4,6 +4,7 @@ mod client;
 pub mod config;
 pub mod connectivity;
 mod demo;
+pub mod energy;
 pub mod error;
 pub mod events;
 mod host_stream;

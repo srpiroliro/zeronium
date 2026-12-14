@@ -453,6 +453,13 @@ impl CoreClient {
         self.client.on_background_idle();
     }
 
+    /// Low Power Mode, a hot device or an inactive app: every rate the core
+    /// picks (transcript refresh, layout passes, visual frames, disk writes)
+    /// drops to its saving value until this is turned off again.
+    pub fn set_energy_saver(&self, on: bool) {
+        zc::energy::set_saver(on);
+    }
+
     pub async fn peer_info_json(&self) -> CoreResult<String> {
         let client = self.client.clone();
         on_runtime(async move {
