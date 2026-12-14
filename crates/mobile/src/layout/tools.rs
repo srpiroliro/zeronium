@@ -60,6 +60,9 @@ pub(crate) struct ToolGroup {
     pub expanded: bool,
     pub live: bool,
     pub agents: bool,
+    /// How many message parts the group was built from, so a rebuilt entry
+    /// can tell an unchanged group from one that grew.
+    pub parts: usize,
 }
 
 pub(crate) enum DetailBlock {
@@ -825,7 +828,7 @@ impl RowBuilder {
             version: next_version(),
             kind: RowKind::Tools,
             entry_id: Arc::from(entry_id),
-            content: Content::Tools(ToolGroup { summary, lines, expanded, live, agents }),
+            content: Content::Tools(ToolGroup { summary, lines, expanded, live, agents, parts: parts.len() }),
             copy_text: String::new(),
         }
     }

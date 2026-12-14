@@ -534,6 +534,33 @@ struct HeightMemo {
     gap: Gap,
     width: f32,
     height: f32,
+    /// The pass that last placed this row; rows a pass didn't see go.
+    seen: u64,
+}
+
+/// The shortest gap between layout passes while a reply streams: about 20
+/// passes a second, 6–7 when the phone is saving energy. Swift can't paint
+/// faster than it gets frames, and every pass costs a frame on both sides.
+pub(crate) fn stream_interval() -> std::time::Duration {
+    zeronium_client::energy::pick(std::time::Duration::from_millis(50), std::time::Duration::from_millis(150))
+}
+
+/// Whether a pass produced exactly the frame Swift already has: the same
+/// rows (by identity), gaps, positions, heights and visual epochs.
+fn same_rows(old: &LayoutFrame, rows: &[FrameRow], width: f32, scale: f32, total: f32) -> bool {
+    old.revision != 0
+        && old.width == width
+        && old.scale == scale
+        && old.total == total
+        && old.rows.len() == rows.len()
+        && old.rows.iter().zip(rows).all(|(a, b)| {
+            Arc::ptr_eq(&a.core, &b.core)
+                && a.gap == b.gap
+                && a.y == b.y
+                && a.height == b.height
+                && a.epoch == b.epoch
+                && a.visual == b.visual
+        })
 }
 
 pub(crate) struct Worker {
@@ -546,6 +573,8 @@ pub(crate) struct Worker {
     math: MathSettings,
     math_failures: MathFailures,
     revision: u64,
+    pass_seq: u64,
+    styles: Arc<Vec<StyleDesc>>,
     shared: Arc<Shared>,
     listener: Option<Arc<dyn LayoutListener>>,
     visuals: Option<Arc<crate::visual::VisualHub>>,
@@ -568,16 +597,39 @@ impl Worker {
             math: MathSettings::default(),
             math_failures: MathFailures::default(),
             revision: 0,
+            pass_seq: 0,
+            styles: Arc::new(Vec::new()),
             shared,
             listener: Some(listener),
             visuals,
         }
     }
 
+    /// Drains messages and lays out. While a reply streams, passes are paced
+    /// to [`stream_interval`]: the first change after a quiet spell lays out
+    /// at once, later ones coalesce until the interval is up, and a deferred
+    /// change always lands when it ends (so the final text is never lost).
+    /// What a person does (resize, toggles, math settings) never waits.
     fn run(mut self, rx: Receiver<Msg>) {
-        while let Ok(first) = rx.recv() {
-            let mut dirty = false;
-            for msg in std::iter::once(first).chain(rx.try_iter()) {
+        let mut pending = false;
+        let mut last_pass: Option<Instant> = None;
+        loop {
+            let first = if pending {
+                let wait = last_pass.map_or(std::time::Duration::ZERO, |at| stream_interval().saturating_sub(at.elapsed()));
+                match rx.recv_timeout(wait) {
+                    Ok(msg) => Some(msg),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                }
+            } else {
+                match rx.recv() {
+                    Ok(msg) => Some(msg),
+                    Err(_) => return,
+                }
+            };
+            let mut dirty = pending;
+            let mut urgent = false;
+            for msg in first.into_iter().chain(rx.try_iter()) {
                 match msg {
                     Msg::Shutdown => return,
                     Msg::Input(input) => {
@@ -592,12 +644,18 @@ impl Worker {
                         }
                         self.width = width;
                         dirty = true;
+                        urgent = true;
                     }
-                    Msg::Math(math) => dirty |= self.set_math(math),
+                    Msg::Math(math) => {
+                        let changed = self.set_math(math);
+                        dirty |= changed;
+                        urgent |= changed;
+                    }
                     Msg::ToggleDetail { row, detail, open } => {
                         self.builder.detail_open.insert(detail, !open);
                         self.builder.invalidate(row);
                         dirty = true;
+                        urgent = true;
                     }
                     Msg::Visual(key) => {
                         if let Some(key) = key {
@@ -615,14 +673,28 @@ impl Worker {
                         }
                         self.builder.invalidate(key);
                         dirty = true;
+                        urgent = true;
                     }
                 }
             }
-            if dirty && self.width > 0.0 && self.typo.has_faces() {
-                self.pass();
-                if self.cache.stats().bytes > WIDTH_CACHE_BUDGET {
-                    self.cache = WidthCache::new();
-                }
+            if !dirty {
+                continue;
+            }
+            if !(self.width > 0.0 && self.typo.has_faces()) {
+                pending = false;
+                continue;
+            }
+            let live = self.input.streaming || self.input.working;
+            let due = urgent || !live || last_pass.is_none_or(|at| at.elapsed() >= stream_interval());
+            if !due {
+                pending = true;
+                continue;
+            }
+            pending = false;
+            last_pass = Some(Instant::now());
+            self.pass();
+            if self.cache.stats().bytes > WIDTH_CACHE_BUDGET {
+                self.cache = WidthCache::new();
             }
         }
     }
@@ -667,13 +739,15 @@ impl Worker {
                 math_failures: &mut self.math_failures,
                 in_table: false,
                 math_area: 0.0,
+                plain_code: false,
             };
             self.builder.build(&mut ctx, &self.input)
         };
         let px = Px(self.typo.scale);
         let mut rows = Vec::with_capacity(placed.len());
         let mut y = 0.0f32;
-        let mut live = HashMap::with_capacity(placed.len());
+        self.pass_seq = self.pass_seq.wrapping_add(1);
+        let seq = self.pass_seq;
         for p in placed {
             let (epoch, visual) = match &p.core.content {
                 rows::Content::Visual(slot) => {
@@ -684,23 +758,28 @@ impl Worker {
                 }
                 _ => (0, None),
             };
-            let height = match self.heights.remove(&p.core.key) {
+            let height = match self.heights.get_mut(&p.core.key) {
                 Some(m)
                     if Arc::ptr_eq(&m.core, &p.core) && m.gap == p.gap && m.width == self.width && visual.is_none() =>
                 {
+                    m.seen = seq;
                     m.height
                 }
-                _ => place_row(&p.core, p.gap, px, self.width, visual, None),
+                _ => {
+                    let height = place_row(&p.core, p.gap, px, self.width, visual, None);
+                    self.heights.insert(
+                        p.core.key,
+                        HeightMemo {
+                            core: p.core.clone(),
+                            gap: p.gap,
+                            width: self.width,
+                            height,
+                            seen: seq,
+                        },
+                    );
+                    height
+                }
             };
-            live.insert(
-                p.core.key,
-                HeightMemo {
-                    core: p.core.clone(),
-                    gap: p.gap,
-                    width: self.width,
-                    height,
-                },
-            );
             rows.push(FrameRow {
                 core: p.core,
                 gap: p.gap,
@@ -711,8 +790,19 @@ impl Worker {
             });
             y += height;
         }
-        self.heights = live;
+        if self.heights.len() > rows.len() {
+            self.heights.retain(|_, m| m.seen == seq);
+        }
         let total = y + px.v(16.0);
+        {
+            let old = self.shared.frame.lock().unwrap().clone();
+            if same_rows(&old, &rows, self.width, self.typo.scale, total) {
+                return old;
+            }
+        }
+        if self.styles.len() != self.typo.table().len() {
+            self.styles = Arc::new(self.typo.table().to_vec());
+        }
         self.revision += 1;
         let frame = Arc::new(LayoutFrame {
             revision: self.revision,
@@ -720,7 +810,7 @@ impl Worker {
             scale: self.typo.scale,
             rows,
             total,
-            styles: Arc::new(self.typo.table().to_vec()),
+            styles: self.styles.clone(),
             index: OnceLock::new(),
             build_micros: started.elapsed().as_micros() as u64,
         });

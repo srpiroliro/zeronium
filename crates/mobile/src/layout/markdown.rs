@@ -12,6 +12,9 @@ pub(crate) struct Ctx<'a> {
     pub math_failures: &'a mut MathFailures,
     pub in_table: bool,
     pub math_area: f32,
+    /// Lay code out in one colour, skipping the syntax highlighter: for the
+    /// code block a streaming reply is still writing.
+    pub plain_code: bool,
 }
 
 #[derive(Default)]
@@ -567,10 +570,10 @@ fn syntax_color(kind: zeronium_syntax::HighlightKind) -> ColorRole {
     }
 }
 
-fn highlight_cover(source: &str, language: Option<&str>) -> Vec<(std::ops::Range<usize>, ColorRole)> {
+fn highlight_cover(source: &str, language: Option<&str>, plain: bool) -> Vec<(std::ops::Range<usize>, ColorRole)> {
     let mut cover = Vec::new();
     let mut cursor = 0usize;
-    let doc = (source.len() <= 64 * 1024)
+    let doc = (!plain && source.len() <= 64 * 1024)
         .then(|| {
             zeronium_syntax::highlight(zeronium_syntax::HighlightRequest {
                 source,
@@ -610,7 +613,7 @@ fn prepare_code(ctx: &mut Ctx, language: Option<&str>, code: &str) -> PCode {
     let (size, lh) = TYPE.code;
     let style = ctx.typo.style(Family::Mono, Weight::Regular, false, size);
     let lh = ctx.typo.px(lh);
-    let cover = highlight_cover(source, language);
+    let cover = highlight_cover(source, language, ctx.plain_code);
     let spans: Vec<Span> = cover
         .iter()
         .map(|(r, _)| Span {

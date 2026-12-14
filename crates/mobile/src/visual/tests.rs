@@ -481,6 +481,100 @@ fn a_missing_script_says_so() {
 }
 
 #[test]
+fn a_hidden_visual_retires_and_comes_back_without_a_loading_flash() {
+    let loads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hub = Arc::new(VisualHub::new(
+        crate::layout::tests::text_system(),
+        Arc::new(|_| {}),
+    ));
+    let counter = loads.clone();
+    hub.set_fetch(
+        Arc::new(move |path: &str| {
+            (path == PATH).then(|| {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                br#"return ui.column { gap = 4, ui.text "One", ui.text "Two" }"#.to_vec()
+            })
+        }),
+        2.0,
+    );
+    let slot = VisualSlot::new("v_1", PATH, "Test");
+    hub.ensure(&slot, 1, 300.0, 1.0);
+    hub.ensure(&slot, 1, 320.0, 1.0);
+    assert_eq!(hub.running(), 0, "layout passes don't start workers");
+    assert_eq!(loads.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let session = hub.session("v_1").unwrap();
+
+    let (tx, events) = mpsc::channel();
+    session.attach(Arc::new(Collect(Mutex::new(tx))), false, false);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let shown = loop {
+        if let Event::Display(d) = events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("a display")
+            && text_of(&d).contains("Two")
+        {
+            break d;
+        }
+    };
+    assert_eq!(shown.width, 320.0, "it starts at the latest width");
+    let height = slot.height().expect("measured");
+
+    session.detach();
+    let deadline = Instant::now() + RETIRE_AFTER + Duration::from_secs(5);
+    while hub.running() > 0 {
+        assert!(Instant::now() < deadline, "the worker retires after its view goes");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(slot.height(), Some(height), "the row keeps its height");
+
+    let (tx, events) = mpsc::channel();
+    session.attach(Arc::new(Collect(Mutex::new(tx))), false, false);
+    assert_eq!(hub.running(), 1);
+    match events.recv_timeout(Duration::from_secs(5)).expect("a display") {
+        Event::Display(d) => assert!(text_of(&d).contains("Two"), "no loading flash: {}", text_of(&d)),
+        Event::Frame(_) => panic!("a display comes first"),
+    }
+    assert_eq!(loads.load(std::sync::atomic::Ordering::SeqCst), 2, "loaded again for the new worker");
+    hub.shutdown();
+}
+
+#[test]
+fn a_failed_load_waits_for_a_view_before_retrying() {
+    let tries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hub = Arc::new(VisualHub::new(
+        crate::layout::tests::text_system(),
+        Arc::new(|_| {}),
+    ));
+    let counter = tries.clone();
+    hub.set_fetch(
+        Arc::new(move |_: &str| {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            None
+        }),
+        2.0,
+    );
+    let slot = VisualSlot::new("v_1", PATH, "Test");
+    hub.ensure(&slot, 1, 300.0, 1.0);
+    let session = hub.session("v_1").unwrap();
+    let (tx, _events) = mpsc::channel();
+    session.attach(Arc::new(Collect(Mutex::new(tx))), false, false);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while tries.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    session.detach();
+    let after = tries.load(std::sync::atomic::Ordering::SeqCst);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(
+        tries.load(std::sync::atomic::Ordering::SeqCst),
+        after,
+        "no retries (the first is 2 s out) while nothing shows it"
+    );
+    hub.shutdown();
+}
+
+#[test]
 fn sliders_land_on_steps_within_range() {
     assert_eq!(slider_value(0.0, 10.0, 1.0, 0.74), 7.0);
     assert_eq!(slider_value(0.0, 1.0, 0.25, 0.6), 0.5);
