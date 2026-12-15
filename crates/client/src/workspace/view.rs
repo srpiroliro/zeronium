@@ -525,11 +525,41 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
     Arc::new(row)
 }
 
+/// Drops the chats and projects of devices that are no longer in the registry (removed
+/// or unpaired). Nothing can ever serve them, so listing them only leads to a chat that
+/// waits forever for its host. Nothing is deleted: pairing the device again brings them
+/// back. An empty device list means the registry hasn't synced its devices yet, so
+/// everything stays until it has. Returns `None` when nothing needs dropping.
+fn without_removed_devices(state: &WorkspaceState, self_device_id: &str) -> Option<WorkspaceState> {
+    if state.devices.is_empty() {
+        return None;
+    }
+    let known: HashSet<&str> = state
+        .devices
+        .iter()
+        .map(|d| d.id.as_str())
+        .chain(std::iter::once(self_device_id))
+        .collect();
+    let space_ok = |s: &Space| known.contains(s.device_id.as_str());
+    let chat_ok = |c: &Chat| known.contains(c.device_id.as_str());
+    if state.spaces.iter().all(space_ok) && state.chats.iter().all(chat_ok) {
+        return None;
+    }
+    Some(WorkspaceState {
+        devices: state.devices.clone(),
+        spaces: state.spaces.iter().filter(|s| space_ok(s)).cloned().collect(),
+        chats: state.chats.iter().filter(|c| chat_ok(c)).cloned().collect(),
+        sessions: state.sessions.clone(),
+    })
+}
+
 pub(crate) fn derive(
     state: &WorkspaceState,
     prefs: Option<&SidebarPreferences>,
     cx: &DeriveContext<'_>,
 ) -> WorkspaceSnapshot {
+    let reachable = without_removed_devices(state, cx.self_device_id);
+    let state = reachable.as_ref().unwrap_or(state);
     let now_ms = cx.now.timestamp_millis();
     let pinned_order: &[String] = prefs.map_or(&[], |p| p.pinned_session_ids.as_slice());
     let sections: &[zeronium_proto::SidebarSection] = prefs.map_or(&[], |p| p.sections.as_slice());
@@ -1058,5 +1088,81 @@ mod tests {
         assert_eq!(there.group_name, "Zeronium · imperium");
         assert_eq!(snap.project("downloads").unwrap().group_name, "Downloads");
         assert_eq!(here.tile, there.tile, "clones still share their look");
+    }
+
+    #[test]
+    fn chats_and_projects_of_removed_devices_are_not_listed() {
+        let now = Utc::now();
+        let device = |id: &str| -> zeronium_proto::Device {
+            serde_json::from_value(serde_json::json!({ "id": id, "name": id, "platform": "macos" })).unwrap()
+        };
+        let space = |id: &str, device: &str| Space {
+            id: id.to_owned(),
+            device_id: device.to_owned(),
+            path: format!("/code/{id}"),
+            name: Some(id.to_owned()),
+            git_detected: false,
+            git_checked_at: None,
+            checkout_id: None,
+            repository_id: None,
+            github_repo: None,
+            icon: None,
+            created_at: now,
+        };
+        let chat = |id: &str, device: &str, space: Option<&str>, archived: bool| -> Chat {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "deviceId": device, "title": id, "archived": archived,
+                "spaceId": space, "createdAt": now, "lastMessageAt": now,
+            }))
+            .unwrap()
+        };
+        let mut state = WorkspaceState {
+            devices: vec![device("mac")],
+            spaces: vec![space("mine", "mac"), space("theirs", "gone")],
+            chats: vec![
+                chat("kept", "mac", Some("mine"), false),
+                chat("loose", "mac", None, false),
+                chat("orphan", "gone", Some("theirs"), false),
+                chat("orphan-loose", "gone", None, false),
+                chat("orphan-archived", "gone", None, true),
+            ],
+            sessions: Vec::new(),
+        };
+        let derive = |st: &WorkspaceState| {
+            super::derive(
+                st,
+                None,
+                &DeriveContext {
+                    self_device_id: "phone",
+                    now,
+                    presence: &HashMap::new(),
+                    change_requests: &[],
+                    send_states: &HashMap::new(),
+                    synced: true,
+                    previous: None,
+                },
+            )
+        };
+        let snap = derive(&state);
+        let ids = |rows: &[Arc<SessionRow>]| rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+        assert!(snap.project("mine").is_some());
+        assert!(snap.project("theirs").is_none(), "a removed device's project is gone");
+        assert_eq!(ids(&snap.projectless), ["loose"]);
+        assert!(snap.archived.is_empty());
+        let mut recent = ids(&snap.front.recent);
+        recent.sort();
+        assert_eq!(recent, ["kept", "loose"]);
+        assert!(snap.session("orphan").is_none() && snap.search("orphan", 10).is_empty());
+
+        // Pairing the device again brings everything back: nothing was deleted.
+        state.devices.push(device("gone"));
+        let snap = derive(&state);
+        assert!(snap.project("theirs").is_some());
+        assert_eq!(snap.front.recent.len(), 4);
+        assert_eq!(ids(&snap.archived), ["orphan-archived"]);
+
+        // Before the registry has synced any device, nothing is hidden.
+        state.devices.clear();
+        assert_eq!(derive(&state).front.recent.len(), 4);
     }
 }
