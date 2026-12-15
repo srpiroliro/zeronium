@@ -184,14 +184,7 @@ fn gh_answer(world: &serde_json::Value, asked: &serde_json::Value) -> Option<ser
                 };
                 return out(json!({ "data": { "viewer": { "login": viewer }, "search": { "nodes": found } } }));
             }
-            let page = if vars["after"].as_str() == Some("c2") {
-                &world["list"]["more"]
-            } else if q.contains("review-requested:@me") {
-                &world["list"]["reviewing"]
-            } else {
-                &world["list"]["authored"]
-            };
-            return out(json!({ "data": { "search": page } }));
+            return out(json!({ "data": { "search": { "nodes": [] } } }));
         }
         if query.contains("addPullRequestReviewThreadReply") {
             return out(json!({ "data": { "addPullRequestReviewThreadReply": { "comment": { "id": "C_reply", "author": { "login": viewer } } } } }));
@@ -934,7 +927,7 @@ fn viewer_with(github: serde_json::Value) -> (TestApp, Heard) {
 }
 
 #[test]
-fn github_s_viewer_and_board_can_have_their_words_selected() {
+fn github_s_viewer_can_have_its_words_selected() {
     let detail = json!({
         "title": "Plugins: class targets", "body": "Selectors by class.",
         "url": "https://github.com/srpiroliro/zeronium/pull/1264", "number": 1264, "author": { "login": "ada" },
@@ -945,15 +938,6 @@ fn github_s_viewer_and_board_can_have_their_words_selected() {
     let page = app.target(".github-pr").expect("the viewer");
     assert!(app.ui.select_all_text(page), "the viewer's text selects");
     assert!(app.ui.selected_text().contains("Selectors by class."), "{:?}", app.ui.selected_text());
-
-    let (mut app, _) = board();
-    app.click("role:button \"Project\"");
-    app.frames(10);
-    app.click("\"Atlas\"");
-    app.frames(10);
-    let page = app.target(".github-board").expect("the board");
-    assert!(app.ui.select_all_text(page), "the board's text selects");
-    assert!(app.ui.selected_text().contains("srpiroliro/zeronium"), "{:?}", app.ui.selected_text());
 }
 
 #[test]
@@ -1479,174 +1463,32 @@ fn github_s_viewer_edits_and_deletes_your_own_comments() {
     assert!(app.tree().contains("\"Keep?\""), "{}", app.tree());
 }
 
-fn board() -> (TestApp, Heard) {
-    let entry = crate::ui_dir().join("github_board_fixture.luau");
-    let item = builtin("github");
-    let calls: Heard = Heard::default();
-    let asked = calls.clone();
-    let row = |n: u64, title: &str, mine: bool| json!({
-        "number": n, "title": title, "url": format!("https://github.com/srpiroliro/zeronium/pull/{n}"), "repository": { "nameWithOwner": "srpiroliro/zeronium" },
-        "author": { "login": if mine { "ada" } else { "lin" } }, "isDraft": n == 2, "reviewDecision": if n == 1 { json!("APPROVED") } else { serde_json::Value::Null },
-        "mergeable": "MERGEABLE", "additions": 3, "deletions": 1,
-        "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "state": "SUCCESS" } } }] },
-    });
-    let page = |rows: Vec<serde_json::Value>, next: Option<&str>, total: u64| json!({
-        "issueCount": total, "pageInfo": { "hasNextPage": next.is_some(), "endCursor": next }, "nodes": rows,
-    });
-    let github = world(json!({
-        "viewer": "ada", "repository": "srpiroliro/zeronium",
-        "pr": { "title": "First fix", "body": "", "url": "https://github.com/srpiroliro/zeronium/pull/1", "number": 1, "state": "OPEN" },
-        "list": {
-            "authored": page(vec![row(1, "First fix", true), row(2, "Second draft", true)], Some("c2"), 3),
-            "more": page(vec![row(3, "Third", true)], None, 3),
-            "reviewing": page(vec![row(9, "Review me", false)], None, 1),
-        },
-    }));
-    let app = TestApp::new(move |runtime| {
-        let host = super::lend_design_system(ScriptHost::new(runtime, &entry), &entry);
-        offline(&host);
-        expose_surface(&host);
-        expose_own(&host, "github");
-        super::locales::publish(&host, "github", &super::builtin_dir().join("github"));
-        host.shared("plugin.github.records", zgx_script::Value::Nil).set(json_value(&json!({ "profile": {}, "projects": {
-            "p1": { "name": "Atlas", "path": "/work/atlas", "repository": "commit:atlas", "created": 200, "here": true },
-            "p2": { "name": "Borealis", "path": "/work/borealis" },
-            "p3": { "name": "atlas-box", "path": "/srv/atlas", "repository": "commit:atlas", "created": 300, "here": false },
-            "p4": { "name": "Cedar", "path": "/srv/cedar", "repository": "commit:cedar", "created": 100, "here": false },
-            "p5": { "name": "cedar-clone", "path": "/work/cedar", "repository": "commit:cedar", "created": 200, "here": true },
-        } })));
-        for name in ["result", "ack", "menus", "toast", "add_page", "github_watch", "open_url", "cost"] {
-            host.action(format!("plugin.github.{name}"), |_| {});
-        }
-        {
-            let calls = calls.clone();
-            host.action("plugin.github.open_tab", move |v: zgx_script::Value| calls.borrow_mut().push(("open_tab".into(), v.to_json())));
-        }
-        {
-            let calls = calls.clone();
-            host.action("plugin.github.problem", move |v: zgx_script::Value| calls.borrow_mut().push(("problem".into(), v.to_json())));
-        }
-        {
-            let (calls, store) = (calls.clone(), host.shared("plugin.github.store", json_value(&json!({}))));
-            host.action("plugin.github.store_set", move |v: zgx_script::Value| {
-                let json: serde_json::Value = serde_json::from_str(&v.to_json()).unwrap();
-                calls.borrow_mut().push(("store_set".into(), v.to_json()));
-                let mut now: serde_json::Value = serde_json::from_str(&store.signal().with_untracked(zgx_script::Value::clone).to_json()).unwrap_or_default();
-                now[json["key"].as_str().unwrap()] = json["value"].clone();
-                store.set(json_value(&now));
-            });
-        }
-        fake_github(&host, "github", github.clone(), calls.clone());
-        host.set_plugins(item.plugin().into_iter().collect());
-        host
-    });
-    app.ui.scene.borrow_mut().resize(1100., 900.);
-    app.frames(10);
-    (app, asked)
-}
-
-#[test]
-fn github_s_board_lists_a_repository_once_however_many_clones_it_has() {
-    let (mut app, asked) = board();
-    app.click("role:button \"Project\"");
-    app.frames(10);
-    let tree = app.tree();
-    for shown in ["Atlas", "Borealis", "Cedar"] {
-        assert!(tree.contains(&format!("\"{shown}\"")), "{shown}: {tree}");
-    }
-    for clone in ["atlas-box", "cedar-clone"] {
-        assert!(!tree.contains(clone), "{clone} is one of a repository's clones: {tree}");
-    }
-    app.click("\"Cedar\"");
-    app.frames(10);
-    assert!(runs(&asked).iter().any(|r| ran(r, &["repo", "view"]) && r["cwd"] == "/work/cedar"), "{:?}", runs(&asked));
-    assert!(asked.borrow().iter().any(|(k, v)| k == "store_set" && v.contains("\"p5\"")), "{:?}", asked.borrow());
-}
-
-#[test]
-fn github_s_board_lists_a_project_s_pull_requests_by_filter_and_opens_one() {
-    let (mut app, asked) = board();
-    assert_eq!(app.error(), None);
-    assert!(!asked.borrow().iter().any(|(k, _)| k == "problem"), "{:?}", asked.borrow());
-    let tree = app.tree();
-    assert!(!tree.contains("\"placeholder\""), "the plugin fills its page: {tree}");
-    assert!(tree.contains("\"Choose a project to see its pull requests.\""), "{tree}");
-    app.click("role:button \"Project\"");
-    app.frames(10);
-    app.click("\"Atlas\"");
-    app.frames(10);
-    assert!(runs(&asked).iter().any(|r| ran(r, &["repo", "view"]) && r["cwd"] == "/work/atlas"), "{:?}", runs(&asked));
-    assert!(runs(&asked).iter().any(|r| ran(r, &["search(", "repo:srpiroliro/zeronium", "author:@me"])), "{:?}", runs(&asked));
-    let tree = app.tree();
-    for text in ["srpiroliro/zeronium", "Pull request 1, open", "Pull request 2, draft", "First fix", "Second draft", "ada · Approved · CI passed", "ada · Draft · CI passed", "2 of 3"] {
-        assert!(tree.contains(&format!("\"{text}\"")), "{text}: {tree}");
-    }
-    assert!(asked.borrow().iter().any(|(k, v)| k == "store_set" && v.contains("\"p1\"")), "{:?}", asked.borrow());
-    app.click("role:button \"Load more\"");
-    app.frames(10);
-    let tree = app.tree();
-    assert!(tree.contains("\"Third\"") && tree.contains("\"3 of 3\"") && !tree.contains("\"Load more\""), "{tree}");
-    app.type_text("role:textbox \"Search pull requests\"", "draft");
-    app.frames(10);
-    let tree = app.tree();
-    assert!(tree.contains("\"Second draft\"") && !tree.contains("\"First fix\""), "{tree}");
-    app.fill("role:textbox \"Search pull requests\"", "");
-    app.frames(5);
-    app.click("#github-board-filters >> role:tab \"Reviewing\"");
-    app.frames(10);
-    assert!(app.tree().contains("\"Review me\""), "{}", app.tree());
-    assert!(runs(&asked).iter().any(|r| ran(r, &["search(", "review-requested:@me"])), "{:?}", runs(&asked));
-    app.click("#github-board-filters >> role:tab \"Authored\"");
-    app.frames(10);
-    app.click("role:button \"#1 First fix\"");
-    app.frames(10);
-    assert_eq!(app.error(), None);
-    assert!(!asked.borrow().iter().any(|(k, _)| k == "problem"), "{:?}", asked.borrow().iter().filter(|(k, _)| k == "problem").collect::<Vec<_>>());
-    let (_, tab) = asked.borrow().iter().find(|(k, _)| k == "open_tab").cloned().unwrap_or_else(|| panic!("{:?}", asked.borrow()));
-    let tab: serde_json::Value = serde_json::from_str(&tab).unwrap();
-    assert_eq!(
-        (tab["page"]["plugin"].as_str(), tab["page"]["id"].as_str(), tab["kind"].as_str(), tab["title"].as_str(), tab["data"]["url"].as_str()),
-        (Some("github"), Some("pulls"), Some("github-pr"), Some("First fix"), Some("https://github.com/srpiroliro/zeronium/pull/1"))
-    );
-    assert!(super::surfaces::tab(&tab).is_ok(), "the host takes it: {tab}");
-}
-
-#[test]
-fn github_s_page_is_titled_in_the_language_shown() {
-    let items = vec![builtin("github")];
-    let (mut app, heard) = shell_hearing(items.clone());
-    publish_records(&app, &items);
-    app.frames(10);
-    let titles = |heard: &Heard| -> Vec<String> {
-        heard.borrow().iter().filter(|(k, _)| k == "plugin.github.add_page").filter_map(|(_, v)| serde_json::from_str::<serde_json::Value>(v).ok()).filter_map(|v| v["title"].as_str().map(str::to_string)).collect()
-    };
-    assert_eq!(titles(&heard).last().map(String::as_str), Some("Pull requests"), "{:?}", titles(&heard));
-    app.host.set_state("settings_language", json_value(&json!("zh-Hans"))).unwrap();
-    app.frames(10);
-    assert_eq!(titles(&heard).last().map(String::as_str), Some("拉取请求"), "{:?}", titles(&heard));
-    app.host.set_state("settings_language", json_value(&json!("en"))).unwrap();
-    app.frames(10);
-    assert_eq!(titles(&heard).last().map(String::as_str), Some("Pull requests"), "{:?}", titles(&heard));
-    assert_eq!(app.error(), None);
-}
-
 #[test]
 fn a_plugin_s_page_survives_a_reload_and_takes_its_place_in_the_history() {
-    let items = vec![builtin("github")];
+    let (_dir, item) = own_plugin(
+        "board",
+        &["pages.add"],
+        r#"local zeronium = require("./zeronium")("board")
+zeronium.page { id = "main", title = "Board", build = function(): Node
+	return ui.column { class = "plugin-board", ui.text { "Board" } }
+end }
+"#,
+    );
+    let items = vec![item];
     let (mut app, _) = shell_hearing(items.clone());
     assert_eq!(app.error(), None);
     publish_records(&app, &items);
-    let pages = || json_value(&serde_json::json!([{ "plugin": "github", "plugin_name": "GitHub", "id": "pulls", "title": "Pull requests", "icon": "pull-request" }]));
+    let pages = || json_value(&serde_json::json!([{ "plugin": "board", "plugin_name": "Board", "id": "main", "title": "Board" }]));
     app.host.shared("plugins.pages", zgx_script::Value::Nil).set(pages());
     app.frames(10);
     app.click("#shell-sidebar >> role:button \"Fix the build\"");
     app.frames(20);
     app.click(".plugin-page-row");
     app.frames(20);
-    let on_board = |app: &mut TestApp| app.target(".github-board").is_ok();
+    let on_board = |app: &mut TestApp| app.target(".plugin-board").is_ok();
     assert!(on_board(&mut app), "the board in its page: {}", app.tree());
     assert!(app.find("#chat-composer >> role:textbox").is_none(), "{}", app.tree());
-    assert!(app.target("#plugin-page-area >> .github-board").is_ok(), "{}", app.tree());
+    assert!(app.target("#plugin-page-area >> .plugin-board").is_ok(), "{}", app.tree());
     assert!(app.bounds("#panel").width < 1., "closed: {}", app.tree());
     assert!(app.host.run_command("shell.toggle_files"));
     assert!(app.wait_until(|app| app.bounds("#panel").width > 200.), "{}", app.tree());
@@ -3368,7 +3210,6 @@ fn every_list_row_hovers_by_the_design_system_s_one_recipe() {
     for (file, uses) in [
         ("ui/ds/git.luau", "require(\"@self/list_row\")"),
         ("plugins-builtin/git/history.luau", "require(\"@ds/list_row\")"),
-        ("plugins-builtin/github/board.luau", "require(\"@ds/list_row\")"),
     ] {
         let src = read(file);
         assert!(src.contains(uses), "{file} doesn't use the list row");
