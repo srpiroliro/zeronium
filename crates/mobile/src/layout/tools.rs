@@ -239,7 +239,14 @@ fn lines_block(ctx: &mut Ctx, st: &Styles, text: &str, wrap: Option<usize>) -> O
     Some(DetailBlock::Lines { lines, more })
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static DIFF_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 fn diff_block(ctx: &mut Ctx, st: &Styles, diff: &zeronium_proto::ToolDiff) -> Option<DetailBlock> {
+    #[cfg(test)]
+    DIFF_CALLS.with(|c| c.set(c.get() + 1));
     let old = diff.old_text.as_deref().unwrap_or("");
     let base = diff.start_line.unwrap_or(1).max(1) as u32;
     let text_diff = similar::TextDiff::configure()
@@ -533,6 +540,7 @@ pub(crate) struct ThoughtBody {
 
 #[derive(Default)]
 pub(crate) struct ThoughtState {
+    pub entry_id: String,
     parser: IncrementalParser,
     source: Option<(usize, u64, bool)>,
     lines: Vec<Vec<InlineRun>>,
@@ -684,9 +692,118 @@ fn place_thought(t: &ThoughtBody, bx: f32, by: f32, bw: f32, o: &mut DisplayBuil
     }
 }
 
+fn hash_json_value(h: &mut impl std::hash::Hasher, v: &serde_json::Value) {
+    use std::hash::Hash;
+    match v {
+        serde_json::Value::Null => 0u8.hash(h),
+        serde_json::Value::Bool(b) => {
+            1u8.hash(h);
+            b.hash(h);
+        }
+        serde_json::Value::Number(n) => {
+            2u8.hash(h);
+            n.hash(h);
+        }
+        serde_json::Value::String(s) => {
+            3u8.hash(h);
+            s.hash(h);
+        }
+        serde_json::Value::Array(arr) => {
+            4u8.hash(h);
+            arr.len().hash(h);
+            for item in arr {
+                hash_json_value(h, item);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            5u8.hash(h);
+            map.len().hash(h);
+            for (k, val) in map {
+                k.hash(h);
+                hash_json_value(h, val);
+            }
+        }
+    }
+}
+
+fn hash_tool_call(h: &mut impl std::hash::Hasher, call: &ToolCall) {
+    use std::hash::Hash;
+    match call {
+        ToolCall::Exec { command } => {
+            0u8.hash(h);
+            command.hash(h);
+        }
+        ToolCall::ReadFile { path } => {
+            1u8.hash(h);
+            path.hash(h);
+        }
+        ToolCall::WriteFile { path, content } => {
+            2u8.hash(h);
+            path.hash(h);
+            content.hash(h);
+        }
+        ToolCall::EditFile { path, old_string, new_string } => {
+            3u8.hash(h);
+            path.hash(h);
+            old_string.hash(h);
+            new_string.hash(h);
+        }
+        ToolCall::ApplyPatch { path } => {
+            4u8.hash(h);
+            path.hash(h);
+        }
+        ToolCall::Search { pattern, path } => {
+            5u8.hash(h);
+            pattern.hash(h);
+            path.hash(h);
+        }
+        ToolCall::Glob { pattern } => {
+            6u8.hash(h);
+            pattern.hash(h);
+        }
+        ToolCall::WebFetch { url, prompt } => {
+            7u8.hash(h);
+            url.hash(h);
+            prompt.hash(h);
+        }
+        ToolCall::WebSearch { query } => {
+            8u8.hash(h);
+            query.hash(h);
+        }
+        ToolCall::Todo { items } => {
+            9u8.hash(h);
+            items.len().hash(h);
+            for item in items {
+                item.done.hash(h);
+                item.text.hash(h);
+            }
+        }
+        ToolCall::Mcp { server, tool, input } => {
+            10u8.hash(h);
+            server.hash(h);
+            tool.hash(h);
+            input.is_some().hash(h);
+            if let Some(v) = input {
+                hash_json_value(h, v);
+            }
+        }
+        ToolCall::Unknown { name, input } => {
+            11u8.hash(h);
+            name.hash(h);
+            input.is_some().hash(h);
+            if let Some(v) = input {
+                hash_json_value(h, v);
+            }
+        }
+    }
+}
+
 impl RowBuilder {
-    fn thought_body(&mut self, ctx: &mut Ctx, st: &Styles, key: &str, text: &str, live: bool) -> Arc<ThoughtBody> {
-        let state = self.thoughts.entry(key.to_owned()).or_default();
+    fn thought_body(&mut self, ctx: &mut Ctx, st: &Styles, entry_id: &str, key: &str, text: &str, live: bool) -> Arc<ThoughtBody> {
+        let state = self.thoughts.entry(key.to_owned()).or_insert_with(|| ThoughtState {
+            entry_id: entry_id.to_owned(),
+            ..ThoughtState::default()
+        });
         let source = (text.len(), quick_hash(text), live);
         if let (Some(body), Some(fed)) = (&state.body, state.source)
             && fed == source
@@ -714,16 +831,78 @@ impl RowBuilder {
         self.thoughts.get(key).and_then(|s| s.body.clone())
     }
 
-    pub(crate) fn tool_row(&mut self, ctx: &mut Ctx, entry_id: &str, id: &str, parts: &[&MessagePart], live: bool, agents: bool) -> RowCore {
+    fn tool_group_sig(&self, key: u64, id: &str, parts: &[&MessagePart], live: bool, agents: bool, expanded: bool) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        0x544F_4F4Cu32.hash(&mut h);
+        live.hash(&mut h);
+        agents.hash(&mut h);
+        expanded.hash(&mut h);
+        parts.len().hash(&mut h);
+        let last = parts.len().saturating_sub(1);
+        for (i, part) in parts.iter().enumerate() {
+            part.id().hash(&mut h);
+            let dkey = row_key(&format!("{id}/{}", part.id()));
+            match part {
+                MessagePart::Tool { call, is_error, resolved, output, diff, diff_stats, subagent_ref, subagent_status, .. } => {
+                    1u8.hash(&mut h);
+                    hash_tool_call(&mut h, call);
+                    is_error.hash(&mut h);
+                    resolved.hash(&mut h);
+                    if expanded {
+                        subagent_ref.hash(&mut h);
+                        subagent_status.map(|s| s as u8).hash(&mut h);
+                        let open = !agents && self.detail_open.get(&dkey).copied().unwrap_or(false);
+                        open.hash(&mut h);
+                        if open {
+                            output.hash(&mut h);
+                            if let Some(diff) = diff {
+                                true.hash(&mut h);
+                                diff.path.hash(&mut h);
+                                diff.old_text.hash(&mut h);
+                                diff.new_text.hash(&mut h);
+                                diff.start_line.hash(&mut h);
+                                diff.truncated.hash(&mut h);
+                            } else {
+                                false.hash(&mut h);
+                            }
+                            if let Some(stats) = diff_stats {
+                                stats.len().hash(&mut h);
+                                for stat in stats {
+                                    stat.path.hash(&mut h);
+                                    stat.additions.hash(&mut h);
+                                    stat.deletions.hash(&mut h);
+                                }
+                            } else {
+                                0u8.hash(&mut h);
+                            }
+                        }
+                    }
+                }
+                MessagePart::Reasoning { text, .. } => {
+                    2u8.hash(&mut h);
+                    if expanded {
+                        let tail = live && i == last;
+                        let open = self.detail_open.get(&dkey).copied().unwrap_or(tail);
+                        tail.hash(&mut h);
+                        open.hash(&mut h);
+                        if open {
+                            text.len().hash(&mut h);
+                            quick_hash(text).hash(&mut h);
+                        }
+                    }
+                }
+                _ => {
+                    3u8.hash(&mut h);
+                }
+            }
+        }
+        key.hash(&mut h);
+        h.finish()
+    }
+
+    pub(crate) fn tool_row(&mut self, ctx: &mut Ctx, entry_id: &str, id: &str, parts: &[&MessagePart], live: bool, agents: bool) -> Arc<RowCore> {
         let key = row_key(id);
-        let calls: Vec<(ToolCall, bool)> = parts
-            .iter()
-            .filter_map(|p| match p {
-                MessagePart::Tool { call, is_error, .. } => Some((call.clone(), *is_error)),
-                _ => None,
-            })
-            .collect();
-        let thoughts = parts.iter().filter(|p| matches!(p, MessagePart::Reasoning { .. })).count();
         let expanded = agents
             || if self.expanded.contains(&key) {
                 true
@@ -732,6 +911,32 @@ impl RowBuilder {
             } else {
                 live
             };
+        let sig = self.tool_group_sig(key, id, parts, live, agents, expanded);
+        self.cached_row(key, sig, |this| {
+            this.build_tool_row(ctx, entry_id, id, key, parts, live, agents, expanded)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_tool_row(
+        &mut self,
+        ctx: &mut Ctx,
+        entry_id: &str,
+        id: &str,
+        key: u64,
+        parts: &[&MessagePart],
+        live: bool,
+        agents: bool,
+        expanded: bool,
+    ) -> RowCore {
+        let calls: Vec<(ToolCall, bool)> = parts
+            .iter()
+            .filter_map(|p| match p {
+                MessagePart::Tool { call, is_error, .. } => Some((call.clone(), *is_error)),
+                _ => None,
+            })
+            .collect();
+        let thoughts = parts.iter().filter(|p| matches!(p, MessagePart::Reasoning { .. })).count();
         let size = 12.0 * T;
         let st = Styles {
             label: ctx.typo.style(Family::Sans, Weight::Regular, false, size),
@@ -799,7 +1004,7 @@ impl RowBuilder {
                         let tail = live && i == last;
                         let open = self.detail_open.get(&dkey).copied().unwrap_or(tail);
                         let body = if open && !text.trim().is_empty() {
-                            vec![DetailBlock::Thought(self.thought_body(ctx, &st, &format!("{entry_id}#{}", part.id()), text, tail))]
+                            vec![DetailBlock::Thought(self.thought_body(ctx, &st, entry_id, &format!("{entry_id}#{}", part.id()), text, tail))]
                         } else {
                             Vec::new()
                         };

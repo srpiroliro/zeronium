@@ -10,6 +10,7 @@ final class TerminalTab: TerminalListener, @unchecked Sendable {
     private(set) var phase: TerminalPhase = .connecting
     private(set) var title: String?
     private(set) var direct = false
+    private(set) var latestFrame: TerminalFrame?
     var onPhaseChange: (() -> Void)?
 
     init(chatId: String, session: TerminalSession, ordinal: Int) {
@@ -49,6 +50,16 @@ final class TerminalTab: TerminalListener, @unchecked Sendable {
         return Token { [weak self] in self?.observers[id] = nil }
     }
 
+    func applyFrame(_ frame: TerminalFrame) {
+        latestFrame = frame
+        direct = frame.direct
+        if frame.phase != phase || frame.title != title {
+            phase = frame.phase
+            title = frame.title
+            onPhaseChange?()
+        }
+    }
+
     func changed() {
         lock.lock()
         let schedule = !scheduled
@@ -60,14 +71,8 @@ final class TerminalTab: TerminalListener, @unchecked Sendable {
             lock.lock()
             scheduled = false
             lock.unlock()
-            let phase = session.phase()
-            let title = session.title()
-            direct = session.isDirect()
-            if phase != self.phase || title != self.title {
-                self.phase = phase
-                self.title = title
-                onPhaseChange?()
-            }
+            let frame = session.frame()
+            applyFrame(frame)
             observers.values.forEach { $0() }
         }
     }

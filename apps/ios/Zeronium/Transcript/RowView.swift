@@ -1,9 +1,17 @@
 import UIKit
 
 final class RowCanvas: UIView {
-    var model: RowModel? { didSet { setNeedsDisplay() } }
+    var model: RowModel? {
+        didSet {
+            if model !== oldValue { setNeedsDisplay() }
+        }
+    }
     var layerIndex = 0
-    var pass: RowModel.Pass = .all
+    var pass: RowModel.Pass = .all {
+        didSet {
+            if pass != oldValue { setNeedsDisplay() }
+        }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -20,7 +28,7 @@ final class RowCanvas: UIView {
         guard let model, let ctx = UIGraphicsGetCurrentContext() else { return }
         let state = Signposts.transcript.beginInterval("draw-row")
         defer { Signposts.transcript.endInterval("draw-row", state) }
-        model.draw(layer: layerIndex, in: ctx, traits: traitCollection, hairline: 1 / max(1, traitCollection.displayScale), pass: pass)
+        model.draw(layer: layerIndex, in: ctx, clipRect: rect, traits: traitCollection, hairline: 1 / max(1, traitCollection.displayScale), pass: pass)
     }
 
     override func traitCollectionDidChange(_ previous: UITraitCollection?) {
@@ -40,11 +48,30 @@ protocol RowViewDelegate: AnyObject {
 }
 
 final class RowView: UIView {
+    private enum WidgetPoolKey: Hashable {
+        case copyCode
+        case disclosure
+        case toolStatus(running: Bool, failed: Bool)
+        case image(reference: String)
+        case spinner
+        case working
+        case detail
+        case icon(name: String, color: ColorRole, symbolPointSize: Int)
+        case chevron
+        case toolRail
+        case toolToggle(detail: UInt64)
+        case action(action: String, label: String)
+        case subagent(docId: String?, title: String)
+        case shimmer
+        case visual(id: String)
+    }
+
     private(set) var model: RowModel?
     private let canvas = RowCanvas()
     private let fresh = RowCanvas()
     private var scrollers: [UIScrollView] = []
     private var widgetViews: [UIView] = []
+    private var keyedWidgets: [WidgetPoolKey: [UIView]] = [:]
     private var textElement: UIAccessibilityElement?
 
     override var accessibilityElements: [Any]? {
@@ -101,6 +128,7 @@ final class RowView: UIView {
     var key: UInt64 { model?.display.key ?? 0 }
     var version: UInt64 { model?.display.version ?? 0 }
     var kind: RowKind = .markdown
+    var rowIndex: UInt32 = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -113,8 +141,13 @@ final class RowView: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     func configure(_ model: RowModel, kind: RowKind) {
+        if self.model === model && self.kind == kind { return }
         let previous = self.model?.display
-        let grew = previous.map { $0.key == model.display.key && model.display.text.hasPrefix($0.text) && model.display.text.count > $0.text.count } ?? false
+        let grew = previous.map {
+            $0.key == model.display.key
+                && model.display.text.utf8.count > $0.text.utf8.count
+                && model.display.text.hasPrefix($0.text)
+        } ?? false
         let veilFrom = grew ? UInt32((previous?.text ?? "").utf16.count) : 0
         self.model = model
         self.kind = kind
@@ -134,7 +167,6 @@ final class RowView: UIView {
             } completion: { [weak self] done in
                 guard done, let self, self.model === model else { return }
                 self.canvas.pass = .all
-                self.canvas.setNeedsDisplay()
                 self.fresh.isHidden = true
             }
         } else {
@@ -169,7 +201,11 @@ final class RowView: UIView {
             s.clipsToBounds = true
             let c = RowCanvas()
             s.addSubview(c)
-            addSubview(s)
+            if let lastScroller = scrollers.last {
+                insertSubview(s, aboveSubview: lastScroller)
+            } else {
+                insertSubview(s, aboveSubview: fresh)
+            }
             scrollers.append(s)
         }
         for (i, s) in scrollers.enumerated() {
@@ -193,132 +229,207 @@ final class RowView: UIView {
     }
 
     private func layoutWidgets(_ d: RowDisplay) {
-        uploadRings.removeAll()
-        for v in widgetViews where v.superview === self || scrollers.contains(where: { $0 === v.superview }) {
-            v.removeFromSuperview()
+        uploadRings.removeAll(keepingCapacity: true)
+        var available: [WidgetPoolKey: [UIView]] = [:]
+        available.reserveCapacity(keyedWidgets.count)
+        for (k, list) in keyedWidgets {
+            available[k] = list.reversed()
         }
+        keyedWidgets.removeAll(keepingCapacity: true)
         widgetViews.removeAll(keepingCapacity: true)
+
+        func take(_ poolKey: WidgetPoolKey) -> UIView? {
+            guard var bucket = available[poolKey], let reused = bucket.popLast() else { return nil }
+            if bucket.isEmpty {
+                available.removeValue(forKey: poolKey)
+            } else {
+                available[poolKey] = bucket
+            }
+            return reused
+        }
+
+        let liveRail = d.widgets.contains { if case .shimmer = $0.kind { return true } else { return false } }
+
         for w in d.widgets {
             let rect = CGRect(x: CGFloat(w.x), y: CGFloat(w.y), width: CGFloat(w.w), height: CGFloat(w.h))
             let host: UIView = w.scroller.flatMap { Int($0) < scrollers.count ? scrollers[Int($0)] : nil } ?? self
+            let poolKey: WidgetPoolKey
             let view: UIView
             switch w.kind {
             case .copyCode:
-                let b = CopyButton(payload: w.payload ?? "")
-                view = b
+                poolKey = .copyCode
+                if let b = take(poolKey) as? CopyButton {
+                    b.payload = w.payload ?? ""
+                    view = b
+                } else {
+                    view = CopyButton(payload: w.payload ?? "")
+                }
             case let .disclosure(expanded):
-                let b = DisclosureControl(expanded: expanded, chevron: false)
-                b.addAction(UIAction { [weak self] _ in
+                poolKey = .disclosure
+                let b: DisclosureControl
+                if let reused = take(poolKey) as? DisclosureControl {
+                    b = reused
+                } else {
+                    b = DisclosureControl(expanded: expanded, chevron: false)
+                }
+                b.update(expanded: expanded, toggleKey: d.key) { [weak self] key in
                     guard let self else { return }
-                    self.delegate?.rowView(self, toggle: d.key)
-                }, for: .touchUpInside)
+                    self.delegate?.rowView(self, toggle: key)
+                }
                 view = b
             case let .toolStatus(running, failed):
-                view = ToolStatusView(running: running, failed: failed)
+                poolKey = .toolStatus(running: running, failed: failed)
+                view = take(poolKey) ?? ToolStatusView(running: running, failed: failed)
             case let .image(reference):
-                let iv = UIImageView()
-                iv.contentMode = .scaleAspectFill
-                iv.clipsToBounds = true
-                iv.layer.cornerRadius = min(rect.width, rect.height) > 120 ? 14 : 12
-                iv.layer.cornerCurve = .continuous
-                iv.isUserInteractionEnabled = true
-                iv.accessibilityTraits = .image
-                iv.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(openImage(_:))))
-                delegate?.rowView(self, imageFor: reference, into: iv)
-                if reference.hasPrefix("pending://") {
-                    iv.frame = rect
-                    let ring = UploadRingView(frame: CGRect(origin: .zero, size: rect.size))
-                    ring.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-                    ring.progress = uploadProgress
-                    iv.addSubview(ring)
-                    uploadRings.append(ring)
+                poolKey = .image(reference: reference)
+                let radius: CGFloat = min(rect.width, rect.height) > 120 ? 14 : 12
+                if let iv = take(poolKey) as? UIImageView {
+                    iv.layer.cornerRadius = radius
+                    if let ring = iv.subviews.first(where: { $0 is UploadRingView }) as? UploadRingView {
+                        ring.progress = uploadProgress
+                        uploadRings.append(ring)
+                    }
+                    view = iv
+                } else {
+                    let iv = UIImageView()
+                    iv.contentMode = .scaleAspectFill
+                    iv.clipsToBounds = true
+                    iv.layer.cornerRadius = radius
+                    iv.layer.cornerCurve = .continuous
+                    iv.isUserInteractionEnabled = true
+                    iv.accessibilityTraits = .image
+                    iv.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(openImage(_:))))
+                    delegate?.rowView(self, imageFor: reference, into: iv)
+                    if reference.hasPrefix("pending://") {
+                        iv.frame = rect
+                        let ring = UploadRingView(frame: CGRect(origin: .zero, size: rect.size))
+                        ring.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                        ring.progress = uploadProgress
+                        iv.addSubview(ring)
+                        uploadRings.append(ring)
+                    }
+                    view = iv
                 }
-                view = iv
             case .spinner:
-                view = StatusGlyph(.spinner)
+                poolKey = .spinner
+                view = take(poolKey) ?? StatusGlyph(.spinner)
             case let .working(sinceMs, streaming):
-                view = WorkingIndicatorView(since: sinceMs.map { Date(timeIntervalSince1970: Double($0) / 1000) }, streaming: streaming)
+                poolKey = .working
+                let since = sinceMs.map { Date(timeIntervalSince1970: Double($0) / 1000) }
+                if let existing = take(poolKey) as? WorkingIndicatorView {
+                    existing.update(since: since, streaming: streaming)
+                    view = existing
+                } else {
+                    view = WorkingIndicatorView(since: since, streaming: streaming)
+                }
             case let .detail(title):
-                let b = UIControl()
-                b.accessibilityLabel = "\(title) details"
-                b.accessibilityTraits = .button
-                let payload = w.payload ?? ""
-                b.addAction(UIAction { [weak self] _ in
-                    guard let vc = self?.findViewController() else { return }
-                    let sheet = UINavigationController(rootViewController: SelectTextViewController(text: payload, title: title, mono: true))
-                    if let s = sheet.sheetPresentationController { s.detents = [.medium(), .large()]; s.prefersGrabberVisible = true }
-                    vc.present(sheet, animated: true)
-                }, for: .touchUpInside)
+                poolKey = .detail
+                let b: DetailButtonControl
+                if let reused = take(poolKey) as? DetailButtonControl {
+                    b = reused
+                } else {
+                    b = DetailButtonControl()
+                }
+                b.configure(title: title, payload: w.payload ?? "")
                 view = b
             case let .icon(name, color):
-                let iv: UIImageView
-                if let asset = RowView.asset(name) {
-                    iv = UIImageView(image: asset)
-                    iv.contentMode = .scaleAspectFit
+                let asset = RowView.asset(name)
+                let symbolPointSize = asset == nil ? Int((rect.height * 0.8 * 10).rounded()) : 0
+                poolKey = .icon(name: name, color: color, symbolPointSize: symbolPointSize)
+                if let iv = take(poolKey) as? UIImageView {
+                    view = iv
                 } else {
-                    iv = UIImageView(image: UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: rect.height * 0.8, weight: .medium)))
-                    iv.contentMode = .center
+                    let iv: UIImageView
+                    if let asset {
+                        iv = UIImageView(image: asset)
+                        iv.contentMode = .scaleAspectFit
+                    } else {
+                        iv = UIImageView(image: UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: rect.height * 0.8, weight: .medium)))
+                        iv.contentMode = .center
+                    }
+                    iv.tintColor = Palette.color(color)
+                    view = iv
                 }
-                iv.tintColor = Palette.color(color)
-                view = iv
             case let .chevron(expanded):
-                view = ToolChevronView(key: d.key, expanded: expanded)
+                poolKey = .chevron
+                if let existing = take(poolKey) as? ToolChevronView {
+                    existing.update(key: d.key, expanded: expanded)
+                    view = existing
+                } else {
+                    view = ToolChevronView(key: d.key, expanded: expanded)
+                }
             case let .toolRail(trunkX, bend, branchEnd, rowMid, tops, heights):
-                let live = d.widgets.contains { if case .shimmer = $0.kind { return true } else { return false } }
-                view = ToolRailView(key: d.key, trunkX: trunkX, bend: bend, branchEnd: branchEnd, rowMid: rowMid, tops: tops, heights: heights, rowWidth: CGFloat(d.width) - rect.minX, live: live)
+                poolKey = .toolRail
+                let railWidth = CGFloat(d.width) - rect.minX
+                if let existing = take(poolKey) as? ToolRailView {
+                    existing.update(key: d.key, trunkX: trunkX, bend: bend, branchEnd: branchEnd, rowMid: rowMid, tops: tops, heights: heights, rowWidth: railWidth, live: liveRail)
+                    view = existing
+                } else {
+                    view = ToolRailView(key: d.key, trunkX: trunkX, bend: bend, branchEnd: branchEnd, rowMid: rowMid, tops: tops, heights: heights, rowWidth: railWidth, live: liveRail)
+                }
             case let .toolToggle(detail, open):
-                let b = ToolToggleControl()
-                b.accessibilityTraits = .button
-                b.accessibilityLabel = open ? "Hide details" : "Show details"
-                b.addAction(UIAction { [weak self] _ in
+                poolKey = .toolToggle(detail: detail)
+                let b = (take(poolKey) as? ToolToggleControl) ?? ToolToggleControl()
+                b.configure(detail: detail, open: open) { [weak self] detailId, isOpen in
                     guard let self else { return }
-                    UISelectionFeedbackGenerator().selectionChanged()
-                    self.delegate?.rowView(self, toggleDetail: detail, open: open)
-                }, for: .touchUpInside)
+                    self.delegate?.rowView(self, toggleDetail: detailId, open: isOpen)
+                }
                 view = b
             case let .action(action, label):
-                var c = UIButton.Configuration.filled()
-                c.title = label
-                c.cornerStyle = .capsule
-                c.baseBackgroundColor = Palette.color(.dangerSoft)
-                c.baseForegroundColor = Palette.background
-                c.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)
-                c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { a in
-                    var a = a
-                    a.font = Fonts.ui(.sansSemibold, 14)
-                    return a
-                }
-                let b = UIButton(configuration: c, primaryAction: UIAction { [weak self] _ in
-                    guard let self else { return }
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    self.delegate?.rowView(self, perform: action)
-                })
-                b.accessibilityIdentifier = "transcript-action-\(action)"
-                view = b
-            case let .subagent(docId, title, running, failed):
-                let card = SubagentCardControl()
-                card.accessibilityTraits = .button
-                card.accessibilityLabel = "Subagent: \(title)"
-                card.accessibilityValue = running ? "Working" : failed ? "Failed" : "Done"
-                card.accessibilityIdentifier = "subagent-card"
-                card.isEnabled = docId != nil
-                if let docId {
-                    card.addAction(UIAction { [weak self] _ in
+                poolKey = .action(action: action, label: label)
+                if let existing = take(poolKey) {
+                    view = existing
+                } else {
+                    var c = UIButton.Configuration.filled()
+                    c.title = label
+                    c.cornerStyle = .capsule
+                    c.baseBackgroundColor = Palette.color(.dangerSoft)
+                    c.baseForegroundColor = Palette.background
+                    c.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)
+                    c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { a in
+                        var a = a
+                        a.font = Fonts.ui(.sansSemibold, 14)
+                        return a
+                    }
+                    let b = UIButton(configuration: c, primaryAction: UIAction { [weak self] _ in
                         guard let self else { return }
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        self.delegate?.rowView(self, openSubagent: docId, title: title, running: running)
-                    }, for: .touchUpInside)
+                        self.delegate?.rowView(self, perform: action)
+                    })
+                    b.accessibilityIdentifier = "transcript-action-\(action)"
+                    view = b
+                }
+            case let .subagent(docId, title, running, failed):
+                poolKey = .subagent(docId: docId, title: title)
+                let card = (take(poolKey) as? SubagentCardControl) ?? SubagentCardControl()
+                card.configure(docId: docId, title: title, running: running, failed: failed) { [weak self] id, t, r in
+                    guard let self else { return }
+                    self.delegate?.rowView(self, openSubagent: id, title: t, running: r)
                 }
                 view = card
             case .shimmer:
-                view = ShimmerView(model: model!, rect: rect)
+                poolKey = .shimmer
+                if let existing = take(poolKey) as? ShimmerView {
+                    existing.update(model: model!, rect: rect)
+                    view = existing
+                } else {
+                    view = ShimmerView(model: model!, rect: rect)
+                }
             case let .visual(id):
-                view = delegate?.rowView(self, visualFor: id) ?? UIView()
+                poolKey = .visual(id: id)
+                view = take(poolKey) ?? delegate?.rowView(self, visualFor: id) ?? UIView()
                 (view as? VisualView)?.active = !isHidden
             }
-            view.frame = rect
-            host.addSubview(view)
+            if view.frame != rect { view.frame = rect }
+            if view.superview !== host { host.addSubview(view) }
+            keyedWidgets[poolKey, default: []].append(view)
             widgetViews.append(view)
+        }
+
+        for list in available.values {
+            for v in list where v.superview === self || scrollers.contains(where: { $0 === v.superview }) {
+                v.removeFromSuperview()
+            }
         }
     }
 
@@ -356,8 +467,32 @@ final class RowView: UIView {
     }
 }
 
+final class DetailButtonControl: UIControl {
+    private var detailTitle: String = ""
+    private var payload: String = ""
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        accessibilityTraits = .button
+        addAction(UIAction { [weak self] _ in
+            guard let self, let vc = self.findViewController() else { return }
+            let sheet = UINavigationController(rootViewController: SelectTextViewController(text: self.payload, title: self.detailTitle, mono: true))
+            if let s = sheet.sheetPresentationController { s.detents = [.medium(), .large()]; s.prefersGrabberVisible = true }
+            vc.present(sheet, animated: true)
+        }, for: .touchUpInside)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(title: String, payload: String) {
+        self.detailTitle = title
+        self.payload = payload
+        accessibilityLabel = "\(title) details"
+    }
+}
+
 final class CopyButton: UIButton {
-    private let payload: String
+    var payload: String
 
     init(payload: String) {
         self.payload = payload
@@ -385,10 +520,17 @@ final class CopyButton: UIButton {
 }
 
 final class DisclosureControl: UIControl {
+    private var toggleKey: UInt64 = 0
+    private var onToggle: ((UInt64) -> Void)?
+
     init(expanded: Bool, chevron: Bool) {
         super.init(frame: .zero)
         accessibilityTraits = .button
         accessibilityLabel = expanded ? "Collapse" : "Expand"
+        addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.onToggle?(self.toggleKey)
+        }, for: .touchUpInside)
         guard chevron else { return }
         let iv = UIImageView(image: UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)))
         iv.tintColor = Palette.tertiary
@@ -398,6 +540,15 @@ final class DisclosureControl: UIControl {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func update(expanded: Bool, toggleKey: UInt64, onToggle: @escaping (UInt64) -> Void) {
+        self.toggleKey = toggleKey
+        self.onToggle = onToggle
+        accessibilityLabel = expanded ? "Collapse" : "Expand"
+        if let iv = viewWithTag(1) {
+            iv.transform = expanded ? CGAffineTransform(rotationAngle: .pi / 2) : .identity
+        }
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -440,8 +591,8 @@ final class ToolStatusView: UIView {
 final class WorkingIndicatorView: UIView {
     private let grid = StatusGlyph(.trailer)
     private let label = UILabel()
-    private let since: Date?
-    private let word: String
+    private var since: Date?
+    private var word: String
     private var timer: Timer?
 
     init(since: Date?, streaming: Bool) {
@@ -457,6 +608,14 @@ final class WorkingIndicatorView: UIView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func update(since: Date?, streaming: Bool) {
+        let nextWord = streaming ? "Writing" : "Working"
+        if self.since == since && self.word == nextWord { return }
+        self.since = since
+        self.word = nextWord
+        tick()
+    }
 
     private func tick() {
         let secs = since.map { max(0, Int(Date().timeIntervalSince($0))) } ?? 0

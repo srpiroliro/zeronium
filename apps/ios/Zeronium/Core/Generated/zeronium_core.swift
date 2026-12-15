@@ -2279,6 +2279,8 @@ public func FfiConverterTypeCoreClient_lower(_ value: CoreClient) -> UInt64 {
 
 public protocol LayoutFrameProtocol: AnyObject, Sendable {
     
+    func allPlacements()  -> [RowPlacement]
+    
     func buildMicros()  -> UInt64
     
     func display(index: UInt32)  -> RowDisplay?
@@ -2362,6 +2364,15 @@ open class LayoutFrame: LayoutFrameProtocol, @unchecked Sendable {
 
     
 
+    
+open func allPlacements() -> [RowPlacement]  {
+    return try!  FfiConverterSequenceTypeRowPlacement.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeronium_mobile_fn_method_layoutframe_all_placements(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
     
 open func buildMicros() -> UInt64  {
     return try!  FfiConverterUInt64.lift(try! rustCall() {
@@ -18354,6 +18365,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeronium_mobile_checksum_method_voicesessionlistener_on_voice_closed() != 45989) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeronium_mobile_checksum_method_layoutframe_all_placements() != 54135) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeronium_mobile_checksum_method_layoutframe_build_micros() != 18580) {

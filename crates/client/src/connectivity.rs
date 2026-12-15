@@ -28,7 +28,7 @@ pub enum SendState {
     Failed,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RawConnectivity {
     pub path_offline: bool,
     pub registry_connected: bool,
@@ -40,16 +40,22 @@ pub(crate) struct RawConnectivity {
 #[derive(Debug, Default)]
 pub(crate) struct ConnectivityTracker {
     degraded_since: HashMap<String, i64>,
+    last_raw: Option<RawConnectivity>,
+    grace_deadline_ms: Option<i64>,
 }
 
 impl ConnectivityTracker {
-    fn graced(&mut self, key: &str, raw_degraded: bool, now: i64) -> bool {
+    fn graced(&mut self, key: &str, raw_degraded: bool, now: i64) -> (bool, Option<i64>) {
         if !raw_degraded {
             self.degraded_since.remove(key);
-            return false;
+            return (false, None);
         }
         let since = *self.degraded_since.entry(key.to_owned()).or_insert(now);
-        now - since >= DEGRADE_GRACE_MS
+        if now - since >= DEGRADE_GRACE_MS {
+            (true, None)
+        } else {
+            (false, Some(since.saturating_add(DEGRADE_GRACE_MS)))
+        }
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -57,25 +63,50 @@ impl ConnectivityTracker {
         !self.degraded_since.is_empty()
     }
 
+    pub fn needs_compute(&self, raw: &RawConnectivity, now: i64) -> bool {
+        self.last_raw.as_ref() != Some(raw)
+            || self.grace_deadline_ms.is_some_and(|at| now >= at)
+    }
+
     pub fn compute(&mut self, raw: &RawConnectivity, now: i64) -> Connectivity {
-        let offline = self.graced("os", raw.path_offline, now);
-        let registry_down = self.graced("registry", !raw.registry_connected, now);
+        let mut next_deadline: Option<i64> = None;
+        let mut track = |deadline: Option<i64>| {
+            if let Some(at) = deadline {
+                next_deadline = Some(next_deadline.map_or(at, |cur| cur.min(at)));
+            }
+        };
+        let (offline, d) = self.graced("os", raw.path_offline, now);
+        track(d);
+        let (registry_down, d) = self.graced("registry", !raw.registry_connected, now);
+        track(d);
         let mut degraded = BTreeSet::new();
-        let mut live_keys: Vec<String> = vec!["os".into(), "registry".into()];
         let mut retry_at = raw.registry_retry_at_ms;
-        for (chat_id, connected, chat_retry) in &raw.chat_rooms {
-            let key = format!("chat:{chat_id}");
-            if self.graced(&key, !connected, now) {
-                degraded.insert(chat_id.clone());
+        if raw.chat_rooms.is_empty() {
+            self.degraded_since
+                .retain(|key, _| key == "os" || key == "registry");
+        } else {
+            let mut live_keys: Vec<String> = Vec::with_capacity(raw.chat_rooms.len() + 2);
+            live_keys.push("os".into());
+            live_keys.push("registry".into());
+            for (chat_id, connected, chat_retry) in &raw.chat_rooms {
+                let key = format!("chat:{chat_id}");
+                let (chat_degraded, d) = self.graced(&key, !connected, now);
+                track(d);
+                if chat_degraded {
+                    degraded.insert(chat_id.clone());
+                }
+                live_keys.push(key);
+                if let Some(at) = chat_retry
+                    && retry_at.is_none_or(|current| *at < current)
+                {
+                    retry_at = Some(*at);
+                }
             }
-            live_keys.push(key);
-            if let Some(at) = chat_retry
-                && retry_at.is_none_or(|current| *at < current)
-            {
-                retry_at = Some(*at);
-            }
+            self.degraded_since
+                .retain(|key, _| live_keys.contains(key));
         }
-        self.degraded_since.retain(|key, _| live_keys.contains(key));
+        self.last_raw = Some(raw.clone());
+        self.grace_deadline_ms = next_deadline;
         let state = if offline {
             ConnectivityState::Offline
         } else if registry_down {

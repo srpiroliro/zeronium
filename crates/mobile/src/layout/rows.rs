@@ -1,4 +1,6 @@
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -6,12 +8,15 @@ use zeronium_doc::parts::MessagePart;
 use zeronium_doc::parts::MessageStatus;
 use zeronium_client::workspace::WorkspaceSnapshot;
 use zeronium_doc::schema::{MessageRole, SessionMessageEntry};
-use zeronium_markdown::parser::{IncrementalParser, TopBlock};
+use zeronium_markdown::parser::{Block, IncrementalParser, TopBlock};
 use zeronium_text::WhiteSpace;
 
 use super::display::{ColorRole, DisplayBuilder, FadeEdge, TextRun, WidgetKind};
 use super::file_icons::file_icon_asset;
-use super::markdown::{Ctx, PBlock, PText, Px, place, place_text, prepare_block, prepare_plain};
+use super::markdown::{
+    CachedHighlight, Ctx, PBlock, PText, Px, place, place_text, prepare_block,
+    prepare_code_with_cache, prepare_plain,
+};
 use super::style::{Family, TYPE, Weight};
 use super::tools::{ThoughtState, ToolGroup, place_tools};
 
@@ -157,17 +162,53 @@ impl Gap {
 }
 
 struct PartState {
+    entry_id: String,
     parser: IncrementalParser,
     source_len: usize,
-    source_hash: u64,
+    source_hash: Option<u64>,
     streaming: bool,
-    blocks: Vec<(Arc<TopBlock>, Arc<RowCore>)>,
+    blocks: Vec<(Arc<TopBlock>, Arc<RowCore>, bool)>,
+    code_highlights: HashMap<usize, CachedHighlight>,
 }
 
 struct EntryState {
     entry: Arc<SessionMessageEntry>,
     sig: u64,
+    workspace_dep: bool,
     rows: Vec<Placed>,
+}
+
+struct WorkspaceIndex<'a> {
+    ws: &'a WorkspaceSnapshot,
+    chats: OnceCell<Vec<(&'a str, Option<&'a str>)>>,
+}
+
+impl<'a> WorkspaceIndex<'a> {
+    fn new(ws: &'a WorkspaceSnapshot) -> Self {
+        Self {
+            ws,
+            chats: OnceCell::new(),
+        }
+    }
+
+    fn resolve_recipient(&self, key: &str) -> Option<&'a zeronium_client::workspace::SessionRow> {
+        let key = key.trim();
+        if key.is_empty() {
+            return None;
+        }
+        if let Some(row) = self.ws.session(key) {
+            return Some(row);
+        }
+        let chats = self.chats.get_or_init(|| {
+            self.ws
+                .sessions
+                .values()
+                .map(|row| (row.id.as_str(), row.has_title.then_some(row.title.as_str())))
+                .collect()
+        });
+        let id = zeronium_proto::agent_messages::resolve_chat_key(key, chats)?;
+        self.ws.session(id).map(Arc::as_ref)
+    }
 }
 
 #[derive(Default)]
@@ -175,6 +216,7 @@ pub(crate) struct RowBuilder {
     parts: HashMap<String, PartState>,
     pub(crate) thoughts: HashMap<String, ThoughtState>,
     entries: HashMap<String, EntryState>,
+    cached_rows: HashMap<u64, (u64, Arc<RowCore>)>,
     pending: HashMap<String, (String, Arc<RowCore>)>,
     working: Option<Arc<RowCore>>,
     pub expanded: HashSet<u64>,
@@ -184,43 +226,77 @@ pub(crate) struct RowBuilder {
 }
 
 pub(crate) fn quick_hash(s: &str) -> u64 {
-    use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     s.hash(&mut h);
     h.finish()
 }
 
+fn sig_hash<T: Hash>(tag: u32, value: &T) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    tag.hash(&mut h);
+    value.hash(&mut h);
+    h.finish()
+}
+
 impl RowBuilder {
+    pub(crate) fn cached_row<F>(&mut self, key: u64, sig: u64, build: F) -> Arc<RowCore>
+    where
+        F: FnOnce(&mut Self) -> RowCore,
+    {
+        if let Some((prev_sig, core)) = self.cached_rows.get(&key)
+            && *prev_sig == sig
+        {
+            return core.clone();
+        }
+        let core = Arc::new(build(self));
+        self.cached_rows.insert(key, (sig, core.clone()));
+        core
+    }
+
     pub fn build(&mut self, ctx: &mut Ctx, input: &TranscriptInput) -> Vec<Placed> {
         let mut out: Vec<Placed> = Vec::with_capacity(self.entries.len() * 2 + 4);
         let mut live_entries: HashSet<&str> = HashSet::with_capacity(input.entries.len());
-        let mut live_parts: HashSet<String> = HashSet::new();
+        let mut rebuilt_parts: HashMap<&str, HashSet<String>> = HashMap::new();
+        let ws_index = input.workspace.as_deref().map(WorkspaceIndex::new);
         let mut prev_role: Option<MessageRole> = None;
+        let mut any_rebuilt = false;
         for entry in &input.entries {
             live_entries.insert(entry.id.as_str());
             let first = out.is_empty();
-            let sig = self.entry_sig(entry, first, prev_role, input.workspace.as_deref());
+            let gaps = (first as u64) | ((prev_role.map_or(0, |r| r as u64 + 1)) << 1);
             let reuse = self
                 .entries
                 .get(&entry.id)
-                .filter(|s| Arc::ptr_eq(&s.entry, entry) && s.sig == sig)
-                .map(|s| s.rows.clone());
+                .filter(|s| Arc::ptr_eq(&s.entry, entry))
+                .and_then(|s| {
+                    let sig = if s.workspace_dep {
+                        self.entry_sig(entry, gaps, ws_index.as_ref()).0
+                    } else {
+                        gaps
+                    };
+                    (s.sig == sig).then(|| s.rows.clone())
+                });
             let rows = match reuse {
-                Some(rows) => {
-                    for part in &entry.parts {
-                        if matches!(part, MessagePart::Text { .. } | MessagePart::Reasoning { .. }) {
-                            live_parts.insert(format!("{}#{}", entry.id, part.id()));
-                        }
-                    }
-                    rows
-                }
+                Some(rows) => rows,
                 None => {
-                    let rows = self.entry_rows(ctx, entry, first, prev_role, input.workspace.as_deref(), &mut live_parts);
+                    any_rebuilt = true;
+                    let (sig, workspace_dep) = self.entry_sig(entry, gaps, ws_index.as_ref());
+                    let mut entry_live_parts = HashSet::new();
+                    let rows = self.entry_rows(
+                        ctx,
+                        entry,
+                        first,
+                        prev_role,
+                        ws_index.as_ref(),
+                        &mut entry_live_parts,
+                    );
+                    rebuilt_parts.insert(entry.id.as_str(), entry_live_parts);
                     self.entries.insert(
                         entry.id.clone(),
                         EntryState {
                             entry: entry.clone(),
                             sig,
+                            workspace_dep,
                             rows: rows.clone(),
                         },
                     );
@@ -232,9 +308,31 @@ impl RowBuilder {
             }
             out.extend(rows);
         }
+        let entries_before = self.entries.len();
         self.entries.retain(|id, _| live_entries.contains(id.as_str()));
-        self.parts.retain(|id, _| live_parts.contains(id));
-        self.thoughts.retain(|id, _| live_parts.contains(id));
+        let entries_removed = self.entries.len() != entries_before;
+        if any_rebuilt || entries_removed {
+            self.parts.retain(|id, state| {
+                if !live_entries.contains(state.entry_id.as_str()) {
+                    return false;
+                }
+                rebuilt_parts
+                    .get(state.entry_id.as_str())
+                    .is_none_or(|kept| kept.contains(id.as_str()))
+            });
+            self.thoughts.retain(|id, state| {
+                if !live_entries.contains(state.entry_id.as_str()) {
+                    return false;
+                }
+                rebuilt_parts
+                    .get(state.entry_id.as_str())
+                    .is_none_or(|kept| kept.contains(id.as_str()))
+            });
+            if !self.cached_rows.is_empty() {
+                let live_keys: HashSet<u64> = out.iter().map(|p| p.core.key).collect();
+                self.cached_rows.retain(|k, _| live_keys.contains(k));
+            }
+        }
 
         let mut live_pending = HashSet::new();
         for p in &input.pending {
@@ -283,12 +381,11 @@ impl RowBuilder {
 
     pub fn invalidate(&mut self, key: u64) {
         self.entries.retain(|_, s| !s.rows.iter().any(|p| p.core.key == key));
+        self.cached_rows.remove(&key);
         self.pending.retain(|_, (_, row)| row.key != key);
     }
 
-    fn entry_sig(&self, entry: &SessionMessageEntry, first: bool, prev: Option<MessageRole>, workspace: Option<&WorkspaceSnapshot>) -> u64 {
-        let gaps = (first as u64) | ((prev.map_or(0, |r| r as u64 + 1)) << 1);
-        use std::hash::{Hash, Hasher};
+    fn entry_sig(&self, entry: &SessionMessageEntry, gaps: u64, workspace: Option<&WorkspaceIndex<'_>>) -> (u64, bool) {
         if entry.role != MessageRole::User {
             let mut h = None::<std::collections::hash_map::DefaultHasher>;
             for part in &entry.parts {
@@ -301,7 +398,7 @@ impl RowBuilder {
                     });
                     for chat in chats {
                         recipient_chat(chat, workspace).hash(h);
-                        delegated_state(chat, workspace).hash(h);
+                        delegated_state(chat, workspace.map(|w| w.ws)).hash(h);
                     }
                 }
                 for message in zeronium_proto::agent_messages::outgoing_messages(call).into_iter().flatten() {
@@ -313,18 +410,21 @@ impl RowBuilder {
                     recipient_chat(&message.chat, workspace).hash(h);
                 }
             }
-            return h.map_or(gaps, |h| h.finish());
+            return match h {
+                Some(h) => (h.finish(), true),
+                None => (gaps, false),
+            };
         }
         let Some(MessagePart::Text { text, .. }) = entry.parts.iter().find(|p| matches!(p, MessagePart::Text { .. })) else {
-            return gaps;
+            return (gaps, false);
         };
         let Some((sender, _)) = zeronium_proto::agent_messages::agent_message_sender(text) else {
-            return gaps;
+            return (gaps, false);
         };
         let mut h = std::collections::hash_map::DefaultHasher::new();
         gaps.hash(&mut h);
-        sender_chat(&sender, workspace).hash(&mut h);
-        h.finish()
+        sender_chat(&sender, workspace.map(|w| w.ws)).hash(&mut h);
+        (h.finish(), true)
     }
 
     fn entry_rows(
@@ -333,7 +433,7 @@ impl RowBuilder {
         entry: &SessionMessageEntry,
         first: bool,
         prev: Option<MessageRole>,
-        workspace: Option<&WorkspaceSnapshot>,
+        workspace: Option<&WorkspaceIndex<'_>>,
         live_parts: &mut HashSet<String>,
     ) -> Vec<Placed> {
         let mut rows: Vec<Placed> = Vec::new();
@@ -366,7 +466,10 @@ impl RowBuilder {
             if zeronium_proto::delegation::wake_notice(&text).is_some() {
                 return rows;
             }
-            rows.push(Placed { core: Arc::new(self.user_row(ctx, &entry.id, &text, false, workspace)), gap });
+            rows.push(Placed {
+                core: Arc::new(self.user_row(ctx, &entry.id, &text, false, workspace.map(|w| w.ws))),
+                gap,
+            });
             return rows;
         }
         let streaming = entry.status == Some(MessageStatus::Streaming);
@@ -380,8 +483,8 @@ impl RowBuilder {
             *group_ix += 1;
             let gap = gap_for(rows, false);
             let agents = tools.iter().any(|p| matches!(p, MessagePart::Tool { call, .. } if call.is_subagent_spawn()));
-            let row = this.tool_row(ctx, &entry.id, &id, tools, streaming && tail, agents);
-            rows.push(Placed { core: Arc::new(row), gap });
+            let core = this.tool_row(ctx, &entry.id, &id, tools, streaming && tail, agents);
+            rows.push(Placed { core, gap });
             tools.clear();
         };
         let nparts = entry.parts.len();
@@ -393,8 +496,8 @@ impl RowBuilder {
                     flush_tools(self, ctx, &mut rows, &mut tools, &mut group_ix, false);
                     for (mi, message) in sent.iter().enumerate() {
                         let gap = gap_for(&rows, false);
-                        let row = self.outgoing_row(ctx, &entry.id, &format!("{id}.m{mi}"), message, !*resolved, *is_error, workspace);
-                        rows.push(Placed { core: Arc::new(row), gap });
+                        let core = self.outgoing_row(ctx, &entry.id, &format!("{id}.m{mi}"), message, !*resolved, *is_error, workspace);
+                        rows.push(Placed { core, gap });
                     }
                 }
                 MessagePart::Tool { id, call, is_error, resolved, chats, .. }
@@ -406,7 +509,7 @@ impl RowBuilder {
                         let chat = chats.get(mi).filter(|chat| !chat.is_empty());
                         let failed = *is_error || (!chats.is_empty() && chat.is_none());
                         let lead = delegated_lead(kind, failed);
-                        let core = delegated_row_core(
+                        let core = self.delegated_row(
                             ctx,
                             &entry.id,
                             &format!("{id}.d{mi}"),
@@ -416,7 +519,7 @@ impl RowBuilder {
                             !*resolved,
                             workspace,
                         );
-                        rows.push(Placed { core: Arc::new(core), gap });
+                        rows.push(Placed { core, gap });
                     }
                 }
                 MessagePart::Tool { call, .. } => {
@@ -445,17 +548,19 @@ impl RowBuilder {
                             let pkey = format!("{}#{}", entry.id, id);
                             live_parts.insert(pkey.clone());
                             let part_streaming = streaming && pi + 1 == nparts;
-                            let blocks = self.text_blocks(ctx, &pkey, text, part_streaming);
-                            for (bi, (_, core)) in blocks.iter().enumerate() {
+                            let blocks = self.text_blocks(ctx, &entry.id, &pkey, text, part_streaming);
+                            for (bi, core) in blocks.into_iter().enumerate() {
                                 let heading = matches!(core.content, Content::Block(PBlock::Heading(_)));
                                 let gap = gap_for(&rows, heading && bi > 0);
-                                rows.push(Placed { core: core.clone(), gap });
+                                rows.push(Placed { core, gap });
                             }
                         }
                         MessagePart::Image { id, path, .. } => {
                             let gap = gap_for(&rows, false);
-                            let core = Arc::new(RowCore {
-                                key: row_key(&format!("{}#{}", entry.id, id)),
+                            let key = row_key(&format!("{}#{}", entry.id, id));
+                            let sig = sig_hash(1, path);
+                            let core = self.cached_row(key, sig, |_| RowCore {
+                                key,
                                 version: next_version(),
                                 kind: RowKind::Image,
                                 entry_id: Arc::from(entry.id.as_str()),
@@ -471,8 +576,10 @@ impl RowBuilder {
                                 .entry(id.clone())
                                 .or_insert_with(|| crate::visual::VisualSlot::new(id, path, title))
                                 .clone();
-                            let core = Arc::new(RowCore {
-                                key: row_key(&format!("{}#{}", entry.id, id)),
+                            let key = row_key(&format!("{}#{}", entry.id, id));
+                            let sig = sig_hash(2, &(id.as_str(), path.as_str(), title.as_str(), Arc::as_ptr(&slot) as usize));
+                            let core = self.cached_row(key, sig, |_| RowCore {
+                                key,
                                 version: next_version(),
                                 kind: RowKind::Visual,
                                 entry_id: Arc::from(entry.id.as_str()),
@@ -490,23 +597,41 @@ impl RowBuilder {
                                 InputOutcome::Answered(lines) => (lines.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"), WhiteSpace::PreLine),
                             };
                             let gap = gap_for(&rows, false);
-                            rows.push(Placed { core: Arc::new(chip_row(ctx, &entry.id, id, "questionmark.bubble", ColorRole::Accent, &text, white_space)), gap });
+                            let key = row_key(&format!("{}#{}", entry.id, id));
+                            let sig = sig_hash(3, &(text.as_str(), white_space as u8));
+                            let core = self.cached_row(key, sig, |_| {
+                                chip_row(ctx, &entry.id, id, "questionmark.bubble", ColorRole::Accent, &text, white_space)
+                            });
+                            rows.push(Placed { core, gap });
                         }
                         MessagePart::Error { id, message } => {
                             let gap = gap_for(&rows, false);
-                            rows.push(Placed { core: Arc::new(notice_row(ctx, &entry.id, id, message)), gap });
+                            let key = row_key(&format!("{}#{}", entry.id, id));
+                            let sig = sig_hash(4, message);
+                            let core = self.cached_row(key, sig, |_| notice_row(ctx, &entry.id, id, message));
+                            rows.push(Placed { core, gap });
                         }
                         MessagePart::Fork { id, source_title, .. } => {
                             let gap = gap_for(&rows, false);
-                            let text = format!("Forked from {source_title}");
-                            rows.push(Placed { core: Arc::new(chip_row(ctx, &entry.id, id, "arrow.triangle.branch", ColorRole::TextTertiary, &text, WhiteSpace::Normal)), gap });
+                            let key = row_key(&format!("{}#{}", entry.id, id));
+                            let sig = sig_hash(5, source_title);
+                            let core = self.cached_row(key, sig, |_| {
+                                let text = format!("Forked from {source_title}");
+                                chip_row(ctx, &entry.id, id, "arrow.triangle.branch", ColorRole::TextTertiary, &text, WhiteSpace::Normal)
+                            });
+                            rows.push(Placed { core, gap });
                         }
                         MessagePart::Switch { id, from, to, from_harness, to_harness } => {
                             let gap = gap_for(&rows, false);
-                            rows.push(Placed {
-                                core: Arc::new(switch_row(ctx, &entry.id, id, (from, from_harness.as_deref()), (to, to_harness.as_deref()))),
-                                gap,
+                            let key = row_key(&format!("{}#{}", entry.id, id));
+                            let sig = sig_hash(
+                                6,
+                                &(from.as_str(), from_harness.as_deref(), to.as_str(), to_harness.as_deref()),
+                            );
+                            let core = self.cached_row(key, sig, |_| {
+                                switch_row(ctx, &entry.id, id, (from, from_harness.as_deref()), (to, to_harness.as_deref()))
                             });
+                            rows.push(Placed { core, gap });
                         }
                         _ => {}
                     }
@@ -517,48 +642,91 @@ impl RowBuilder {
         rows
     }
 
-    fn text_blocks(&mut self, ctx: &mut Ctx, pkey: &str, text: &str, streaming: bool) -> Vec<(Arc<TopBlock>, Arc<RowCore>)> {
-        let hash = quick_hash(text);
+    fn text_blocks(&mut self, ctx: &mut Ctx, entry_id: &str, pkey: &str, text: &str, streaming: bool) -> Vec<Arc<RowCore>> {
         let state = self.parts.entry(pkey.to_owned()).or_insert_with(|| PartState {
+            entry_id: entry_id.to_owned(),
             parser: IncrementalParser::new(),
             source_len: usize::MAX,
-            source_hash: 0,
+            source_hash: None,
             streaming,
             blocks: Vec::new(),
+            code_highlights: HashMap::new(),
         });
-        if state.source_len == text.len() && state.source_hash == hash && state.streaming == streaming {
-            return state.blocks.clone();
+        let same_len = state.source_len == text.len();
+        if same_len
+            && state.streaming == streaming
+            && let Some(prev_hash) = state.source_hash
+            && quick_hash(text) == prev_hash
+        {
+            return state.blocks.iter().map(|(_, core, _)| core.clone()).collect();
         }
+        let next_hash = if !streaming || same_len {
+            Some(quick_hash(text))
+        } else {
+            None
+        };
         state.parser.set_text(text);
         state.source_len = text.len();
-        state.source_hash = hash;
+        state.source_hash = next_hash;
         state.streaming = streaming;
         let tree = if streaming { state.parser.display_tree() } else { state.parser.tree().clone() };
-        let mut next = Vec::with_capacity(tree.blocks.len());
+        let nblocks = tree.blocks.len();
+        let mut next = Vec::with_capacity(nblocks);
+        let mut cores = Vec::with_capacity(nblocks);
+        let entry_arc: Arc<str> = Arc::from(entry_id);
         for (bi, block) in tree.blocks.iter().enumerate() {
+            let block_streaming = streaming && bi + 1 == nblocks;
             let copy = text.get(block.range.clone()).unwrap_or("").trim_end();
             let reuse = state
                 .blocks
                 .get(bi)
-                .filter(|(b, core)| (Arc::ptr_eq(b, block) || b.block == block.block) && core.copy_text == copy)
-                .map(|(_, core)| core.clone());
-            let core = reuse.unwrap_or_else(|| {
-                let id = format!("{pkey}.{bi}");
-                ctx.math_area = 0.0;
-                let content = prepare_block(ctx, &block.block, 0, false);
-                Arc::new(RowCore {
-                    key: row_key(&id),
-                    version: next_version(),
-                    kind: RowKind::Markdown,
-                    entry_id: Arc::from(pkey.split('#').next().unwrap_or("")),
-                    content: Content::Block(content),
-                    copy_text: copy.to_owned(),
+                .filter(|(b, core, approx)| {
+                    !(*approx && !block_streaming)
+                        && (Arc::ptr_eq(b, block) || b.block == block.block)
+                        && core.copy_text == copy
                 })
-            });
-            next.push((block.clone(), core));
+                .map(|(_, core, approx)| (core.clone(), *approx));
+            let (core, approx) = match reuse {
+                Some(hit) => hit,
+                None => {
+                    let id = format!("{pkey}.{bi}");
+                    ctx.math_area = 0.0;
+                    let (content, approx) = match &block.block {
+                        Block::CodeBlock { language, code } => {
+                            let mut cached = state.code_highlights.remove(&bi);
+                            let (pcode, approx) = prepare_code_with_cache(
+                                ctx,
+                                language.as_deref(),
+                                code,
+                                block_streaming,
+                                &mut cached,
+                            );
+                            if let Some(hl) = cached {
+                                state.code_highlights.insert(bi, hl);
+                            }
+                            (PBlock::Code(Box::new(pcode)), approx)
+                        }
+                        other => (prepare_block(ctx, other, 0, false), false),
+                    };
+                    (
+                        Arc::new(RowCore {
+                            key: row_key(&id),
+                            version: next_version(),
+                            kind: RowKind::Markdown,
+                            entry_id: entry_arc.clone(),
+                            content: Content::Block(content),
+                            copy_text: copy.to_owned(),
+                        }),
+                        approx,
+                    )
+                }
+            };
+            cores.push(core.clone());
+            next.push((block.clone(), core, approx));
         }
-        state.blocks = next.clone();
-        next
+        state.code_highlights.retain(|&bi, _| bi < nblocks);
+        state.blocks = next;
+        cores
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -570,18 +738,66 @@ impl RowBuilder {
         message: &zeronium_proto::agent_messages::OutgoingMessage,
         pending: bool,
         failed: bool,
-        workspace: Option<&WorkspaceSnapshot>,
-    ) -> RowCore {
+        workspace: Option<&WorkspaceIndex<'_>>,
+    ) -> Arc<RowCore> {
         let (title, harness, id) = recipient_chat(&message.chat, workspace);
         let lead = if failed { "Couldn't message" } else { "Message to" };
-        RowCore {
-            key: row_key(&format!("{entry_id}#{part_id}")),
+        let key = row_key(&format!("{entry_id}#{part_id}"));
+        let sig = sig_hash(
+            7,
+            &(lead, title.as_str(), harness.as_deref(), id.as_deref(), pending),
+        );
+        self.cached_row(key, sig, |_| RowCore {
+            key,
             version: next_version(),
             kind: RowKind::Markdown,
             entry_id: Arc::from(entry_id),
             content: Content::Caption { text: chat_caption(ctx, lead, &title, harness.as_deref(), id.as_deref()), pending },
             copy_text: format!("{lead} {title}"),
-        }
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn delegated_row(
+        &mut self,
+        ctx: &mut Ctx,
+        entry_id: &str,
+        part: &str,
+        lead: &str,
+        chat: Option<&String>,
+        one: &zeronium_proto::delegation::Delegating,
+        pending: bool,
+        workspace: Option<&WorkspaceIndex<'_>>,
+    ) -> Arc<RowCore> {
+        let listed = chat.map(|chat| recipient_chat(chat, workspace));
+        let opens = listed.as_ref().and_then(|(_, _, id)| id.clone());
+        let (title, harness) = match listed {
+            Some((title, harness, Some(_))) => (title, harness),
+            _ => (one.title.clone().unwrap_or_else(|| "a subagent".into()), one.harness.clone()),
+        };
+        let note = opens.as_deref().and_then(|id| delegated_state(id, workspace.map(|w| w.ws)));
+        let key = row_key(&format!("{entry_id}#{part}"));
+        let sig = sig_hash(
+            8,
+            &(lead, title.as_str(), harness.as_deref(), opens.as_deref(), note, pending),
+        );
+        self.cached_row(key, sig, |_| {
+            let copy = match note {
+                Some((word, _)) => format!("{lead} {title} · {word}"),
+                None => format!("{lead} {title}"),
+            };
+            RowCore {
+                key,
+                version: next_version(),
+                kind: RowKind::Markdown,
+                entry_id: Arc::from(entry_id),
+                content: Content::Caption {
+                    text: chat_caption_with(ctx, lead, &title, harness.as_deref(), opens.as_deref(), note),
+                    pending,
+                },
+                copy_text: copy,
+            }
+        })
     }
 
     fn user_row(&mut self, ctx: &mut Ctx, id: &str, content: &str, pending: bool, workspace: Option<&WorkspaceSnapshot>) -> RowCore {
@@ -832,42 +1048,6 @@ fn delegated_lead(kind: zeronium_proto::delegation::DelegatingKind, failed: bool
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn delegated_row_core(
-    ctx: &mut Ctx,
-    entry_id: &str,
-    part: &str,
-    lead: &str,
-    chat: Option<&String>,
-    one: &zeronium_proto::delegation::Delegating,
-    pending: bool,
-    workspace: Option<&WorkspaceSnapshot>,
-) -> RowCore {
-    let listed = chat.map(|chat| recipient_chat(chat, workspace));
-    let opens = listed.as_ref().and_then(|(_, _, id)| id.clone());
-    let called = one.title.clone();
-    let (title, harness) = match listed {
-        Some((title, harness, Some(_))) => (title, harness),
-        _ => (called.unwrap_or_else(|| "a subagent".into()), one.harness.clone()),
-    };
-    let note = opens.as_deref().and_then(|id| delegated_state(id, workspace));
-    let copy = match note {
-        Some((word, _)) => format!("{lead} {title} · {word}"),
-        None => format!("{lead} {title}"),
-    };
-    RowCore {
-        key: row_key(&format!("{entry_id}#{part}")),
-        version: next_version(),
-        kind: RowKind::Markdown,
-        entry_id: Arc::from(entry_id),
-        content: Content::Caption {
-            text: chat_caption_with(ctx, lead, &title, harness.as_deref(), opens.as_deref(), note),
-            pending,
-        },
-        copy_text: copy,
-    }
-}
-
 fn delegated_state(chat: &str, workspace: Option<&WorkspaceSnapshot>) -> Option<(&'static str, ColorRole)> {
     let row = workspace?.session(chat)?;
     match row.indicator {
@@ -888,15 +1068,8 @@ fn sender_chat(sender: &zeronium_proto::agent_messages::AgentSender, workspace: 
     (title, row.and_then(|row| row.harness.clone()).filter(|h| !h.is_empty()), row.is_some())
 }
 
-fn recipient_chat(key: &str, workspace: Option<&WorkspaceSnapshot>) -> (String, Option<String>, Option<String>) {
-    let row = workspace.and_then(|ws| {
-        let chats: Vec<(&str, Option<&str>)> = ws
-            .sessions
-            .values()
-            .map(|row| (row.id.as_str(), row.has_title.then_some(row.title.as_str())))
-            .collect();
-        ws.session(zeronium_proto::agent_messages::resolve_chat_key(key, &chats)?)
-    });
+fn recipient_chat(key: &str, workspace: Option<&WorkspaceIndex<'_>>) -> (String, Option<String>, Option<String>) {
+    let row = workspace.and_then(|idx| idx.resolve_recipient(key));
     let Some(row) = row else {
         return (key.split_whitespace().collect::<Vec<_>>().join(" "), None, None);
     };

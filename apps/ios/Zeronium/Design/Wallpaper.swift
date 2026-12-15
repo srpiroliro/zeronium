@@ -197,10 +197,17 @@ enum WallpaperStore {
 }
 
 final class WallpaperView: UIView {
+    private struct MaskKey: Equatable {
+        let size: CGSize
+        let cutout: CGRect?
+        let scale: CGFloat
+    }
+
     private let imageView = UIImageView()
     private let maskLayer = CALayer()
     private var render: WallpaperStore.Render?
     private var observer: NSObjectProtocol?
+    private var lastMaskKey: MaskKey?
     var scrollFade: CGFloat = 1 { didSet { applyAlpha() } }
     var cutout: CGRect? { didSet { if cutout != oldValue { setNeedsLayout() } } }
     var softened = false { didSet { if softened != oldValue { reload() } } }
@@ -264,7 +271,11 @@ final class WallpaperView: UIView {
         super.layoutSubviews()
         imageView.frame = bounds
         maskLayer.frame = bounds
-        maskLayer.contents = Self.mask(size: bounds.size, cutout: cutout)
+        let key = MaskKey(size: bounds.size, cutout: cutout, scale: traitCollection.displayScale)
+        if key != lastMaskKey {
+            lastMaskKey = key
+            maskLayer.contents = Self.mask(size: bounds.size, cutout: cutout)
+        }
     }
 
     private static func mask(size: CGSize, cutout: CGRect?) -> CGImage? {

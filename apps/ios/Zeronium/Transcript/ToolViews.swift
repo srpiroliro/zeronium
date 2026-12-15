@@ -29,12 +29,25 @@ enum Motion {
 
 final class ToolChevronView: UIImageView {
     private static var lastExpanded: [UInt64: Bool] = [:]
+    private var currentKey: UInt64 = 0
+    private var currentExpanded = false
 
     init(key: UInt64, expanded: Bool) {
         super.init(image: UIImage(named: "tool-alt-arrow-down"))
         tintColor = Palette.color(.textSecondary)
         contentMode = .scaleAspectFit
         isUserInteractionEnabled = false
+        update(key: key, expanded: expanded)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func update(key: UInt64, expanded: Bool) {
+        if currentKey == key && currentExpanded == expanded && Self.lastExpanded[key] != nil {
+            return
+        }
+        currentKey = key
+        currentExpanded = expanded
         let angle = { (open: Bool) in CGAffineTransform(rotationAngle: open ? 0 : -.pi / 2) }
         let previous = Self.lastExpanded[key]
         Self.lastExpanded[key] = expanded
@@ -44,43 +57,70 @@ final class ToolChevronView: UIImageView {
                 UIView.animate(withDuration: Motion.fold, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { self.transform = angle(expanded) }
             }
         } else {
+            layer.removeAllAnimations()
             transform = angle(expanded)
         }
     }
-
-    required init?(coder: NSCoder) { fatalError() }
 }
 
 final class ToolRailView: UIView {
     private static var revealed: [UInt64: Int] = [:]
     static var quietUntil: CFTimeInterval = 0
 
-    private let trunkX: CGFloat, bend: CGFloat, branchEnd: CGFloat, rowMid: CGFloat
-    private let tops: [CGFloat], heights: [CGFloat]
-    private let rowWidth: CGFloat
+    private var currentKey: UInt64 = 0
+    private var trunkX: CGFloat = 0, bend: CGFloat = 0, branchEnd: CGFloat = 0, rowMid: CGFloat = 0
+    private var tops: [CGFloat] = [], heights: [CGFloat] = []
+    private var rowWidth: CGFloat = 0
     private let color: UIColor
 
     init(key: UInt64, trunkX: Float, bend: Float, branchEnd: Float, rowMid: Float, tops: [Float], heights: [Float], rowWidth: CGFloat, live: Bool) {
-        self.trunkX = CGFloat(trunkX)
-        self.bend = CGFloat(bend)
-        self.branchEnd = CGFloat(branchEnd)
-        self.rowMid = CGFloat(rowMid)
-        self.tops = tops.map { CGFloat($0) }
-        self.heights = heights.map { CGFloat($0) }
-        self.rowWidth = rowWidth
         self.color = Palette.color(.toolRail)
         super.init(frame: .zero)
         isUserInteractionEnabled = false
         clipsToBounds = false
-        let count = tops.count
+        update(key: key, trunkX: trunkX, bend: bend, branchEnd: branchEnd, rowMid: rowMid, tops: tops, heights: heights, rowWidth: rowWidth, live: live)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func update(key: UInt64, trunkX: Float, bend: Float, branchEnd: Float, rowMid: Float, tops: [Float], heights: [Float], rowWidth: CGFloat, live: Bool) {
+        let nextTrunkX = CGFloat(trunkX)
+        let nextBend = CGFloat(bend)
+        let nextBranchEnd = CGFloat(branchEnd)
+        let nextRowMid = CGFloat(rowMid)
+        let nextTops = tops.map { CGFloat($0) }
+        let nextHeights = heights.map { CGFloat($0) }
+        if !strokes.isEmpty
+            && currentKey == key
+            && self.trunkX == nextTrunkX
+            && self.bend == nextBend
+            && self.branchEnd == nextBranchEnd
+            && self.rowMid == nextRowMid
+            && self.tops == nextTops
+            && self.heights == nextHeights
+            && self.rowWidth == rowWidth
+        {
+            return
+        }
+        currentKey = key
+        self.trunkX = nextTrunkX
+        self.bend = nextBend
+        self.branchEnd = nextBranchEnd
+        self.rowMid = nextRowMid
+        self.tops = nextTops
+        self.heights = nextHeights
+        self.rowWidth = rowWidth
+        for l in strokes { l.removeFromSuperlayer() }
+        for c in covers { c.removeFromSuperlayer() }
+        strokes.removeAll(keepingCapacity: true)
+        covers.removeAll(keepingCapacity: true)
+        let count = nextTops.count
         let known = Self.revealed[key]
         Self.revealed[key] = max(known ?? 0, count)
         let quiet = CACurrentMediaTime() < Self.quietUntil || UIAccessibility.isReduceMotionEnabled
         let from: Int? = if quiet { nil } else if let known { known < count ? known : nil } else { live ? 0 : nil }
         build(animateFrom: from, brandNew: known == nil)
     }
-
-    required init?(coder: NSCoder) { fatalError() }
 
     private func segments(_ i: Int) -> (incoming: UIBezierPath, branch: UIBezierPath, continuation: UIBezierPath?) {
         let top = tops[i]
@@ -201,15 +241,12 @@ final class ToolRailView: UIView {
 final class ShimmerView: UIView {
     private let text = ShimmerText()
     private let sweepMask = CAGradientLayer()
+    private var maskSize: CGSize = .zero
 
     init(model: RowModel, rect: CGRect) {
         super.init(frame: rect)
         isUserInteractionEnabled = false
-        text.model = model
-        text.origin = rect.origin
-        text.frame = CGRect(origin: .zero, size: rect.size)
         addSubview(text)
-        let w = max(rect.width, 1)
         sweepMask.startPoint = CGPoint(x: 0, y: 0.5)
         sweepMask.endPoint = CGPoint(x: 1, y: 0.5)
         let half = 0.36 / 9
@@ -224,23 +261,41 @@ final class ShimmerView: UIView {
         }
         sweepMask.colors = colors
         sweepMask.locations = locations
-        sweepMask.frame = CGRect(x: -6 * w, y: 0, width: 9 * w, height: rect.height)
         layer.mask = sweepMask
-        guard !UIAccessibility.isReduceMotionEnabled else {
-            isHidden = true
-            return
-        }
-        let sweep = CABasicAnimation(keyPath: "position.x")
-        sweep.fromValue = -6 * w + 4.5 * w
-        sweep.toValue = 4.5 * w
-        sweep.duration = 3.4
-        sweep.repeatCount = .infinity
-        sweep.timingFunction = CAMediaTimingFunction(name: .linear)
-        sweep.isRemovedOnCompletion = false
-        sweepMask.add(sweep, forKey: "sweep")
+        update(model: model, rect: rect)
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func update(model: RowModel, rect: CGRect) {
+        let modelChanged = text.model !== model || text.origin != rect.origin || text.frame.size != rect.size
+        text.model = model
+        text.origin = rect.origin
+        text.frame = CGRect(origin: .zero, size: rect.size)
+        if modelChanged { text.setNeedsDisplay() }
+        if UIAccessibility.isReduceMotionEnabled {
+            isHidden = true
+            return
+        }
+        isHidden = false
+        if maskSize != rect.size || sweepMask.animation(forKey: "sweep") == nil {
+            maskSize = rect.size
+            let w = max(rect.width, 1)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            sweepMask.frame = CGRect(x: -6 * w, y: 0, width: 9 * w, height: rect.height)
+            CATransaction.commit()
+            sweepMask.removeAnimation(forKey: "sweep")
+            let sweep = CABasicAnimation(keyPath: "position.x")
+            sweep.fromValue = -6 * w + 4.5 * w
+            sweep.toValue = 4.5 * w
+            sweep.duration = 3.4
+            sweep.repeatCount = .infinity
+            sweep.timingFunction = CAMediaTimingFunction(name: .linear)
+            sweep.isRemovedOnCompletion = false
+            sweepMask.add(sweep, forKey: "sweep")
+        }
+    }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -278,13 +333,35 @@ private final class ShimmerText: UIView {
 }
 
 final class SubagentCardControl: UIControl {
+    var docId: String?
+    var cardTitle: String = ""
+    var isRunning: Bool = false
+    var onOpen: ((String, String, Bool) -> Void)?
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         layer.cornerRadius = 10
         layer.cornerCurve = .continuous
+        accessibilityTraits = .button
+        accessibilityIdentifier = "subagent-card"
+        addAction(UIAction { [weak self] _ in
+            guard let self, let docId = self.docId else { return }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            self.onOpen?(docId, self.cardTitle, self.isRunning)
+        }, for: .touchUpInside)
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func configure(docId: String?, title: String, running: Bool, failed: Bool, onOpen: @escaping (String, String, Bool) -> Void) {
+        self.docId = docId
+        self.cardTitle = title
+        self.isRunning = running
+        self.onOpen = onOpen
+        accessibilityLabel = "Subagent: \(title)"
+        accessibilityValue = running ? "Working" : failed ? "Failed" : "Done"
+        isEnabled = docId != nil
+    }
 
     override var isHighlighted: Bool {
         didSet {
@@ -298,6 +375,29 @@ final class SubagentCardControl: UIControl {
 }
 
 final class ToolToggleControl: UIControl {
+    var detail: UInt64 = 0
+    var isOpen: Bool = false
+    var onToggle: ((UInt64, Bool) -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        accessibilityTraits = .button
+        addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            UISelectionFeedbackGenerator().selectionChanged()
+            self.onToggle?(self.detail, self.isOpen)
+        }, for: .touchUpInside)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(detail: UInt64, open: Bool, onToggle: @escaping (UInt64, Bool) -> Void) {
+        self.detail = detail
+        self.isOpen = open
+        self.onToggle = onToggle
+        accessibilityLabel = open ? "Hide details" : "Show details"
+    }
+
     override var isHighlighted: Bool {
         didSet { backgroundColor = isHighlighted ? Palette.controlFill : .clear }
     }

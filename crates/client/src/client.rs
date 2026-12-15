@@ -166,12 +166,12 @@ impl ClientInner {
             .is_some_and(|at| now_ms() - at < crate::connectivity::PRESENCE_FRESH_MS)
     }
 
-    fn adopt_presence(&self, live: &LiveBackend, presence: HashMap<String, i64>) {
-        let back = newly_fresh(&self.workspace.presence(), &presence, now_ms());
-        self.workspace.replace_presence(presence);
+    fn adopt_presence(&self, live: &LiveBackend, presence: HashMap<String, i64>) -> bool {
+        let (changed, back) = self.workspace.adopt_presence(presence, now_ms());
         for device in &back {
             live.relay.peer_alive(device);
         }
+        changed
     }
 
     pub(crate) fn reconcile_change_request_watches(self: &Arc<Self>) {
@@ -213,8 +213,8 @@ impl ClientInner {
         let _ = self.registry_write(|doc| doc.set_chat_seen(chat_id, Utc::now()));
     }
 
-    pub(crate) fn recompute_connectivity(self: &Arc<Self>) {
-        let raw = match self.live() {
+    fn raw_connectivity(&self) -> RawConnectivity {
+        match self.live() {
             None => RawConnectivity {
                 path_offline: !self.network_online(),
                 registry_connected: true,
@@ -232,8 +232,24 @@ impl ClientInner {
                     chat_rooms: Vec::new(),
                 }
             }
-        };
-        let next = lock(&self.connectivity_tracker).compute(&raw, now_ms());
+        }
+    }
+
+    pub(crate) fn recompute_connectivity(self: &Arc<Self>) {
+        let raw = self.raw_connectivity();
+        self.recompute_connectivity_with(&raw, now_ms());
+    }
+
+    fn recompute_connectivity_if_needed(self: &Arc<Self>, now: i64) {
+        let raw = self.raw_connectivity();
+        if !lock(&self.connectivity_tracker).needs_compute(&raw, now) {
+            return;
+        }
+        self.recompute_connectivity_with(&raw, now);
+    }
+
+    fn recompute_connectivity_with(self: &Arc<Self>, raw: &RawConnectivity, now: i64) {
+        let next = lock(&self.connectivity_tracker).compute(raw, now);
         let changed = {
             let mut current = write(&self.connectivity);
             if *current == next {
@@ -428,18 +444,22 @@ impl ClientInner {
     }
 
     fn tick(self: &Arc<Self>) {
+        let now = now_ms();
+        let mut presence_changed = false;
         if let Some(live) = self.live()
             && let Some(presence) = live.presence()
         {
-            self.adopt_presence(live, presence);
+            presence_changed = self.adopt_presence(live, presence);
         }
-        self.recompute_connectivity();
-        self.recompute_workspace();
+        self.recompute_connectivity_if_needed(now);
+        let synced = self.synced.load(Ordering::Acquire);
+        if presence_changed || self.workspace.needs_recompute(now, synced) {
+            self.recompute_workspace();
+        }
         for core in self.cores() {
             if core.has_pending_sends() {
                 core.refresh();
-            }
-            if core.view_attached() {
+            } else if core.composer_needs_time_tick(self, now) {
                 core.recompute_composer(self);
             }
         }
@@ -1370,6 +1390,7 @@ impl Client {
 
     pub fn network_path_changed(&self) {
         if let Some(live) = self.inner.live() {
+            let _rt = crate::runtime::shared().enter();
             live.kick();
         }
         self.inner.terminals_wake.notify_waiters();
@@ -1390,10 +1411,12 @@ impl Client {
         }
         self.inner.terminals_wake.notify_waiters();
         if let Some(live) = self.inner.live() {
+            let _rt = crate::runtime::shared().enter();
             live.kick();
             live.relay.clear_unsupported();
             self.inner.reconcile_change_request_watches();
         }
+        self.inner.workspace.mark_dirty();
         self.inner.tick();
     }
 
@@ -1560,6 +1583,7 @@ pub(crate) fn ms(at: i64) -> chrono::DateTime<Utc> {
         .unwrap_or_else(Utc::now)
 }
 
+#[cfg(test)]
 fn newly_fresh(before: &HashMap<String, i64>, after: &HashMap<String, i64>, now: i64) -> Vec<String> {
     let fresh = |at: i64| now - at < crate::connectivity::PRESENCE_FRESH_MS;
     after

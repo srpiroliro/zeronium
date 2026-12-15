@@ -135,6 +135,7 @@ private final class VisualSink: VisualListener, @unchecked Sendable {
     weak var view: VisualView?
     private let scale: CGFloat
     private let fonts = StyleFonts()
+    private let renderCache = VisualRenderCache()
     private let lock = NSLock()
     private var sizes: [UInt64: CGSize] = [:]
     private var pendingDisplay: (VisualDisplay, CGImage?)?
@@ -148,7 +149,7 @@ private final class VisualSink: VisualListener, @unchecked Sendable {
     func display(display: VisualDisplay) {
         fonts.update(display.styles)
         let size = CGSize(width: CGFloat(display.width), height: CGFloat(display.height))
-        let image = VisualPainter.render(display.paint, size: size, scale: scale, fonts: fonts)
+        let image = VisualPainter.render(display.paint, size: size, scale: scale, fonts: fonts, cache: renderCache, surface: .base)
         lock.lock()
         sizes = Dictionary(uniqueKeysWithValues: display.surfaces.map { ($0.id, CGSize(width: CGFloat($0.w), height: CGFloat($0.h))) })
         pendingDisplay = (display, image)
@@ -165,7 +166,7 @@ private final class VisualSink: VisualListener, @unchecked Sendable {
         let image = frame.image.flatMap(VisualPainter.image)
         let paint = frame.paint.shapes.isEmpty && frame.paint.runs.isEmpty
             ? nil
-            : VisualPainter.render(frame.paint, size: size, scale: scale, fonts: fonts)
+            : VisualPainter.render(frame.paint, size: size, scale: scale, fonts: fonts, cache: renderCache, surface: .surface(frame.surface))
         lock.lock()
         pendingFrames[frame.surface] = (image, paint)
         schedule()
@@ -190,6 +191,91 @@ private final class VisualSink: VisualListener, @unchecked Sendable {
     }
 }
 
+final class VisualRenderCache: @unchecked Sendable {
+    enum SurfaceKey: Hashable {
+        case base
+        case surface(UInt64)
+    }
+
+    private struct LineKey: Hashable {
+        let text: String
+        let style: UInt16
+        let r: UInt32
+        let g: UInt32
+        let b: UInt32
+        let a: UInt32
+    }
+
+    private struct ContextSlot {
+        let width: Int
+        let height: Int
+        let ctx: CGContext
+    }
+
+    private let lock = NSLock()
+    private var contexts: [SurfaceKey: ContextSlot] = [:]
+    private var hotLines: [LineKey: CTLine] = [:]
+    private var warmLines: [LineKey: CTLine] = [:]
+    private static let maxLines = 512
+
+    func withContext(
+        surface: SurfaceKey,
+        width: Int,
+        height: Int,
+        space: CGColorSpace,
+        bitmap: UInt32,
+        _ body: (CGContext) -> CGImage?
+    ) -> CGImage? {
+        lock.lock()
+        defer { lock.unlock() }
+        let ctx: CGContext
+        if let existing = contexts[surface], existing.width == width, existing.height == height {
+            ctx = existing.ctx
+            ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
+        } else {
+            guard let created = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: bitmap) else {
+                return nil
+            }
+            contexts[surface] = ContextSlot(width: width, height: height, ctx: created)
+            ctx = created
+        }
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        return body(ctx)
+    }
+
+    /// Must only be called while `withContext` holds `lock`.
+    fileprivate func lineUnlocked(text: String, style: UInt16, color: Rgba, font: StyleFonts.Entry) -> CTLine {
+        let key = LineKey(
+            text: text,
+            style: style,
+            r: color.r.bitPattern,
+            g: color.g.bitPattern,
+            b: color.b.bitPattern,
+            a: color.a.bitPattern
+        )
+        if let hit = hotLines[key] {
+            return hit
+        }
+        if let hit = warmLines[key] {
+            hotLines[key] = hit
+            return hit
+        }
+        let s = NSAttributedString(string: text, attributes: [
+            .font: font.font,
+            .ligature: font.ligatures ? 1 : 0,
+            .foregroundColor: VisualPainter.color(color),
+        ])
+        let created = CTLineCreateWithAttributedString(s)
+        if hotLines.count >= Self.maxLines {
+            warmLines = hotLines
+            hotLines.removeAll(keepingCapacity: true)
+        }
+        hotLines[key] = created
+        return created
+    }
+}
+
 enum VisualPainter {
     static func color(_ c: Rgba) -> CGColor {
         CGColor(srgbRed: CGFloat(c.r), green: CGFloat(c.g), blue: CGFloat(c.b), alpha: CGFloat(c.a))
@@ -209,19 +295,34 @@ enum VisualPainter {
         )
     }
 
-    static func render(_ paint: VisualPaint, size: CGSize, scale: CGFloat, fonts: StyleFonts) -> CGImage? {
+    static func render(
+        _ paint: VisualPaint,
+        size: CGSize,
+        scale: CGFloat,
+        fonts: StyleFonts,
+        cache: VisualRenderCache? = nil,
+        surface: VisualRenderCache.SurfaceKey = .base
+    ) -> CGImage? {
         let width = Int((size.width * scale).rounded(.up))
         let height = Int((size.height * scale).rounded(.up))
-        guard width > 0, height > 0,
-              let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: bitmap)
+        guard width > 0, height > 0 else { return nil }
+        if let cache {
+            return cache.withContext(surface: surface, width: width, height: height, space: space, bitmap: bitmap) { ctx in
+                ctx.translateBy(x: 0, y: CGFloat(height))
+                ctx.scaleBy(x: scale, y: -scale)
+                draw(paint, in: ctx, fonts: fonts, lineCache: cache)
+                return ctx.makeImage()
+            }
+        }
+        guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: bitmap)
         else { return nil }
         ctx.translateBy(x: 0, y: CGFloat(height))
         ctx.scaleBy(x: scale, y: -scale)
-        draw(paint, in: ctx, fonts: fonts)
+        draw(paint, in: ctx, fonts: fonts, lineCache: nil)
         return ctx.makeImage()
     }
 
-    static func draw(_ paint: VisualPaint, in ctx: CGContext, fonts: StyleFonts) {
+    static func draw(_ paint: VisualPaint, in ctx: CGContext, fonts: StyleFonts, lineCache: VisualRenderCache? = nil) {
         ctx.setLineJoin(.round)
         ctx.setLineCap(.round)
         for shape in paint.shapes {
@@ -261,24 +362,31 @@ enum VisualPainter {
                 }
             }
         }
+        guard !paint.runs.isEmpty else { return }
         let text = paint.text as NSString
+        let fontTable = fonts.snapshot()
+        ctx.saveGState()
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.textMatrix = .identity
         for run in paint.runs {
             let range = NSRange(location: Int(run.start), length: Int(run.len))
-            guard range.location + range.length <= text.length, let font = fonts.font(run.style) else { continue }
-            let s = NSAttributedString(string: text.substring(with: range), attributes: [
-                .font: font.font,
-                .ligature: font.ligatures ? 1 : 0,
-                .foregroundColor: color(run.color),
-            ])
-            let line = CTLineCreateWithAttributedString(s)
-            ctx.saveGState()
-            ctx.textMatrix = .identity
-            ctx.translateBy(x: CGFloat(run.x), y: CGFloat(run.baseline))
-            ctx.scaleBy(x: 1, y: -1)
-            ctx.textPosition = .zero
+            guard range.location + range.length <= text.length, let font = fontTable[run.style] else { continue }
+            let sub = text.substring(with: range)
+            let line: CTLine
+            if let lineCache {
+                line = lineCache.lineUnlocked(text: sub, style: run.style, color: run.color, font: font)
+            } else {
+                let s = NSAttributedString(string: sub, attributes: [
+                    .font: font.font,
+                    .ligature: font.ligatures ? 1 : 0,
+                    .foregroundColor: color(run.color),
+                ])
+                line = CTLineCreateWithAttributedString(s)
+            }
+            ctx.textPosition = CGPoint(x: CGFloat(run.x), y: -CGFloat(run.baseline))
             CTLineDraw(line, ctx)
-            ctx.restoreGState()
         }
+        ctx.restoreGState()
     }
 }
 
