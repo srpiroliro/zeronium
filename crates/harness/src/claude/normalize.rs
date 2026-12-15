@@ -1129,22 +1129,28 @@ impl Normalizer {
                 }
                 if let Some(code) = &f.error {
                     self.turn_error_shown = true;
+                    let text = f
+                        .message
+                        .blocks()
+                        .filter(|b| b.kind == "text")
+                        .map(|b| b.text.trim().to_owned())
+                        .filter(|t| !t.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n");
                     let message = if code == "rate_limit" {
                         let pending = self.pending_limit.take();
                         self.limit_shown = true;
-                        let text = f
-                            .message
-                            .blocks()
-                            .filter(|b| b.kind == "text")
-                            .map(|b| b.text.trim().to_owned())
-                            .filter(|t| !t.is_empty())
-                            .collect::<Vec<_>>()
-                            .join("\n");
                         if !text.is_empty() {
                             text
                         } else {
                             pending.unwrap_or_else(|| assistant_error_text(code))
                         }
+                    } else if !text.is_empty() && f.message.model.as_deref() == Some("<synthetic>")
+                    {
+                        // The CLI's own words name the actual cause (e.g. a failing
+                        // apiKeyHelper behind an `invalid_request` 401); the code alone
+                        // maps to a generic line.
+                        text
                     } else {
                         assistant_error_text(code)
                     };
@@ -2809,6 +2815,40 @@ mod tests {
             AgentEvent::Error { message } if message.starts_with("Claude weekly limit reached")
         ));
         assert_eq!(done_of(&events), (DoneStatus::Errored, None));
+    }
+
+    #[test]
+    fn a_synthetic_api_error_shows_the_clis_words() {
+        let errors_of = |line: &str| -> Vec<String> {
+            Normalizer::new()
+                .normalize(crate::claude::wire::parse_frame(line).unwrap(), false)
+                .into_iter()
+                .filter_map(|e| match e {
+                    AgentEvent::Error { message } => Some(message),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            errors_of(
+                r#"{"type":"assistant","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"Your apiKeyHelper script is failing · This usually means you need to re-authenticate with your provider · Run /status to see the script's error output"}]},"error":"invalid_request","isApiErrorMessage":true,"apiErrorStatus":401}"#
+            ),
+            vec![
+                "Your apiKeyHelper script is failing · This usually means you need to re-authenticate with your provider · Run /status to see the script's error output".to_owned()
+            ]
+        );
+        assert_eq!(
+            errors_of(
+                r#"{"type":"assistant","message":{"model":"<synthetic>","content":[]},"error":"invalid_request"}"#
+            ),
+            vec!["The request was rejected as invalid.".to_owned()]
+        );
+        assert_eq!(
+            errors_of(
+                r#"{"type":"assistant","message":{"model":"claude-opus-5-5","content":[{"type":"text","text":"a long real reply"}]},"error":"max_output_tokens"}"#
+            ),
+            vec!["The reply hit the maximum output length.".to_owned()]
+        );
     }
 
     #[test]
