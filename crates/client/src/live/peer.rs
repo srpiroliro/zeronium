@@ -608,6 +608,7 @@ impl ClientPeerMesh {
         drop(inner);
 
         let mut peer_known: HashMap<String, String> = HashMap::new();
+        let mut sync_cursor: u64 = 0;
         let mut got_digest = false;
         let mut frames = FrameReader::new();
 
@@ -626,7 +627,10 @@ impl ClientPeerMesh {
                                     merge_peer_clock(&mut peer_known, k, v);
                                 }
                                 got_digest = true;
-                                let ops = inner.workspace.mutate(|doc| doc.export_rows_newer_than(&peer_known));
+                                let (seq, ops) = inner
+                                    .workspace
+                                    .mutate(|doc| doc.export_rows_all_with_seq(&peer_known));
+                                sync_cursor = seq;
                                 if !ops.is_empty() {
                                     record_ops_in_known(&mut peer_known, &ops);
                                     if let Ok(buf) = serde_json::to_vec(&RegistrySyncMsg::Ops { ops }) {
@@ -638,8 +642,15 @@ impl ClientPeerMesh {
                             }
                             RegistrySyncMsg::Ops { ops } => {
                                 record_ops_in_known(&mut peer_known, &ops);
-                                let changed = inner.workspace.mutate(|doc| doc.apply_peer_ops(&ops));
+                                let (before_seq, changed, after_seq) = inner.workspace.mutate(|doc| {
+                                    let before = doc.peer_sync_seq();
+                                    let changed = doc.apply_peer_ops(&ops);
+                                    (before, changed, doc.peer_sync_seq())
+                                });
                                 if changed {
+                                    if got_digest && sync_cursor == before_seq {
+                                        sync_cursor = after_seq;
+                                    }
                                     if let Some(live) = inner.live() {
                                         live.mark_registry_dirty();
                                     }
@@ -659,7 +670,10 @@ impl ClientPeerMesh {
                     }
                     let _ = *local_changed.borrow_and_update();
                     let Some(inner) = self.weak_inner.upgrade() else { break };
-                    let ops = inner.workspace.mutate(|doc| doc.export_rows_newer_than(&peer_known));
+                    let (next_seq, ops) = inner
+                        .workspace
+                        .mutate(|doc| doc.export_rows_since(sync_cursor, &peer_known));
+                    sync_cursor = next_seq;
                     if !ops.is_empty() {
                         record_ops_in_known(&mut peer_known, &ops);
                         if let Ok(buf) = serde_json::to_vec(&RegistrySyncMsg::Ops { ops }) {
@@ -702,7 +716,12 @@ impl ClientPeerMesh {
         }));
 
         let (mut rx, mut tx) = tokio::io::split(stream);
-        let initial_vv = doc.doc().oplog_vv().encode();
+        let doc_for_vv = doc.clone();
+        let Ok(initial_vv) =
+            tokio::task::spawn_blocking(move || doc_for_vv.doc().oplog_vv().encode()).await
+        else {
+            return;
+        };
         let mut vv_frame = Vec::with_capacity(1 + initial_vv.len());
         vv_frame.push(DOC_FRAME_VV);
         vv_frame.extend_from_slice(&initial_vv);
@@ -714,31 +733,38 @@ impl ClientPeerMesh {
         let mut peer_vv: Option<loro::VersionVector> = None;
 
         async fn push_if_ahead<W: tokio::io::AsyncWrite + Unpin>(
-            doc: &SessionDoc,
+            doc: &Arc<SessionDoc>,
             peer_vv: &mut Option<loro::VersionVector>,
             tx: &mut W,
         ) -> std::io::Result<()> {
             let Some(pvv) = peer_vv.as_mut() else {
                 return Ok(());
             };
-            let current = doc.doc().oplog_vv();
-            if pvv.includes_vv(&current) {
+            let doc_clone = doc.clone();
+            let pvv_snapshot = pvv.clone();
+            let exported = tokio::task::spawn_blocking(move || {
+                let loro = doc_clone.doc();
+                let current = loro.oplog_vv();
+                if pvv_snapshot.includes_vv(&current) {
+                    return Ok::<_, loro::LoroError>(None);
+                }
+                let delta = if pvv_snapshot.is_empty() {
+                    loro.export(loro::ExportMode::Snapshot)?
+                } else {
+                    loro.export(loro::ExportMode::updates(&pvv_snapshot))?
+                };
+                let current_bytes = current.encode();
+                let mut frame = Vec::with_capacity(5 + current_bytes.len() + delta.len());
+                frame.push(DOC_FRAME_DELTA);
+                frame.extend_from_slice(&(current_bytes.len() as u32).to_be_bytes());
+                frame.extend_from_slice(&current_bytes);
+                frame.extend_from_slice(&delta);
+                Ok(Some((current, frame)))
+            })
+            .await;
+            let Ok(Ok(Some((current, frame)))) = exported else {
                 return Ok(());
-            }
-            let delta = if pvv.is_empty() {
-                doc.doc().export(loro::ExportMode::Snapshot)
-            } else {
-                doc.doc().export(loro::ExportMode::updates(pvv))
             };
-            let Ok(delta) = delta else {
-                return Ok(());
-            };
-            let current_bytes = current.encode();
-            let mut frame = Vec::with_capacity(5 + current_bytes.len() + delta.len());
-            frame.push(DOC_FRAME_DELTA);
-            frame.extend_from_slice(&(current_bytes.len() as u32).to_be_bytes());
-            frame.extend_from_slice(&current_bytes);
-            frame.extend_from_slice(&delta);
             write_frame(tx, &frame).await?;
             pvv.merge(&current);
             Ok(())
@@ -779,10 +805,18 @@ impl ClientPeerMesh {
                                 Some(existing) => existing.merge(&sender_vv),
                                 None => peer_vv = Some(sender_vv),
                             }
-                            let delta = &bytes[5 + vv_len..];
-                            if !delta.is_empty() && doc.doc().import(delta).is_ok() {
-                                persister.dirty(false);
-                                on_applied();
+                            let delta_start = 5 + vv_len;
+                            if delta_start < bytes.len() {
+                                let doc_clone = doc.clone();
+                                let ok = tokio::task::spawn_blocking(move || {
+                                    doc_clone.import(&bytes[delta_start..]).is_ok()
+                                })
+                                .await
+                                .unwrap_or(false);
+                                if ok {
+                                    persister.dirty(false);
+                                    on_applied();
+                                }
                             }
                             if push_if_ahead(&doc, &mut peer_vv, &mut tx).await.is_err() {
                                 break;

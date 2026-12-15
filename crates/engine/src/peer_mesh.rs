@@ -547,9 +547,9 @@ async fn run_registry_sync_stream(
     stop: CancellationToken,
 ) {
     let (mut rx, mut tx) = tokio::io::split(stream);
-    let mut local_changed = workspace.watch_changed();
+    let mut local_changed = workspace.watch_peer_changed();
     // Mark current value seen before building initial digest.
-    let _ = *local_changed.borrow_and_update();
+    let _ = local_changed.borrow_and_update();
 
     let initial_digest = RegistrySyncMsg::Digest {
         clocks: workspace.peer_clock_digest(),
@@ -563,6 +563,7 @@ async fn run_registry_sync_stream(
     }
 
     let mut peer_known: HashMap<String, String> = HashMap::new();
+    let mut sync_cursor: u64 = 0;
     let mut got_digest = false;
     let mut frames = FrameReader::new();
 
@@ -585,7 +586,8 @@ async fn run_registry_sync_stream(
                                     merge_peer_clock(&mut peer_known, k, v);
                                 }
                                 got_digest = true;
-                                let ops = workspace.export_rows_newer_than(&peer_known);
+                                let (seq, ops) = workspace.export_rows_all_with_seq(&peer_known);
+                                sync_cursor = seq;
                                 if !ops.is_empty() {
                                     record_ops_in_known(&mut peer_known, &ops);
                                     let out = RegistrySyncMsg::Ops { ops };
@@ -598,7 +600,16 @@ async fn run_registry_sync_stream(
                             }
                             RegistrySyncMsg::Ops { ops } => {
                                 record_ops_in_known(&mut peer_known, &ops);
-                                workspace.apply_peer_ops(&ops);
+                                let outcome = workspace.apply_peer_ops_from(Some(&peer_id), &ops);
+                                if got_digest
+                                    && outcome.changed
+                                    && !outcome.local_write
+                                    && sync_cursor == outcome.before_seq
+                                    && local_changed.borrow().source_peer.as_deref() == Some(peer_id.as_str())
+                                {
+                                    sync_cursor = outcome.after_seq;
+                                    let _ = local_changed.borrow_and_update();
+                                }
                             }
                         }
                     }
@@ -612,8 +623,9 @@ async fn run_registry_sync_stream(
                 if changed.is_err() {
                     break;
                 }
-                let _ = *local_changed.borrow_and_update();
-                let ops = workspace.export_rows_newer_than(&peer_known);
+                let _ = local_changed.borrow_and_update();
+                let (next_seq, ops) = workspace.export_rows_since(sync_cursor, &peer_known);
+                sync_cursor = next_seq;
                 if !ops.is_empty() {
                     record_ops_in_known(&mut peer_known, &ops);
                     let out = RegistrySyncMsg::Ops { ops };
@@ -636,10 +648,16 @@ async fn run_doc_sync_stream(
     stream: PeerStream,
     stop: CancellationToken,
 ) {
-    let handle = match doc_host.open_for_peer_sync(&chat_id) {
-        Ok(h) => h,
-        Err(err) => {
+    let doc_host_open = doc_host.clone();
+    let chat_open = chat_id.clone();
+    let handle = match tokio::task::spawn_blocking(move || doc_host_open.open_for_peer_sync(&chat_open)).await {
+        Ok(Ok(h)) => h,
+        Ok(Err(err)) => {
             tracing::warn!(peer = %peer_id, chat = %chat_id, error = %err, "doc sync: open failed");
+            return;
+        }
+        Err(err) => {
+            tracing::warn!(peer = %peer_id, chat = %chat_id, error = %err, "doc sync: open task panicked");
             return;
         }
     };
@@ -648,7 +666,12 @@ async fn run_doc_sync_stream(
     let _ = *changes.borrow_and_update();
 
     // Send initial Loro VersionVector immediately.
-    let initial_vv = handle.doc_ref().doc().oplog_vv().encode();
+    let doc_for_vv = handle.doc_ref().clone();
+    let Ok(initial_vv) =
+        tokio::task::spawn_blocking(move || doc_for_vv.doc().oplog_vv().encode()).await
+    else {
+        return;
+    };
     let mut vv_frame = Vec::with_capacity(1 + initial_vv.len());
     vv_frame.push(DOC_FRAME_VV);
     vv_frame.extend_from_slice(&initial_vv);
@@ -667,29 +690,40 @@ async fn run_doc_sync_stream(
         let Some(pvv) = peer_vv.as_mut() else {
             return Ok(());
         };
-        let doc = handle.doc_ref().doc();
-        let current = doc.oplog_vv();
-        if pvv.includes_vv(&current) {
-            return Ok(());
-        }
-        let delta = if pvv.is_empty() {
-            doc.export(loro::ExportMode::Snapshot)
-        } else {
-            doc.export(loro::ExportMode::updates(pvv))
-        };
-        let delta = match delta {
-            Ok(bytes) => bytes,
-            Err(err) => {
+        let doc = handle.doc_ref().clone();
+        let pvv_snapshot = pvv.clone();
+        let exported = tokio::task::spawn_blocking(move || {
+            let loro = doc.doc();
+            let current = loro.oplog_vv();
+            if pvv_snapshot.includes_vv(&current) {
+                return Ok::<_, loro::LoroError>(None);
+            }
+            let delta = if pvv_snapshot.is_empty() {
+                loro.export(loro::ExportMode::Snapshot)?
+            } else {
+                loro.export(loro::ExportMode::updates(&pvv_snapshot))?
+            };
+            let current_bytes = current.encode();
+            let mut frame = Vec::with_capacity(5 + current_bytes.len() + delta.len());
+            frame.push(DOC_FRAME_DELTA);
+            frame.extend_from_slice(&(current_bytes.len() as u32).to_be_bytes());
+            frame.extend_from_slice(&current_bytes);
+            frame.extend_from_slice(&delta);
+            Ok(Some((current, frame)))
+        })
+        .await;
+        let (current, frame) = match exported {
+            Ok(Ok(Some(pair))) => pair,
+            Ok(Ok(None)) => return Ok(()),
+            Ok(Err(err)) => {
                 tracing::warn!(error = ?err, "doc sync: loro export failed");
                 return Ok(());
             }
+            Err(err) => {
+                tracing::warn!(error = %err, "doc sync: loro export task failed");
+                return Ok(());
+            }
         };
-        let current_bytes = current.encode();
-        let mut frame = Vec::with_capacity(5 + current_bytes.len() + delta.len());
-        frame.push(DOC_FRAME_DELTA);
-        frame.extend_from_slice(&(current_bytes.len() as u32).to_be_bytes());
-        frame.extend_from_slice(&current_bytes);
-        frame.extend_from_slice(&delta);
         write_frame(tx, &frame).await?;
         pvv.merge(&current);
         Ok(())
@@ -740,12 +774,21 @@ async fn run_doc_sync_stream(
                                     Some(existing) => existing.merge(&sender_vv),
                                     None => peer_vv = Some(sender_vv),
                                 }
-                                let delta = &bytes[5 + vv_len..];
-                                if !delta.is_empty() {
-                                    if let Err(err) = handle.doc_ref().doc().import(delta) {
-                                        tracing::warn!(peer = %peer_id, chat = %chat_id, error = ?err, "doc sync: loro import failed");
-                                    } else {
-                                        handle.touch_access();
+                                let delta_start = 5 + vv_len;
+                                if delta_start < bytes.len() {
+                                    let doc = handle.doc_ref().clone();
+                                    let import_res = tokio::task::spawn_blocking(move || {
+                                        doc.import(&bytes[delta_start..])
+                                    })
+                                    .await;
+                                    match import_res {
+                                        Ok(Ok(_)) => handle.touch_access(),
+                                        Ok(Err(err)) => {
+                                            tracing::warn!(peer = %peer_id, chat = %chat_id, error = ?err, "doc sync: loro import failed");
+                                        }
+                                        Err(err) => {
+                                            tracing::warn!(peer = %peer_id, chat = %chat_id, error = %err, "doc sync: loro import task failed");
+                                        }
                                     }
                                 }
                                 if push_if_ahead(&handle, &mut peer_vv, &mut tx).await.is_err() {

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -382,6 +382,8 @@ struct PersistedDelta {
     pending: Vec<PendingBatch>,
 }
 
+const PEER_SYNC_LOG_CAP: usize = 4096;
+
 pub struct RegistryDoc {
     device_id: String,
     authoritative: HashMap<String, HashMap<String, RegistryRow>>,
@@ -395,6 +397,9 @@ pub struct RegistryDoc {
     cache: std::sync::Mutex<row_cache::RowCache>,
     unsaved: Option<HashSet<(String, String)>>,
     rows_parsed: std::sync::atomic::AtomicU64,
+    peer_sync_seq: u64,
+    peer_sync_floor: u64,
+    peer_sync_log: VecDeque<(u64, String, String)>,
 }
 
 impl RegistryDoc {
@@ -412,6 +417,9 @@ impl RegistryDoc {
             cache: std::sync::Mutex::new(row_cache::RowCache::default()),
             unsaved: Some(HashSet::new()),
             rows_parsed: std::sync::atomic::AtomicU64::new(0),
+            peer_sync_seq: 0,
+            peer_sync_floor: 0,
+            peer_sync_log: VecDeque::new(),
         }
     }
 
@@ -424,6 +432,14 @@ impl RegistryDoc {
         if let Some(unsaved) = &mut self.unsaved {
             unsaved.insert((kind.to_owned(), id.to_owned()));
         }
+        self.peer_sync_seq = self.peer_sync_seq.wrapping_add(1);
+        if self.peer_sync_log.len() >= PEER_SYNC_LOG_CAP
+            && let Some((evicted_seq, _, _)) = self.peer_sync_log.pop_front()
+        {
+            self.peer_sync_floor = self.peer_sync_floor.max(evicted_seq);
+        }
+        self.peer_sync_log
+            .push_back((self.peer_sync_seq, kind.to_owned(), id.to_owned()));
     }
 
     fn touch_overlay(&mut self, kind: &str, id: &str) {
@@ -441,6 +457,9 @@ impl RegistryDoc {
     fn touch_everything(&mut self) {
         self.cache_mut().touch_all();
         self.unsaved = None;
+        self.peer_sync_seq = self.peer_sync_seq.wrapping_add(1);
+        self.peer_sync_log.clear();
+        self.peer_sync_floor = self.peer_sync_seq;
     }
 
     pub fn kind_version(&self, kind: &str) -> u64 {
@@ -487,21 +506,82 @@ impl RegistryDoc {
         out
     }
 
+    /// Monotonic sequence number incremented on every authoritative row mutation.
+    pub fn peer_sync_seq(&self) -> u64 {
+        self.peer_sync_seq
+    }
+
     /// Export `RowOp`s for every row whose local HLC is strictly newer than (or absent from)
     /// `known_digest`.
     pub fn export_rows_newer_than(&self, known_digest: &HashMap<String, String>) -> Vec<RowOp> {
         let mut ops = Vec::new();
+        let mut key_buf = String::new();
         for (kind, table) in &self.authoritative {
             for (id, row) in table {
-                let key = format!("{kind}\0{id}");
+                key_buf.clear();
+                key_buf.push_str(kind);
+                key_buf.push('\0');
+                key_buf.push_str(id);
                 let local_clock = row.max_clock().unwrap_or("");
-                let peer_clock = known_digest.get(&key).map(String::as_str);
+                let peer_clock = known_digest.get(key_buf.as_str()).map(String::as_str);
                 if peer_clock.is_none_or(|pc| local_clock > pc) {
                     ops.push(row_to_seed_op(row));
                 }
             }
         }
         ops
+    }
+
+    /// Full peer export paired atomically with the current `peer_sync_seq` cursor
+    /// (for initial digest sync before switching to incremental `export_rows_since`).
+    pub fn export_rows_all_with_seq(
+        &self,
+        known_digest: &HashMap<String, String>,
+    ) -> (u64, Vec<RowOp>) {
+        (self.peer_sync_seq, self.export_rows_newer_than(known_digest))
+    }
+
+    /// Incrementally export `RowOp`s for rows modified since `since_seq` whose local HLC is
+    /// strictly newer than (or absent from) `known_digest`, returning `(new_seq, ops)`.
+    ///
+    /// Falls back to a full scan only if `since_seq` predates the dirty ring floor (e.g. after a
+    /// full state replacement or more than `PEER_SYNC_LOG_CAP` mutations since the peer last synced).
+    pub fn export_rows_since(
+        &self,
+        since_seq: u64,
+        known_digest: &HashMap<String, String>,
+    ) -> (u64, Vec<RowOp>) {
+        let current = self.peer_sync_seq;
+        if since_seq == current {
+            return (current, Vec::new());
+        }
+        if since_seq < self.peer_sync_floor || since_seq > current {
+            return (current, self.export_rows_newer_than(known_digest));
+        }
+        let start = self
+            .peer_sync_log
+            .partition_point(|(seq, _, _)| *seq <= since_seq);
+        let mut seen: HashSet<(&str, &str)> = HashSet::new();
+        let mut ops = Vec::new();
+        let mut key_buf = String::new();
+        for (_, kind, id) in self.peer_sync_log.iter().skip(start) {
+            if !seen.insert((kind.as_str(), id.as_str())) {
+                continue;
+            }
+            let Some(row) = self.authoritative.get(kind).and_then(|t| t.get(id)) else {
+                continue;
+            };
+            key_buf.clear();
+            key_buf.push_str(kind);
+            key_buf.push('\0');
+            key_buf.push_str(id);
+            let local_clock = row.max_clock().unwrap_or("");
+            let peer_clock = known_digest.get(key_buf.as_str()).map(String::as_str);
+            if peer_clock.is_none_or(|pc| local_clock > pc) {
+                ops.push(row_to_seed_op(row));
+            }
+        }
+        (current, ops)
     }
 
     /// Apply incoming `RowOp`s from a trusted peer using field-level HLC LWW merge.
@@ -701,6 +781,10 @@ impl RegistryDoc {
                 .entry(row.kind.clone())
                 .or_default()
                 .insert(row.id.clone(), row);
+        }
+        if !doc.authoritative.is_empty() {
+            doc.peer_sync_seq = 1;
+            doc.peer_sync_floor = 1;
         }
         Ok(doc)
     }

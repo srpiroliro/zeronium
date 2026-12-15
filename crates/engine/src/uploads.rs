@@ -1,6 +1,7 @@
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -9,6 +10,11 @@ use serde::Serialize;
 use crate::EngineError;
 
 const STAGING_TTL: Duration = Duration::from_secs(10 * 60);
+const SWEEP_INTERVAL: Duration = Duration::from_secs(30);
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 pub const PENDING_REF_PREFIX: &str = "pending://";
 
@@ -106,10 +112,19 @@ pub struct AttachmentChunk {
     pub done: bool,
 }
 
+struct StagedUpload {
+    chunks: HashMap<u64, u64>,
+    total_len: u64,
+    last_touched: Instant,
+}
+
 struct UploadsInner {
     dir: PathBuf,
     tmp: PathBuf,
     read_only_roots: std::sync::RwLock<Vec<PathBuf>>,
+    staged: Mutex<HashMap<String, StagedUpload>>,
+    last_sweep: Mutex<Option<Instant>>,
+    canonical_dir: Mutex<Option<PathBuf>>,
 }
 
 #[derive(Clone)]
@@ -137,6 +152,9 @@ impl Uploads {
                         .map(Path::to_path_buf)
                         .collect(),
                 ),
+                staged: Mutex::new(HashMap::new()),
+                last_sweep: Mutex::new(None),
+                canonical_dir: Mutex::new(None),
             }),
         }
     }
@@ -158,25 +176,71 @@ impl Uploads {
 
     pub fn append(&self, upload_id: &str, data: &str, seq: Option<u64>) -> Result<(), EngineError> {
         let dir = self.staging_dir(upload_id)?;
-        self.sweep();
-        std::fs::create_dir_all(&dir)?;
-        let at = match seq {
-            Some(seq) => seq,
-            None => next_free_seq(&dir)?,
+        self.sweep_if_due();
+
+        let (at, need_mkdir) = {
+            let mut staged = lock(&self.inner.staged);
+            let mut need_mkdir = false;
+            if !staged.contains_key(upload_id) {
+                let mut chunks = HashMap::new();
+                let mut total_len = 0u64;
+                for (existing_seq, path) in chunk_files(&dir)? {
+                    let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                    chunks.insert(existing_seq, len);
+                    total_len = total_len.saturating_add(len);
+                }
+                need_mkdir = chunks.is_empty();
+                staged.insert(
+                    upload_id.to_owned(),
+                    StagedUpload {
+                        chunks,
+                        total_len,
+                        last_touched: Instant::now(),
+                    },
+                );
+            }
+            let entry = staged.get_mut(upload_id).expect("just inserted");
+            let at = match seq {
+                Some(seq) => seq,
+                None => entry.chunks.keys().map(|s| s + 1).max().unwrap_or(0),
+            };
+            if at > 1_000_000 {
+                return Err(EngineError::Other("Invalid chunk index".into()));
+            }
+            let prev_len = entry.chunks.get(&at).copied().unwrap_or(0);
+            let next_total = entry
+                .total_len
+                .saturating_sub(prev_len)
+                .saturating_add(data.len() as u64);
+            if next_total * 3 / 4 > MAX_BYTES {
+                staged.remove(upload_id);
+                drop(staged);
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(EngineError::Other("Upload too large".into()));
+            }
+            entry.chunks.insert(at, data.len() as u64);
+            entry.total_len = next_total;
+            entry.last_touched = Instant::now();
+            (at, need_mkdir)
         };
-        if at > 1_000_000 {
-            return Err(EngineError::Other("Invalid chunk index".into()));
+
+        if need_mkdir {
+            std::fs::create_dir_all(&dir)?;
         }
-        let staged: u64 = chunk_files(&dir)?
-            .iter()
-            .filter(|(seq, _)| *seq != at)
-            .map(|(_, path)| std::fs::metadata(path).map(|m| m.len()).unwrap_or(0))
-            .sum();
-        if (staged + data.len() as u64) * 3 / 4 > MAX_BYTES {
-            let _ = std::fs::remove_dir_all(&dir);
-            return Err(EngineError::Other("Upload too large".into()));
+        let chunk_path = dir.join(format!("{at:06}.b64"));
+        let write_res = match std::fs::write(&chunk_path, data) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::create_dir_all(&dir)?;
+                std::fs::write(&chunk_path, data)
+            }
+            Err(err) => Err(err),
+        };
+        if let Err(err) = write_res {
+            // Drop cached entry so the next append re-seeds cleanly from disk.
+            lock(&self.inner.staged).remove(upload_id);
+            return Err(err.into());
         }
-        std::fs::write(dir.join(format!("{at:06}.b64")), data)?;
         Ok(())
     }
 
@@ -184,10 +248,15 @@ impl Uploads {
         let dir = self.staging_dir(upload_id)?;
         let mut parts = chunk_files(&dir)?;
         if parts.is_empty() {
+            lock(&self.inner.staged).remove(upload_id);
             return Err(EngineError::Other("Unknown or expired upload".into()));
         }
         parts.sort_by_key(|(seq, _)| *seq);
-        let mut joined = String::new();
+        let hint_cap = lock(&self.inner.staged)
+            .get(upload_id)
+            .map(|s| s.total_len as usize)
+            .unwrap_or(0);
+        let mut joined = String::with_capacity(hint_cap);
         for (i, (seq, path)) in parts.iter().enumerate() {
             if *seq != i as u64 {
                 return Err(EngineError::Other("Upload is missing a chunk".into()));
@@ -198,6 +267,7 @@ impl Uploads {
             .decode(joined.as_bytes())
             .map_err(|e| EngineError::Other(format!("upload is not valid base64: {e}")))?;
         if bytes.len() as u64 > MAX_BYTES {
+            lock(&self.inner.staged).remove(upload_id);
             let _ = std::fs::remove_dir_all(&dir);
             return Err(EngineError::Other("Upload too large".into()));
         }
@@ -206,6 +276,7 @@ impl Uploads {
         let id8: String = upload_id.chars().take(8).collect();
         let path = self.inner.dir.join(format!("{id8}-{name}"));
         std::fs::write(&path, &bytes)?;
+        lock(&self.inner.staged).remove(upload_id);
         let _ = std::fs::remove_dir_all(&dir);
         Ok(path.to_string_lossy().to_string())
     }
@@ -285,17 +356,19 @@ impl Uploads {
         let start = offset.min(size);
         let next_offset = (start + READ_CHUNK_BYTES).min(size);
         let mut buf = vec![0u8; (next_offset - start) as usize];
-        let mut handle = std::fs::File::open(&file.resolved)?;
-        handle.seek(std::io::SeekFrom::Start(start))?;
-        let mut read = 0usize;
-        while read < buf.len() {
-            let n = handle.read(&mut buf[read..])?;
-            if n == 0 {
-                break;
+        if !buf.is_empty() {
+            let mut handle = std::fs::File::open(&file.resolved)?;
+            handle.seek(std::io::SeekFrom::Start(start))?;
+            let mut read = 0usize;
+            while read < buf.len() {
+                let n = handle.read(&mut buf[read..])?;
+                if n == 0 {
+                    break;
+                }
+                read += n;
             }
-            read += n;
+            buf.truncate(read);
         }
-        buf.truncate(read);
         Ok(AttachmentChunk {
             name: file.name,
             mime_type: file.mime_type,
@@ -303,6 +376,16 @@ impl Uploads {
             next_offset,
             done: next_offset >= size,
         })
+    }
+
+    fn canonical_uploads_dir(&self) -> Option<PathBuf> {
+        let mut cached = lock(&self.inner.canonical_dir);
+        if let Some(dir) = cached.as_ref() {
+            return Some(dir.clone());
+        }
+        let resolved = std::fs::canonicalize(&self.inner.dir).ok()?;
+        *cached = Some(resolved.clone());
+        Some(resolved)
     }
 
     fn staging_dir(&self, upload_id: &str) -> Result<PathBuf, EngineError> {
@@ -317,11 +400,43 @@ impl Uploads {
         Ok(self.inner.tmp.join(upload_id))
     }
 
+    fn sweep_if_due(&self) {
+        let now = Instant::now();
+        {
+            let mut last = lock(&self.inner.last_sweep);
+            if last.is_some_and(|prev| now.duration_since(prev) < SWEEP_INTERVAL) {
+                return;
+            }
+            *last = Some(now);
+        }
+        self.sweep_inner();
+    }
+
+    #[cfg(test)]
     fn sweep(&self) {
+        *lock(&self.inner.last_sweep) = Some(Instant::now());
+        self.sweep_inner();
+    }
+
+    fn sweep_inner(&self) {
         let Ok(entries) = std::fs::read_dir(&self.inner.tmp) else {
             return;
         };
+        let active_fresh: HashSet<String> = {
+            let staged = lock(&self.inner.staged);
+            staged
+                .iter()
+                .filter(|(_, info)| info.last_touched.elapsed() <= STAGING_TTL)
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
         for entry in entries.flatten() {
+            let name = entry.file_name();
+            if let Some(id) = name.to_str()
+                && active_fresh.contains(id)
+            {
+                continue;
+            }
             let newest = std::fs::read_dir(entry.path())
                 .ok()
                 .into_iter()
@@ -336,6 +451,9 @@ impl Uploads {
             };
             if expired {
                 let _ = std::fs::remove_dir_all(entry.path());
+                if let Some(id) = name.to_str() {
+                    lock(&self.inner.staged).remove(id);
+                }
             }
         }
     }
@@ -358,11 +476,18 @@ impl Uploads {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let roots: Vec<&Path> = std::iter::once(self.inner.dir.as_path())
+        let canonical_uploads = self.canonical_uploads_dir();
+        let mut roots: Vec<&Path> = Vec::with_capacity(1 + read_roots.len() + extra_roots.len());
+        let mut seen: HashSet<&Path> = HashSet::new();
+        for root in std::iter::once(self.inner.dir.as_path())
             .chain(read_roots.iter().map(PathBuf::as_path))
             .chain(extra_roots.iter().map(PathBuf::as_path))
-            .collect();
-        let resolved = jail(path, &roots).ok_or_else(outside)?;
+        {
+            if seen.insert(root) {
+                roots.push(root);
+            }
+        }
+        let resolved = jail(path, &roots, canonical_uploads.as_deref()).ok_or_else(outside)?;
         let meta = std::fs::metadata(&resolved)?;
         if !meta.is_file() {
             return Err(EngineError::Other("Attachment is not a file".into()));
@@ -372,8 +497,9 @@ impl Uploads {
         }
         let mime_type = match mime_by_ext(&resolved) {
             Some(mime) => mime,
-            None if std::fs::canonicalize(&self.inner.dir)
-                .is_ok_and(|uploads| resolved.starts_with(uploads)) =>
+            None if canonical_uploads
+                .as_deref()
+                .is_some_and(|uploads| resolved.starts_with(uploads)) =>
             {
                 "application/octet-stream"
             }
@@ -402,25 +528,57 @@ struct InspectedFile {
     size: u64,
 }
 
-fn jail(path: &str, roots: &[&Path]) -> Option<PathBuf> {
+fn jail(path: &str, roots: &[&Path], cached_first_canonical: Option<&Path>) -> Option<PathBuf> {
     let requested = lexical_components(Path::new(path))?;
-    let lexically_allowed = roots.iter().any(|root| {
-        let canonical = std::fs::canonicalize(root).ok();
-        [Some(*root), canonical.as_deref()]
+    let mut canonicalized: Vec<Option<PathBuf>> = Vec::with_capacity(roots.len());
+    let mut lexically_allowed = false;
+    let mut resolved: Option<PathBuf> = None;
+
+    for (idx, root) in roots.iter().enumerate() {
+        let canonical = if idx == 0 && cached_first_canonical.is_some() {
+            cached_first_canonical.map(Path::to_path_buf)
+        } else {
+            std::fs::canonicalize(root).ok()
+        };
+        let lexical_hit = [Some(*root), canonical.as_deref()]
             .into_iter()
             .flatten()
             .filter_map(lexical_components)
-            .any(|root| requested.len() > root.len() && requested.starts_with(&root))
-    });
+            .any(|root_comps| requested.len() > root_comps.len() && requested.starts_with(&root_comps));
+        if lexical_hit {
+            lexically_allowed = true;
+            // Fast path: if the requested path lexically lives under this root, verify canonical
+            // containment immediately without canonicalizing the remaining roots.
+            let target = match &resolved {
+                Some(r) => r,
+                None => {
+                    let r = std::fs::canonicalize(path).ok()?;
+                    resolved = Some(r);
+                    resolved.as_ref().unwrap()
+                }
+            };
+            if let Some(canon_root) = &canonical
+                && target.starts_with(canon_root)
+                && target != canon_root
+            {
+                return resolved;
+            }
+        }
+        canonicalized.push(canonical);
+    }
+
     if !lexically_allowed {
         return None;
     }
-    let resolved = std::fs::canonicalize(path).ok()?;
-    roots
-        .iter()
-        .filter_map(|root| std::fs::canonicalize(root).ok())
-        .any(|root| resolved.starts_with(&root) && resolved != root)
-        .then_some(resolved)
+    let target = match resolved {
+        Some(r) => r,
+        None => std::fs::canonicalize(path).ok()?,
+    };
+    canonicalized
+        .into_iter()
+        .flatten()
+        .any(|root| target.starts_with(&root) && target != root)
+        .then_some(target)
 }
 
 fn jail_without_links(path: &str, root: &Path) -> Option<PathBuf> {
@@ -577,14 +735,6 @@ fn chunk_files(dir: &Path) -> Result<Vec<(u64, PathBuf)>, EngineError> {
     Ok(files)
 }
 
-fn next_free_seq(dir: &Path) -> Result<u64, EngineError> {
-    Ok(chunk_files(dir)?
-        .iter()
-        .map(|(seq, _)| seq + 1)
-        .max()
-        .unwrap_or(0))
-}
-
 fn sanitize(file_name: &str) -> String {
     let base = Path::new(file_name)
         .file_name()
@@ -730,7 +880,7 @@ mod tests {
             options.custom_flags(0x02000000).access_mode(0x100);
         }
         options.open(&racing).unwrap().set_modified(stale).unwrap();
-        uploads.append("upload-other", "aGk=", Some(0)).unwrap();
+        uploads.sweep();
         assert!(
             !racing.exists(),
             "abandoned empty staging dir must be swept"
@@ -1144,6 +1294,61 @@ mod tests {
                 assert_eq!(lexical(path), None, "{path}");
             }
         }
+    }
+
+    #[test]
+    fn many_chunks_append_commit_size_limit_and_restart_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let uploads = Uploads::from_root(dir.path());
+
+        // 1. Append 600 chunks out of order (simulating pipelined upload) and verify fast commit.
+        let chunk_raw = 300usize; // divisible by 3 -> exact base64 chunk boundary
+        let total_chunks = 600usize;
+        let expected: Vec<u8> = (0..(chunk_raw * total_chunks))
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let started = Instant::now();
+        // Send even indices first, then odd indices in reverse.
+        for seq in (0..total_chunks).step_by(2).chain((1..total_chunks).step_by(2).rev()) {
+            let slice = &expected[seq * chunk_raw..(seq + 1) * chunk_raw];
+            uploads
+                .append("upload-many", &BASE64.encode(slice), Some(seq as u64))
+                .unwrap();
+        }
+        let committed = uploads.commit("upload-many", "big.bin").unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(std::fs::read(&committed).unwrap(), expected);
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "600-chunk append+commit took unexpectedly long: {elapsed:?}"
+        );
+
+        // 2. Restart fallback: first half staged by instance A, second half + commit by fresh instance B.
+        let part_a = b"hello-from-instance-a---"; // 24 bytes (divisible by 3)
+        let part_b = b"and-continuing-after-rst"; // 24 bytes (divisible by 3)
+        uploads
+            .append("upload-restart", &BASE64.encode(part_a), Some(0))
+            .unwrap();
+        let restarted = Uploads::from_root(dir.path());
+        restarted
+            .append("upload-restart", &BASE64.encode(part_b), Some(1))
+            .unwrap();
+        let path = restarted.commit("upload-restart", "restarted.bin").unwrap();
+        let mut combined = part_a.to_vec();
+        combined.extend_from_slice(part_b);
+        assert_eq!(std::fs::read(&path).unwrap(), combined);
+
+        // 3. Staged-size limit enforcement (including after restart lazy seeding).
+        let big_b64 = "A".repeat(16 * 1024 * 1024); // ~12 MiB decoded
+        uploads.append("upload-over", &big_b64, Some(0)).unwrap();
+        let restarted2 = Uploads::from_root(dir.path());
+        restarted2.append("upload-over", &big_b64, Some(1)).unwrap(); // ~24 MiB
+        let err = restarted2
+            .append("upload-over", &big_b64, Some(2)) // ~36 MiB > MAX_BYTES (32 MiB)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Upload too large"), "{err}");
+        assert!(!dir.path().join("tmp").join("upload-over").exists());
     }
 }
 
