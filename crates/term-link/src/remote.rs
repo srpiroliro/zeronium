@@ -11,7 +11,8 @@ use zeronium_preview::mux::BoxIo;
 use zeronium_proto::TerminalEvent;
 use zeronium_rpc::{RpcError, methods};
 
-use crate::link::{self, Link, Outgoing};
+pub use crate::link::RawTerminalEvent;
+use crate::link::{self, Outgoing, RawLink};
 
 const DIRECT_ATTACH_BUDGET: Duration = Duration::from_secs(3);
 const UPGRADE_RETRY_MIN: Duration = Duration::from_secs(15);
@@ -281,6 +282,70 @@ impl RemoteTerminals {
         ),
         RpcError,
     > {
+        let (out, events) = mpsc::unbounded_channel();
+        let path_rx = self
+            .spawn_pump(
+                relay,
+                direct,
+                target,
+                terminal_id,
+                after_seq,
+                host_replies,
+                PumpSink::Json(out),
+            )
+            .await?;
+        let events = futures::stream::unfold(events, |mut events| async move {
+            events.recv().await.map(|event| (event, events))
+        })
+        .boxed();
+        Ok((events, path_rx))
+    }
+
+    pub async fn subscribe_raw_tracked(
+        &self,
+        relay: Arc<dyn Relay>,
+        direct: Option<Arc<dyn Direct>>,
+        target: &str,
+        terminal_id: &str,
+        after_seq: u64,
+        host_replies: bool,
+    ) -> Result<
+        (
+            BoxStream<'static, RawTerminalEvent>,
+            watch::Receiver<TerminalPath>,
+        ),
+        RpcError,
+    > {
+        let (out, events) = mpsc::unbounded_channel();
+        let path_rx = self
+            .spawn_pump(
+                relay,
+                direct,
+                target,
+                terminal_id,
+                after_seq,
+                host_replies,
+                PumpSink::Raw(out),
+            )
+            .await?;
+        let events = futures::stream::unfold(events, |mut events| async move {
+            events.recv().await.map(|event| (event, events))
+        })
+        .boxed();
+        Ok((events, path_rx))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn spawn_pump(
+        &self,
+        relay: Arc<dyn Relay>,
+        direct: Option<Arc<dyn Direct>>,
+        target: &str,
+        terminal_id: &str,
+        after_seq: u64,
+        host_replies: bool,
+        out: PumpSink,
+    ) -> Result<watch::Receiver<TerminalPath>, RpcError> {
         let key = (target.to_owned(), terminal_id.to_owned());
         let mut first = None;
         if let Some(direct) = &direct
@@ -310,7 +375,6 @@ impl RemoteTerminals {
                     .await?,
             ),
         };
-        let (out, events) = mpsc::unbounded_channel();
         let (path, path_rx) = watch::channel(match first {
             Source::Direct(_) => TerminalPath::Direct,
             Source::Relay(_) => TerminalPath::Relay,
@@ -333,11 +397,7 @@ impl RemoteTerminals {
             }
             .run(first),
         );
-        let events = futures::stream::unfold(events, |mut events| async move {
-            events.recv().await.map(|event| (event, events))
-        })
-        .boxed();
-        Ok((events, path_rx))
+        Ok(path_rx)
     }
 }
 
@@ -347,9 +407,9 @@ async fn attach_direct(
     terminal_id: &str,
     after_seq: u64,
     client: &str,
-) -> anyhow::Result<Link> {
+) -> anyhow::Result<RawLink> {
     let io = direct.open(target, &link::service_id(terminal_id)).await?;
-    link::attach(io, after_seq, client).await
+    link::attach_raw(io, after_seq, client).await
 }
 
 async fn relay_subscribe(
@@ -463,14 +523,35 @@ async fn forward_once(hub: &RemoteTerminals, key: &Key, relay: &dyn Relay, out: 
 }
 
 enum Source {
-    Direct(Link),
+    Direct(RawLink),
     Relay(BoxStream<'static, serde_json::Value>),
 }
 
 enum Ended {
     Done,
     Lost,
-    Upgrade(Link),
+    Upgrade(RawLink),
+}
+
+enum PumpSink {
+    Raw(mpsc::UnboundedSender<RawTerminalEvent>),
+    Json(mpsc::UnboundedSender<serde_json::Value>),
+}
+
+impl PumpSink {
+    fn is_closed(&self) -> bool {
+        match self {
+            Self::Raw(tx) => tx.is_closed(),
+            Self::Json(tx) => tx.is_closed(),
+        }
+    }
+
+    async fn closed(&self) {
+        match self {
+            Self::Raw(tx) => tx.closed().await,
+            Self::Json(tx) => tx.closed().await,
+        }
+    }
 }
 
 struct Pump {
@@ -479,7 +560,7 @@ struct Pump {
     key: Key,
     relay: Arc<dyn Relay>,
     direct: Option<Arc<dyn Direct>>,
-    out: mpsc::UnboundedSender<serde_json::Value>,
+    out: PumpSink,
     last_seq: u64,
     host_replies: bool,
     path: watch::Sender<TerminalPath>,
@@ -605,11 +686,9 @@ impl Pump {
         }
     }
 
-    fn deliver(&mut self, event: &TerminalEvent, value: serde_json::Value) -> bool {
-        let (seq, exit) = match event {
-            TerminalEvent::Data { seq, .. } => (*seq, false),
-            TerminalEvent::Exit { seq, .. } => (*seq, true),
-        };
+    fn deliver_raw(&mut self, event: RawTerminalEvent) -> bool {
+        let seq = event.seq();
+        let exit = event.is_exit();
         if seq <= self.last_seq {
             return true;
         }
@@ -617,11 +696,49 @@ impl Pump {
         if exit {
             self.hub.ended(&self.key.0, &self.key.1);
         }
-        self.out.send(value).is_ok() && !exit
+        let sent = match &self.out {
+            PumpSink::Raw(tx) => tx.send(event).is_ok(),
+            PumpSink::Json(tx) => match serde_json::to_value(event.into_terminal_event()) {
+                Ok(value) => tx.send(value).is_ok(),
+                Err(_) => true,
+            },
+        };
+        sent && !exit
     }
 
-    async fn pump_direct(&mut self, link: Link) -> Ended {
-        let Link {
+    fn deliver_relay_value(&mut self, value: serde_json::Value) -> bool {
+        match &self.out {
+            PumpSink::Raw(_) => {
+                let Ok(event) = serde_json::from_value::<TerminalEvent>(value) else {
+                    return true;
+                };
+                let Some(raw) = RawTerminalEvent::from_terminal_event(event) else {
+                    return true;
+                };
+                self.deliver_raw(raw)
+            }
+            PumpSink::Json(tx) => {
+                let Ok(event) = serde_json::from_value::<TerminalEvent>(value.clone()) else {
+                    return true;
+                };
+                let (seq, exit) = match event {
+                    TerminalEvent::Data { seq, .. } => (seq, false),
+                    TerminalEvent::Exit { seq, .. } => (seq, true),
+                };
+                if seq <= self.last_seq {
+                    return true;
+                }
+                self.last_seq = seq;
+                if exit {
+                    self.hub.ended(&self.key.0, &self.key.1);
+                }
+                tx.send(value).is_ok() && !exit
+            }
+        }
+    }
+
+    async fn pump_direct(&mut self, link: RawLink) -> Ended {
+        let RawLink {
             outgoing,
             mut events,
             mut acks,
@@ -633,8 +750,7 @@ impl Pump {
             tokio::select! {
                 event = events.recv() => {
                     let Some(event) = event else { break Ended::Lost };
-                    let Ok(value) = serde_json::to_value(&event) else { continue };
-                    if !self.deliver(&event, value) {
+                    if !self.deliver_raw(event) {
                         break Ended::Done;
                     }
                 }
@@ -680,15 +796,12 @@ impl Pump {
                             Ended::Done
                         };
                     };
-                    let Ok(event) = serde_json::from_value::<TerminalEvent>(value.clone()) else {
-                        continue;
-                    };
-                    if !self.deliver(&event, value) {
+                    if !self.deliver_relay_value(value) {
                         return Ended::Done;
                     }
                 }
                 io = &mut upgrade => {
-                    match link::attach(io, self.last_seq, &self.hub.client).await {
+                    match link::attach_raw(io, self.last_seq, &self.hub.client).await {
                         Ok(link) => return Ended::Upgrade(link),
                         Err(error) => {
                             tracing::debug!(%error, "direct terminal attach failed; staying on the relay");

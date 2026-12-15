@@ -1362,9 +1362,6 @@ impl Client {
         }
         if was != online {
             self.inner.recompute_connectivity();
-            if online && let Some(live) = self.inner.live() {
-                live.kick();
-            }
             if online {
                 self.network_path_changed();
             }
@@ -1373,7 +1370,6 @@ impl Client {
 
     pub fn network_path_changed(&self) {
         if let Some(live) = self.inner.live() {
-            live.peer_mesh().node().notify_network_changed();
             live.kick();
         }
         self.inner.terminals_wake.notify_waiters();

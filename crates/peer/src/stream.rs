@@ -136,8 +136,31 @@ pub async fn write_frame<W: AsyncWrite + Unpin>(writer: &mut W, payload: &[u8]) 
     if payload.len() > MAX_FRAME_BYTES {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "frame too large"));
     }
-    writer.write_all(&(payload.len() as u32).to_be_bytes()).await?;
-    writer.write_all(payload).await?;
+    const STACK_COALESCE_MAX: usize = 4096;
+    const HEAP_COALESCE_MAX: usize = 64 * 1024;
+
+    let len_bytes = (payload.len() as u32).to_be_bytes();
+    let total = 4 + payload.len();
+    if total <= STACK_COALESCE_MAX {
+        let mut buf = [0u8; STACK_COALESCE_MAX];
+        buf[..4].copy_from_slice(&len_bytes);
+        buf[4..total].copy_from_slice(payload);
+        writer.write_all(&buf[..total]).await?;
+    } else if total <= HEAP_COALESCE_MAX {
+        let mut buf = Vec::with_capacity(total);
+        buf.extend_from_slice(&len_bytes);
+        buf.extend_from_slice(payload);
+        writer.write_all(&buf).await?;
+    } else {
+        // Coalesce the 4-byte length prefix with the first chunk so the prefix is never
+        // emitted as a tiny standalone packet/frame on QUIC or TcpMux.
+        let first_len = HEAP_COALESCE_MAX - 4;
+        let mut first = Vec::with_capacity(HEAP_COALESCE_MAX);
+        first.extend_from_slice(&len_bytes);
+        first.extend_from_slice(&payload[..first_len]);
+        writer.write_all(&first).await?;
+        writer.write_all(&payload[first_len..]).await?;
+    }
     writer.flush().await
 }
 
@@ -260,9 +283,7 @@ impl PeerConnection {
                 let _ = conn.closed().await;
             }
             Self::Tcp { mux, .. } => {
-                while !mux.is_closed() {
-                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                }
+                mux.closed().await;
             }
         }
     }

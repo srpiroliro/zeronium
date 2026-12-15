@@ -3555,3 +3555,55 @@ fn a_batch_the_room_refused_for_good_is_dropped_and_the_rest_stay() {
     assert!(!doc.reject_batch(&pushed[0].batch, "again"));
     assert_eq!(queued(&doc), vec![(pushed[1].batch.clone(), vec!["chat-2".to_string()])]);
 }
+
+#[test]
+fn incremental_peer_sync_exports_only_dirty_rows_and_falls_back_after_wrap_or_reload() {
+    let mut doc = RegistryDoc::new("dev-a");
+    doc.set_local_only(true);
+    for i in 0..50 {
+        doc.upsert_chat(&chat(&format!("chat-{i}"), "dev-a")).unwrap();
+    }
+
+    // Initial full export captures all 50 rows and returns the current sync cursor.
+    let mut peer_known = HashMap::new();
+    let (mut cursor, initial) = doc.export_rows_all_with_seq(&peer_known);
+    assert_eq!(initial.len(), 50);
+    for op in &initial {
+        peer_known.insert(format!("{}\0{}", op.kind, op.id), op.hlc.clone());
+    }
+
+    // No changes -> O(1) empty export.
+    let (next_cursor, empty) = doc.export_rows_since(cursor, &peer_known);
+    assert_eq!(next_cursor, cursor);
+    assert!(empty.is_empty());
+
+    // Mutate one chat -> incremental export returns only that single chat.
+    doc.rename_chat("chat-7", "Renamed 7").unwrap();
+    let (next_cursor, delta) = doc.export_rows_since(cursor, &peer_known);
+    assert!(next_cursor > cursor);
+    assert_eq!(delta.len(), 1);
+    assert_eq!(delta[0].id, "chat-7");
+    for op in &delta {
+        peer_known.insert(format!("{}\0{}", op.kind, op.id), op.hlc.clone());
+    }
+    cursor = next_cursor;
+
+    // Exceeding PEER_SYNC_LOG_CAP falls back cleanly without missing any mutated row.
+    let stale_cursor = cursor;
+    for i in 0..(PEER_SYNC_LOG_CAP + 50) {
+        doc.rename_chat("chat-3", &format!("Title-{i}")).unwrap();
+    }
+    doc.rename_chat("chat-42", "After-Wrap").unwrap();
+    let (wrapped_cursor, wrapped_ops) = doc.export_rows_since(stale_cursor, &peer_known);
+    assert!(wrapped_cursor > stale_cursor);
+    let ids: HashSet<String> = wrapped_ops.iter().map(|o| o.id.clone()).collect();
+    assert!(ids.contains("chat-3"), "missing chat-3 after dirty log wrap");
+    assert!(ids.contains("chat-42"), "missing chat-42 after dirty log wrap");
+    assert_eq!(ids.len(), 2, "only modified rows should be exported");
+
+    // Reloading from bytes sets floor > 0 so cursor 0 still exports all loaded rows.
+    let saved = doc.to_bytes().unwrap();
+    let reloaded = RegistryDoc::from_bytes(&saved, "dev-a").unwrap();
+    let (_, from_zero) = reloaded.export_rows_since(0, &HashMap::new());
+    assert_eq!(from_zero.len(), 50);
+}

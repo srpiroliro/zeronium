@@ -1753,8 +1753,19 @@ impl PeerNode {
         };
 
         let remote_addr = conn.remote_addr();
-        let route_kind = crate::routes::classify_host(&remote_addr.ip().to_string());
-        let route_id = format!("inbound:{}", remote_addr);
+        let remote_ip = remote_addr.ip();
+        let (route_id, route_kind) = peer
+            .routes
+            .iter()
+            .find(|r| r.addr.parse::<IpAddr>().ok() == Some(remote_ip))
+            .map(|r| (r.id.clone(), r.kind))
+            .unwrap_or_else(|| {
+                (
+                    format!("inbound:{}", remote_addr),
+                    crate::routes::classify_host(&remote_ip.to_string()),
+                )
+            });
+        let initial_rtt_ms = conn.quic_rtt_ms();
         self.install_active_link(
             peer.device_id,
             conn,
@@ -1763,7 +1774,7 @@ impl PeerNode {
             route_kind,
             remote_addr.to_string(),
             false,
-            None,
+            initial_rtt_ms,
         )
         .await;
     }
@@ -2310,12 +2321,16 @@ impl PeerNode {
                     _ = stop.cancelled() => return,
                     _ = wake.notified() => {
                         if !active.conn.is_closed() {
-                            let _ = self.maybe_promote_better_route(&peer, &active, &health).await;
+                            let _ = self
+                                .maybe_promote_better_route(&peer, &active, &health, better_interval)
+                                .await;
                         }
                     }
                     _ = tokio::time::sleep(better_interval) => {
                         if !active.conn.is_closed() {
-                            let _ = self.maybe_promote_better_route(&peer, &active, &health).await;
+                            let _ = self
+                                .maybe_promote_better_route(&peer, &active, &health, better_interval)
+                                .await;
                         }
                     }
                 }
@@ -2444,6 +2459,7 @@ impl PeerNode {
         peer: &TrustedPeer,
         active: &Arc<ActiveLink>,
         health: &Arc<Mutex<HashMap<String, RouteHealth>>>,
+        better_interval: Duration,
     ) -> bool {
         let active_is_quic = active.transport == PeerTransport::Quic;
         let active_rtt = active.rtt_ms.load(Ordering::Relaxed).min(u32::MAX as u64) as u32;
@@ -2454,14 +2470,19 @@ impl PeerNode {
         let Ok(pubkey) = peer.public_key() else {
             return false;
         };
+        let active_remote_ip = active.conn.remote_addr().ip();
         let now = Instant::now();
         let alternates: Vec<PeerRoute> = {
             let map = lock(health);
             peer.routes
                 .iter()
                 .filter(|r| {
-                    let is_same = r.id == active.route_id && active_is_quic;
-                    let cooled = map.get(&r.id).is_some_and(|h| h.is_cooled_down(now));
+                    let is_same = active_is_quic
+                        && (r.id == active.route_id
+                            || r.addr.parse::<IpAddr>().ok() == Some(active_remote_ip));
+                    let cooled = map
+                        .get(&r.id)
+                        .is_some_and(|h| h.is_cooled_down(now) || h.is_probe_cooled_down(now));
                     !is_same && !cooled
                 })
                 .cloned()
@@ -2517,6 +2538,18 @@ impl PeerNode {
                         return true;
                     }
                 }
+                let same_peer_ip = active_is_quic
+                    && candidate_is_quic
+                    && conn.remote_addr().ip() == active_remote_ip;
+                let cooldown = if same_peer_ip {
+                    (better_interval.saturating_mul(20)).min(Duration::from_secs(300))
+                } else {
+                    (better_interval.saturating_mul(4)).min(Duration::from_secs(60))
+                };
+                lock(health)
+                    .entry(won_route.id)
+                    .or_default()
+                    .record_probe_cooldown(Instant::now(), cooldown);
                 conn.close("probe-not-faster");
                 false
             }
@@ -2650,22 +2683,35 @@ impl PeerNode {
         let _ = self.inner.events_tx.send(event);
 
         // Spawn incoming non-Ctrl stream dispatcher for this connection.
+        // Read each stream's header inside its spawned task so a slow or aborted stream
+        // never stalls or kills the accept loop for the rest of the connection.
         {
             let node = self.clone();
             let peer_id = device_id.clone();
             let stream_conn = conn.clone();
             tokio::spawn(async move {
                 loop {
-                    match stream_conn.accept_stream().await {
-                        Ok((StreamKind::Ctrl, _, _)) => {}
-                        Ok((kind, tag, stream)) => {
-                            let handler = lock(&node.inner.handler).clone();
-                            if let Some(handler) = handler {
-                                let pid = peer_id.clone();
-                                tokio::spawn(async move {
+                    match stream_conn.accept_raw_bi().await {
+                        Ok(mut stream) => {
+                            let node = node.clone();
+                            let pid = peer_id.clone();
+                            tokio::spawn(async move {
+                                let Ok(Ok((kind, tag))) = tokio::time::timeout(
+                                    Duration::from_secs(10),
+                                    crate::stream::read_stream_header(&mut stream),
+                                )
+                                .await
+                                else {
+                                    return;
+                                };
+                                if kind == StreamKind::Ctrl {
+                                    return;
+                                }
+                                let handler = lock(&node.inner.handler).clone();
+                                if let Some(handler) = handler {
                                     handler(pid, kind, tag, stream).await;
-                                });
-                            }
+                                }
+                            });
                         }
                         Err(_) => break,
                     }
@@ -2883,6 +2929,46 @@ impl PeerNode {
         Err(last_err)
     }
 
+    fn prefer_ipv4(&self) -> bool {
+        self.inner
+            .quic_endpoint
+            .as_ref()
+            .and_then(|ep| ep.local_addr().ok())
+            .map(|a| a.is_ipv4())
+            .unwrap_or_else(|| self.inner.config.listen_addr.is_ipv4())
+    }
+
+    fn quic_compatible_with(&self, addr: SocketAddr) -> bool {
+        if self.inner.config.disable_quic {
+            return false;
+        }
+        let Some(ep) = &self.inner.quic_endpoint else {
+            return false;
+        };
+        ep.local_addr()
+            .map(|local| local.is_ipv4() == addr.is_ipv4())
+            .unwrap_or(true)
+    }
+
+    fn prioritize_resolved_addrs(&self, addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
+        let prefer_v4 = self.prefer_ipv4();
+        let mut primary = Vec::new();
+        let mut fallback = Vec::new();
+        for addr in addrs {
+            let bucket = if addr.is_ipv4() == prefer_v4 {
+                &mut primary
+            } else {
+                &mut fallback
+            };
+            if !bucket.contains(&addr) {
+                bucket.push(addr);
+            }
+        }
+        primary.extend(fallback);
+        primary.truncate(6);
+        primary
+    }
+
     async fn dial_single_route(
         &self,
         route: &PeerRoute,
@@ -2890,44 +2976,51 @@ impl PeerNode {
         alpn: &[u8],
     ) -> anyhow::Result<PeerConnection> {
         let host_port = route.socket_host_port();
-        let addrs: Vec<SocketAddr> = tokio::time::timeout(
+        let raw_addrs: Vec<SocketAddr> = tokio::time::timeout(
             Duration::from_secs(2),
             tokio::net::lookup_host(&host_port),
         )
         .await
         .map_err(|_| anyhow::anyhow!("DNS lookup timed out for {host_port}"))??
         .collect();
-        let Some(&target_addr) = addrs.first() else {
+        let addrs = self.prioritize_resolved_addrs(raw_addrs);
+        if addrs.is_empty() {
             anyhow::bail!("no IP resolved for {host_port}");
-        };
+        }
 
         let clamp_mtu = route.kind.is_tailscale();
-        if self.inner.config.disable_quic || self.inner.quic_endpoint.is_none() {
-            return self
-                .dial_tcp_tls(target_addr, expected_pubkey, alpn)
-                .await;
-        }
+        let mut last_err = anyhow::anyhow!("all resolved addresses failed for {host_port}");
+        for target_addr in addrs {
+            let res = if !self.quic_compatible_with(target_addr) {
+                self.dial_tcp_tls(target_addr, expected_pubkey, alpn).await
+            } else {
+                // Race QUIC primary against delayed TCP/TLS fallback (200ms head start for QUIC,
+                // or immediate fallback if QUIC fails quickly e.g. UDP blocked/ICMP unreachable).
+                let quic_fut = self.dial_quic(target_addr, expected_pubkey, alpn, clamp_mtu);
+                let tcp_fut = async {
+                    tokio::time::sleep(TCP_FALLBACK_DELAY).await;
+                    self.dial_tcp_tls(target_addr, expected_pubkey, alpn).await
+                };
+                tokio::pin!(quic_fut);
+                tokio::pin!(tcp_fut);
 
-        // Race QUIC primary against delayed TCP/TLS fallback (200ms head start for QUIC,
-        // or immediate fallback if QUIC fails quickly e.g. UDP blocked/ICMP unreachable).
-        let quic_fut = self.dial_quic(target_addr, expected_pubkey, alpn, clamp_mtu);
-        let tcp_fut = async {
-            tokio::time::sleep(TCP_FALLBACK_DELAY).await;
-            self.dial_tcp_tls(target_addr, expected_pubkey, alpn).await
-        };
-        tokio::pin!(quic_fut);
-        tokio::pin!(tcp_fut);
-
-        tokio::select! {
-            q = &mut quic_fut => match q {
-                Ok(conn) => Ok(conn),
-                Err(_quic_err) => self.dial_tcp_tls(target_addr, expected_pubkey, alpn).await,
-            },
-            t = &mut tcp_fut => match t {
-                Ok(conn) => Ok(conn),
-                Err(_tcp_err) => quic_fut.await,
+                tokio::select! {
+                    q = &mut quic_fut => match q {
+                        Ok(conn) => Ok(conn),
+                        Err(_quic_err) => self.dial_tcp_tls(target_addr, expected_pubkey, alpn).await,
+                    },
+                    t = &mut tcp_fut => match t {
+                        Ok(conn) => Ok(conn),
+                        Err(_tcp_err) => quic_fut.await,
+                    }
+                }
+            };
+            match res {
+                Ok(conn) => return Ok(conn),
+                Err(err) => last_err = err,
             }
         }
+        Err(last_err)
     }
 
     async fn dial_quic(
@@ -2983,49 +3076,57 @@ impl PeerNode {
         alpn: &[u8],
     ) -> anyhow::Result<(PeerConnection, [u8; 32])> {
         let host_port = route.socket_host_port();
-        let addrs: Vec<SocketAddr> = tokio::time::timeout(
+        let raw_addrs: Vec<SocketAddr> = tokio::time::timeout(
             Duration::from_secs(2),
             tokio::net::lookup_host(&host_port),
         )
         .await
         .map_err(|_| anyhow::anyhow!("DNS lookup timed out for {host_port}"))??
         .collect();
-        let Some(&target_addr) = addrs.first() else {
+        let addrs = self.prioritize_resolved_addrs(raw_addrs);
+        if addrs.is_empty() {
             anyhow::bail!("no IP resolved for {host_port}");
-        };
+        }
 
         let clamp_mtu = route.kind.is_tailscale();
-        if self.inner.config.disable_quic || self.inner.quic_endpoint.is_none() {
-            return self
-                .dial_tcp_tls_unpinned(target_addr, expected_fingerprint, alpn)
-                .await;
-        }
+        let mut last_err = anyhow::anyhow!("all resolved addresses failed for {host_port}");
+        for target_addr in addrs {
+            let res = if !self.quic_compatible_with(target_addr) {
+                self.dial_tcp_tls_unpinned(target_addr, expected_fingerprint.clone(), alpn)
+                    .await
+            } else {
+                let fallback_fp = expected_fingerprint.clone();
+                let quic_fut = self.dial_quic_unpinned(
+                    target_addr,
+                    expected_fingerprint.clone(),
+                    alpn,
+                    clamp_mtu,
+                );
+                let tcp_fut = async {
+                    tokio::time::sleep(TCP_FALLBACK_DELAY).await;
+                    self.dial_tcp_tls_unpinned(target_addr, expected_fingerprint.clone(), alpn)
+                        .await
+                };
+                tokio::pin!(quic_fut);
+                tokio::pin!(tcp_fut);
 
-        let fallback_fp = expected_fingerprint.clone();
-        let quic_fut = self.dial_quic_unpinned(
-            target_addr,
-            expected_fingerprint.clone(),
-            alpn,
-            clamp_mtu,
-        );
-        let tcp_fut = async {
-            tokio::time::sleep(TCP_FALLBACK_DELAY).await;
-            self.dial_tcp_tls_unpinned(target_addr, expected_fingerprint.clone(), alpn)
-                .await
-        };
-        tokio::pin!(quic_fut);
-        tokio::pin!(tcp_fut);
-
-        tokio::select! {
-            q = &mut quic_fut => match q {
-                Ok(res) => Ok(res),
-                Err(_) => self.dial_tcp_tls_unpinned(target_addr, fallback_fp, alpn).await,
-            },
-            t = &mut tcp_fut => match t {
-                Ok(res) => Ok(res),
-                Err(_) => quic_fut.await,
+                tokio::select! {
+                    q = &mut quic_fut => match q {
+                        Ok(res) => Ok(res),
+                        Err(_) => self.dial_tcp_tls_unpinned(target_addr, fallback_fp, alpn).await,
+                    },
+                    t = &mut tcp_fut => match t {
+                        Ok(res) => Ok(res),
+                        Err(_) => quic_fut.await,
+                    }
+                }
+            };
+            match res {
+                Ok(res) => return Ok(res),
+                Err(err) => last_err = err,
             }
         }
+        Err(last_err)
     }
 
     async fn dial_quic_unpinned(
@@ -3612,5 +3713,65 @@ mod tests {
 
         node_a.shutdown();
         node_b2.shutdown();
+    }
+
+    #[tokio::test]
+    async fn nonblocking_accept_stream_survives_stalled_stream_header() {
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+
+        let make_cfg = |dir: &std::path::Path, id: &str, name: &str| {
+            let mut cfg = PeerNodeConfig::new(dir.to_path_buf(), id.into(), name.into(), "macos".into());
+            cfg.listen_addr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+            cfg.port = 0;
+            cfg.enable_discovery = false;
+            cfg.disable_quic = true;
+            cfg
+        };
+
+        let node_a = PeerNode::start(make_cfg(dir_a.path(), "dev-a", "A")).await.unwrap();
+        let node_b = PeerNode::start(make_cfg(dir_b.path(), "dev-b", "B")).await.unwrap();
+
+        node_b.set_stream_handler(Arc::new(|_peer, _kind, _tag, mut stream| {
+            Box::pin(async move {
+                if let Ok(frame) = read_frame(&mut stream).await {
+                    let _ = write_frame(&mut stream, &frame).await;
+                }
+            })
+        }));
+
+        let bundle = node_b.create_pairing(None, None).await.unwrap();
+        node_a.redeem_pairing(&bundle).await.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && (!node_a.is_online("dev-b") || !node_b.is_online("dev-a")) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(node_a.is_online("dev-b") && node_b.is_online("dev-a"));
+
+        // Open a raw bi stream on the active connection and NEVER send its stream header.
+        let conn = lock(&node_a.inner.active)
+            .get("dev-b")
+            .unwrap()
+            .conn
+            .clone();
+        let _stalled = conn.open_raw_bi().await.unwrap();
+
+        // A real Rpc stream opened right after must still be accepted and served immediately!
+        let mut rpc = tokio::time::timeout(
+            Duration::from_secs(2),
+            node_a.open_stream("dev-b", StreamKind::Rpc, ""),
+        )
+        .await
+        .expect("accept loop must not stall on an unheaded stream")
+        .unwrap();
+        write_frame(&mut rpc, b"still-alive").await.unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(2), read_frame(&mut rpc))
+            .await
+            .expect("rpc reply timed out")
+            .unwrap();
+        assert_eq!(reply, b"still-alive");
+
+        node_a.shutdown();
+        node_b.shutdown();
     }
 }

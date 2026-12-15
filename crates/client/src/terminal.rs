@@ -5,13 +5,11 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
-use zeronium_proto::TerminalEvent;
 use zeronium_rpc::{RpcError, methods};
-use zeronium_term_link::remote::{Direct, Relay, TerminalPath, Write};
+use zeronium_term_link::remote::{Direct, RawTerminalEvent, Relay, TerminalPath, Write};
 
 use crate::client::{Client, ClientInner};
 use crate::error::{ClientError, Result};
-use crate::live::b64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalInfo {
@@ -266,7 +264,7 @@ async fn follow(
         let hub = inner.remote_terminals.clone();
         let wake = inner.terminals_wake.clone();
         drop(inner);
-        let subscribe = hub.subscribe_tracked(
+        let subscribe = hub.subscribe_raw_tracked(
             relay.clone(),
             direct.clone(),
             &info.device_id,
@@ -293,24 +291,21 @@ async fn follow(
                         item = events.next() => {
                             let Some(item) = item else { break };
                             backoff = Duration::from_millis(400);
-                            match serde_json::from_value::<TerminalEvent>(item) {
-                                Ok(TerminalEvent::Data { seq, data }) => {
+                            match item {
+                                RawTerminalEvent::Data { seq, bytes } => {
                                     if seq <= last_seq {
                                         continue;
                                     }
                                     last_seq = seq;
-                                    if let Some(bytes) = b64::decode(&data) {
-                                        sink.update(TerminalUpdate::Output(bytes));
-                                    }
+                                    sink.update(TerminalUpdate::Output(bytes));
                                 }
-                                Ok(TerminalEvent::Exit { exit_code, signal, .. }) => {
+                                RawTerminalEvent::Exit { exit_code, signal, .. } => {
                                     sink.update(TerminalUpdate::Exited {
                                         code: exit_code,
                                         signal,
                                     });
                                     return;
                                 }
-                                Err(_) => {}
                             }
                         }
                     }
