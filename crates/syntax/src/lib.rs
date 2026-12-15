@@ -1,4 +1,6 @@
-use std::{collections::BTreeSet, ops::Range, path::Path, sync::atomic::AtomicUsize};
+use std::{
+    cell::RefCell, collections::BTreeSet, ops::Range, path::Path, sync::atomic::AtomicUsize,
+};
 
 use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
 
@@ -159,12 +161,24 @@ impl HighlightedDocument {
     ) -> Result<Self, HighlightError> {
         let starts = line_starts(source);
         let mut lines = vec![Vec::new(); starts.len()];
+        let mut cur_line = 0usize;
         for span in spans {
             validate_span(source, &span.range)?;
             if span.range.is_empty() {
                 continue;
             }
-            let first_line = starts.partition_point(|&start| start <= span.range.start) - 1;
+            let first_line = if span.range.start >= starts[cur_line] {
+                if cur_line + 1 == starts.len() || span.range.start < starts[cur_line + 1] {
+                    cur_line
+                } else if cur_line + 2 == starts.len() || span.range.start < starts[cur_line + 2] {
+                    cur_line + 1
+                } else {
+                    starts.partition_point(|&start| start <= span.range.start) - 1
+                }
+            } else {
+                starts.partition_point(|&start| start <= span.range.start) - 1
+            };
+            cur_line = first_line;
             for (line_ix, &start) in starts.iter().enumerate().skip(first_line) {
                 let raw_end = starts.get(line_ix + 1).copied().unwrap_or(source.len());
                 let mut end = raw_end;
@@ -211,7 +225,45 @@ fn validate_span(source: &str, range: &Range<usize>) -> Result<(), HighlightErro
     Ok(())
 }
 
+fn is_sorted_and_disjoint(spans: &[HighlightSpan]) -> bool {
+    let mut prev_end = 0;
+    for span in spans {
+        if span.range.start >= span.range.end || span.range.start < prev_end {
+            return false;
+        }
+        prev_end = span.range.end;
+    }
+    true
+}
+
+fn merge_adjacent_disjoint(mut spans: Vec<HighlightSpan>) -> Vec<HighlightSpan> {
+    let mut write = 0usize;
+    for read in 0..spans.len() {
+        let span = spans[read].clone();
+        if write > 0
+            && spans[write - 1].kind == span.kind
+            && spans[write - 1].range.end == span.range.start
+        {
+            spans[write - 1].range.end = span.range.end;
+        } else {
+            if write != read {
+                spans[write] = span;
+            }
+            write += 1;
+        }
+    }
+    spans.truncate(write);
+    spans
+}
+
 fn normalize_line(spans: Vec<HighlightSpan>) -> Vec<HighlightSpan> {
+    if is_sorted_and_disjoint(&spans) {
+        return merge_adjacent_disjoint(spans);
+    }
+    normalize_line_sweep(spans)
+}
+
+fn normalize_line_sweep(spans: Vec<HighlightSpan>) -> Vec<HighlightSpan> {
     #[derive(Clone, Copy)]
     enum Edge {
         Start(usize),
@@ -292,6 +344,21 @@ pub fn highlight(request: HighlightRequest<'_>) -> Result<HighlightedDocument, H
     highlight_with_limits(request, HighlightLimits::default(), None)
 }
 
+thread_local! {
+    static HIGHLIGHTER: RefCell<Highlighter> = RefCell::new(Highlighter::new());
+}
+
+fn with_highlighter<R>(f: impl FnOnce(&mut Highlighter) -> R) -> R {
+    HIGHLIGHTER.with(|cell| {
+        if let Ok(mut guard) = cell.try_borrow_mut() {
+            f(&mut guard)
+        } else {
+            let mut fallback = Highlighter::new();
+            f(&mut fallback)
+        }
+    })
+}
+
 pub fn highlight_with_limits(
     request: HighlightRequest<'_>,
     limits: HighlightLimits,
@@ -317,60 +384,65 @@ pub fn highlight_with_limits(
     } else {
         None
     };
-    let mut highlighter = Highlighter::new();
-    let events = highlighter
-        .highlight(
-            primary_configuration,
-            request.source.as_bytes(),
-            cancellation_flag,
-            |name| {
-                if name == "markdown_inline" {
-                    return markdown_inline;
-                }
-                let language = language_for_alias(name)?;
-                if !injected.contains(&language) {
-                    return None;
-                }
-                cached_configuration(language).ok()
-            },
-        )
-        .map_err(|error| HighlightError::Parser(error.to_string()))?;
+    let spans = with_highlighter(|highlighter| {
+        let events = highlighter
+            .highlight(
+                primary_configuration,
+                request.source.as_bytes(),
+                cancellation_flag,
+                |name| {
+                    if name == "markdown_inline" {
+                        return markdown_inline;
+                    }
+                    let language = language_for_alias(name)?;
+                    if !injected.contains(&language) {
+                        return None;
+                    }
+                    cached_configuration(language).ok()
+                },
+            )
+            .map_err(|error| HighlightError::Parser(error.to_string()))?;
 
-    let mut active = Vec::new();
-    let mut spans = Vec::new();
-    for event in events {
-        match event.map_err(|error| HighlightError::Parser(error.to_string()))? {
-            HighlightEvent::HighlightStart(highlight) => active.push(CAPTURE_KINDS[highlight.0]),
-            HighlightEvent::HighlightEnd => {
-                active.pop();
-            }
-            HighlightEvent::Source { start, end } => {
-                if let Some(kind) = active.iter().copied().max_by_key(|kind| kind.precedence()) {
-                    spans.push(HighlightSpan {
-                        range: start..end,
-                        kind,
-                    });
-                    if spans.len() > limits.max_spans {
-                        return Err(HighlightError::TooManySpans);
+        let mut active = Vec::new();
+        let mut spans = Vec::new();
+        for event in events {
+            match event.map_err(|error| HighlightError::Parser(error.to_string()))? {
+                HighlightEvent::HighlightStart(highlight) => {
+                    active.push(CAPTURE_KINDS[highlight.0]);
+                }
+                HighlightEvent::HighlightEnd => {
+                    active.pop();
+                }
+                HighlightEvent::Source { start, end } => {
+                    if let Some(kind) = active.iter().copied().max_by_key(|kind| kind.precedence())
+                    {
+                        spans.push(HighlightSpan {
+                            range: start..end,
+                            kind,
+                        });
+                        if spans.len() > limits.max_spans {
+                            return Err(HighlightError::TooManySpans);
+                        }
                     }
                 }
             }
         }
-    }
+        Ok(spans)
+    })?;
     HighlightedDocument::from_absolute_spans(language, request.source, spans)
 }
 
-fn injected_languages(parent: LanguageId) -> Vec<LanguageId> {
+fn injected_languages(parent: LanguageId) -> &'static [LanguageId] {
     use LanguageId::*;
     match parent {
-        Html => vec![JavaScript, Css, Json],
-        Markdown => vec![
+        Html => &[JavaScript, Css, Json],
+        Markdown => &[
             Rust, JavaScript, Jsx, TypeScript, Tsx, Python, Go, Json, Jsonc, Bash, Toml, Html, Css,
             Yaml, C, Cpp, CSharp, Java, Kotlin, Swift, Ruby, Php, Sql, Lua, Luau, Dockerfile, Nix,
             Make,
         ],
-        Dockerfile => vec![Bash, Json, Yaml, Toml],
-        _ => Vec::new(),
+        Dockerfile => &[Bash, Json, Yaml, Toml],
+        _ => &[],
     }
 }
 
@@ -1434,5 +1506,176 @@ print(typeof(label), self)"#;
             "YAML fence was not injected: {:?}",
             document.lines[5]
         );
+    }
+
+    #[test]
+    fn fast_disjoint_normalization_matches_sweep_line_and_merges_adjacent() {
+        let disjoint = vec![
+            HighlightSpan {
+                range: 0..3,
+                kind: HighlightKind::String,
+            },
+            HighlightSpan {
+                range: 3..7,
+                kind: HighlightKind::String,
+            },
+            HighlightSpan {
+                range: 7..9,
+                kind: HighlightKind::Escape,
+            },
+            HighlightSpan {
+                range: 9..12,
+                kind: HighlightKind::String,
+            },
+            HighlightSpan {
+                range: 15..18,
+                kind: HighlightKind::String,
+            },
+            HighlightSpan {
+                range: 18..20,
+                kind: HighlightKind::String,
+            },
+        ];
+        assert!(is_sorted_and_disjoint(&disjoint));
+        let fast = normalize_line(disjoint.clone());
+        let sweep = normalize_line_sweep(disjoint);
+        assert_eq!(fast, sweep);
+        assert_eq!(
+            fast,
+            vec![
+                HighlightSpan {
+                    range: 0..7,
+                    kind: HighlightKind::String,
+                },
+                HighlightSpan {
+                    range: 7..9,
+                    kind: HighlightKind::Escape,
+                },
+                HighlightSpan {
+                    range: 9..12,
+                    kind: HighlightKind::String,
+                },
+                HighlightSpan {
+                    range: 15..20,
+                    kind: HighlightKind::String,
+                },
+            ]
+        );
+
+        let overlapping = vec![
+            HighlightSpan {
+                range: 4..10,
+                kind: HighlightKind::Variable,
+            },
+            HighlightSpan {
+                range: 0..6,
+                kind: HighlightKind::Keyword,
+            },
+            HighlightSpan {
+                range: 2..5,
+                kind: HighlightKind::Escape,
+            },
+        ];
+        assert!(!is_sorted_and_disjoint(&overlapping));
+        assert_eq!(
+            normalize_line(overlapping.clone()),
+            normalize_line_sweep(overlapping)
+        );
+    }
+
+    #[test]
+    fn repeated_reentrant_and_post_error_highlights_stay_identical() {
+        let cases = [
+            (
+                "src/lib.rs",
+                "pub fn f(x: usize) -> usize { x + 1 }\n// note",
+            ),
+            (
+                "README.md",
+                "# Title *em*\n\n```rust\nlet v = 42;\n```\n\n`code` [a](https://x.dev)",
+            ),
+            (
+                "index.html",
+                "<style>.a { color: red; }</style><script>const x = 1;</script>",
+            ),
+            ("Dockerfile", "FROM alpine\nRUN echo \"hi\" && ls\n"),
+        ];
+
+        // Capture reference outputs from a fresh Highlighter per call.
+        let expected: Vec<HighlightedDocument> = cases
+            .iter()
+            .map(|&(path, source)| {
+                let doc = highlight(HighlightRequest {
+                    source,
+                    path: Some(path),
+                    fence_tag: None,
+                })
+                .unwrap();
+                for line in &doc.lines {
+                    assert!(is_sorted_and_disjoint(line));
+                    assert_eq!(
+                        normalize_line(line.clone()),
+                        normalize_line_sweep(line.clone())
+                    );
+                }
+                doc
+            })
+            .collect();
+
+        // Trigger a cancellation error and a TooManySpans error on the cached Highlighter.
+        let cancelled = AtomicUsize::new(1);
+        let large_rust = "pub fn f(x: usize) -> usize { x + 1 }\n".repeat(400);
+        assert!(matches!(
+            highlight_with_limits(
+                HighlightRequest {
+                    source: &large_rust,
+                    path: Some("src/large.rs"),
+                    fence_tag: None,
+                },
+                HighlightLimits::default(),
+                Some(&cancelled),
+            ),
+            Err(HighlightError::Parser(_))
+        ));
+        assert_eq!(
+            highlight_with_limits(
+                HighlightRequest {
+                    source: cases[0].1,
+                    path: Some(cases[0].0),
+                    fence_tag: None,
+                },
+                HighlightLimits {
+                    max_source_bytes: DEFAULT_MAX_SOURCE_BYTES,
+                    max_spans: 1,
+                },
+                None,
+            ),
+            Err(HighlightError::TooManySpans)
+        );
+
+        // Subsequent repeated calls reusing the thread-local Highlighter match identically.
+        for _ in 0..3 {
+            for ((path, source), want) in cases.iter().zip(&expected) {
+                let got = highlight(HighlightRequest {
+                    source,
+                    path: Some(path),
+                    fence_tag: None,
+                })
+                .unwrap();
+                assert_eq!(&got, want, "mismatch reusing highlighter on {path}");
+            }
+        }
+
+        // Re-entrant borrow falls back cleanly to a fresh Highlighter without panicking.
+        HIGHLIGHTER.with(|cell| {
+            let _held = cell.borrow_mut();
+            let got = highlight(HighlightRequest {
+                source: cases[1].1,
+                path: Some(cases[1].0),
+                fence_tag: None,
+            })
+            .unwrap();
+            assert_eq!(got, expected[1]);
+        });
     }
 }
