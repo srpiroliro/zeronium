@@ -1098,14 +1098,23 @@ fn gpu_thread(jobs: mpsc::Receiver<Job>) {
             Job::Scene { key, scene, camera, size, scale, palette, reply } => {
                 let rgba = move |c: zv::Color| palette.color(c);
                 let state = scenes.entry(key).or_default();
-                let frame = zeronium_visual_gpu::render_scene(&scene, camera, size.0, size.1, scale, &rgba, state)
-                    .map(|f| (f.width, f.height, f.bgra))
-                    .unwrap_or_else(|| {
-                        SOFTWARE_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let r = scene.render(camera, size.0, size.1, scale, zv::Quality::Final, &rgba);
-                        (r.width, r.height, r.bgra)
-                    });
-                reply.send(Ok(rendered(frame)));
+                let frame = zeronium_visual_gpu::render_scene_format(
+                    &scene,
+                    camera,
+                    size.0,
+                    size.1,
+                    scale,
+                    &rgba,
+                    zeronium_visual_gpu::PixelFormat::Rgba,
+                    state,
+                )
+                .map(|f| Rendered { width: f.width, height: f.height, rgba: f.pixels })
+                .unwrap_or_else(|| {
+                    SOFTWARE_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let r = scene.render(camera, size.0, size.1, scale, zv::Quality::Final, &rgba);
+                    rendered((r.width, r.height, r.bgra))
+                });
+                reply.send(Ok(frame));
             }
             Job::Shader { key, node, assets, uniforms, size, reply } => {
                 let names: Vec<String> = node.inputs.iter().map(|(n, _)| n.clone()).collect();
@@ -1123,8 +1132,15 @@ fn gpu_thread(jobs: mpsc::Receiver<Job>) {
                     textures: &textures,
                 };
                 let state = shaders.entry(key).or_default();
-                let out = zeronium_visual_gpu::render_shader(&spec, &uniforms, size.0, size.1, state)
-                    .map(|f| rendered((f.width, f.height, f.bgra)));
+                let out = zeronium_visual_gpu::render_shader_format(
+                    &spec,
+                    &uniforms,
+                    size.0,
+                    size.1,
+                    zeronium_visual_gpu::PixelFormat::Rgba,
+                    state,
+                )
+                .map(|f| Rendered { width: f.width, height: f.height, rgba: f.pixels });
                 reply.send(out);
             }
         }

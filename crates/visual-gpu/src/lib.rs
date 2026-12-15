@@ -4,14 +4,36 @@ mod scene;
 mod shader;
 mod textures;
 
-pub use scene::{SceneState, render_scene};
-pub use shader::{ShaderSpec, ShaderState, render_shader};
+pub use scene::{SceneState, render_scene, render_scene_format};
+pub use shader::{ShaderSpec, ShaderState, render_shader, render_shader_format};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum PixelFormat {
+    /// Straight-alpha BGRA8 (`[B, G, R, A]`).
+    #[default]
+    Bgra,
+    /// Straight-alpha RGBA8 (`[R, G, B, A]`).
+    Rgba,
+    /// Premultiplied-alpha BGRA8 (`[B*A, G*A, R*A, A]`).
+    BgraPremul,
+}
+
+impl PixelFormat {
+    pub(crate) fn shader_mode(self) -> f32 {
+        match self {
+            Self::Rgba => 0.0,
+            Self::Bgra => 1.0,
+            Self::BgraPremul => 2.0,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct Frame {
     pub width: u32,
     pub height: u32,
-    pub bgra: Vec<u8>,
+    pub format: PixelFormat,
+    pub pixels: Vec<u8>,
 }
 
 pub(crate) struct Gpu {
@@ -75,6 +97,17 @@ fn edge_fade(pixel: vec2<f32>, size: vec2<f32>) -> f32 {
     let d = min(pixel, size - pixel);
     return edge_ease(d.x, width) * edge_ease(d.y, width);
 }
+
+fn encode_output(rgba: vec4<f32>, mode: f32) -> vec4<f32> {
+    let c = clamp(rgba, vec4<f32>(0.0), vec4<f32>(1.0));
+    if (mode > 1.5) {
+        return vec4<f32>(c.bgr * c.a, c.a);
+    }
+    if (mode > 0.5) {
+        return c.bgra;
+    }
+    return c;
+}
 "#;
 
 impl Gpu {
@@ -118,9 +151,11 @@ impl Gpu {
         &self,
         mut encoder: wgpu::CommandEncoder,
         texture: &wgpu::Texture,
+        format: PixelFormat,
         staging: &mut Option<wgpu::Buffer>,
     ) -> Frame {
         let (width, height) = (texture.width(), texture.height());
+        let row_bytes = width as usize * 4;
         let row = (width * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
             * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let size = u64::from(row * height);
@@ -153,26 +188,30 @@ impl Gpu {
                 let _ = tx.send(result);
             });
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        let mut bgra = vec![0u8; (width * height * 4) as usize];
-        if let Ok(Ok(())) = rx.recv() {
+        let total = row_bytes * height as usize;
+        let pixels = if let Ok(Ok(())) = rx.recv() {
             let mapped = buffer.slice(..).get_mapped_range();
-            for y in 0..height as usize {
-                let src = &mapped[y * row as usize..][..width as usize * 4];
-                let dst = &mut bgra[y * width as usize * 4..][..width as usize * 4];
-                for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-                    d[0] = s[2];
-                    d[1] = s[1];
-                    d[2] = s[0];
-                    d[3] = s[3];
+            let stride = row as usize;
+            let out = if stride == row_bytes {
+                mapped[..total].to_vec()
+            } else {
+                let mut out = Vec::with_capacity(total);
+                for y in 0..height as usize {
+                    out.extend_from_slice(&mapped[y * stride..y * stride + row_bytes]);
                 }
-            }
+                out
+            };
             drop(mapped);
             buffer.unmap();
-        }
+            out
+        } else {
+            vec![0u8; total]
+        };
         Frame {
             width,
             height,
-            bgra,
+            format,
+            pixels,
         }
     }
 
@@ -197,10 +236,24 @@ impl Gpu {
 #[cfg(test)]
 pub(crate) fn dump_ppm(frame: &Frame, path: &str) {
     let mut out = format!("P6\n{} {}\n255\n", frame.width, frame.height).into_bytes();
-    for p in frame.bgra.chunks_exact(4) {
+    for p in frame.pixels.chunks_exact(4) {
         let a = f32::from(p[3]) / 255.0;
-        for ch in [p[2], p[1], p[0]] {
-            out.push((f32::from(ch) * a + 60.0 * (1.0 - a)) as u8);
+        match frame.format {
+            PixelFormat::Bgra => {
+                for ch in [p[2], p[1], p[0]] {
+                    out.push((f32::from(ch) * a + 60.0 * (1.0 - a)) as u8);
+                }
+            }
+            PixelFormat::Rgba => {
+                for ch in [p[0], p[1], p[2]] {
+                    out.push((f32::from(ch) * a + 60.0 * (1.0 - a)) as u8);
+                }
+            }
+            PixelFormat::BgraPremul => {
+                for ch in [p[2], p[1], p[0]] {
+                    out.push((f32::from(ch) + 60.0 * (1.0 - a)).min(255.0) as u8);
+                }
+            }
         }
     }
     let _ = std::fs::write(path, out);

@@ -1,8 +1,11 @@
+use std::collections::BTreeMap;
+use std::sync::{Arc, Weak};
+
 use wgpu::util::DeviceExt;
-use zeronium_visual::{Camera, CameraFrame, Color, Scene, V3};
+use zeronium_visual::{Camera, CameraFrame, Color, Scene, Token, V3};
 
 use crate::textures::{Loaded, Space};
-use crate::{EDGE_FADE, FORMAT, Frame, gpu};
+use crate::{EDGE_FADE, FORMAT, Frame, PixelFormat, gpu};
 
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -410,7 +413,7 @@ fn to_srgb(c: vec3<f32>) -> vec3<f32> {
 
 const NEIGHBOURS = array<vec2<i32>, 4>(vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1));
 
-// post.x: bloom strength.
+// post.x: bloom strength, post.z: output format (0 rgba, 1 bgra, 2 premultiplied bgra).
 @fragment fn fs_composite(i: Out) -> @location(0) vec4<f32> {
     let c = textureSampleLevel(source, source_sampler, i.uv, 0.0);
     let glow = textureSampleLevel(bloom, source_sampler, i.uv, 0.0).rgb * post.x;
@@ -430,7 +433,7 @@ const NEIGHBOURS = array<vec2<i32>, 4>(vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i
     var straight = (c.rgb + glow) / alpha;
     straight = straight * (1.0 - 0.18 * edge);
     let fade = edge_fade(i.clip.xy, vec2<f32>(size));
-    return vec4<f32>(to_srgb(aces(straight)), alpha * fade);
+    return encode_output(vec4<f32>(to_srgb(aces(straight)), alpha * fade), post.z);
 }
 "#;
 
@@ -847,10 +850,322 @@ fn push_batch(
     }
 }
 
-struct Geometry {
-    opaque: Vec<Vertex>,
+type PaletteSignature = [[u32; 4]; 16];
+
+fn palette_signature(rgba: &dyn Fn(Color) -> [f32; 4]) -> PaletteSignature {
+    const TOKENS: [Token; 16] = [
+        Token::Text,
+        Token::Muted,
+        Token::Faint,
+        Token::Accent,
+        Token::OnAccent,
+        Token::Success,
+        Token::Warning,
+        Token::Danger,
+        Token::Border,
+        Token::Chart(0),
+        Token::Chart(1),
+        Token::Chart(2),
+        Token::Chart(3),
+        Token::Chart(4),
+        Token::Chart(5),
+        Token::Rgb(0x123456),
+    ];
+    std::array::from_fn(|i| rgba(Color::token(TOKENS[i])).map(f32::to_bits))
+}
+
+struct DynamicFace {
+    centroid: V3,
+    texture: Option<u32>,
+    range: std::ops::Range<usize>,
+}
+
+struct CachedLine {
+    a: V3,
+    b: V3,
+    color: [f32; 4],
+    width: f32,
+}
+
+struct CachedPoint {
+    at: V3,
+    radius: f32,
+    color: [f32; 4],
+}
+
+struct CachedSprite {
+    at: V3,
+    size: f32,
+    texture: Option<u32>,
+    color: [f32; 4],
+    glow: f32,
+}
+
+struct CachedScene {
+    scene: Weak<Scene>,
+    palette: PaletteSignature,
+    opaque_buffer: Option<wgpu::Buffer>,
     opaque_batches: Vec<Batch>,
     shadowed: usize,
+    glass_verts: Vec<Vertex>,
+    glass_faces: Vec<DynamicFace>,
+    translucent_verts: Vec<Vertex>,
+    translucent_faces: Vec<DynamicFace>,
+    lines: Vec<CachedLine>,
+    points: Vec<CachedPoint>,
+    sprites: Vec<CachedSprite>,
+    material_binds: Vec<wgpu::BindGroup>,
+    environment: Option<(zeronium_visual::Environment, Loaded)>,
+    globals_bind: wgpu::BindGroup,
+    shadow_globals: wgpu::BindGroup,
+    shadow_rendered: bool,
+    shadow_light_view_proj: [[f32; 4]; 4],
+}
+
+impl CachedScene {
+    fn matches(&self, scene: &Arc<Scene>, palette: &PaletteSignature) -> bool {
+        self.palette == *palette
+            && self.scene.strong_count() > 0
+            && std::ptr::eq(self.scene.as_ptr(), Arc::as_ptr(scene))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        gpu: &crate::Gpu,
+        pipelines: &Pipelines,
+        globals_buffer: &wgpu::Buffer,
+        shadow_map_view: &wgpu::TextureView,
+        dummy_depth_view: &wgpu::TextureView,
+        scene: &Arc<Scene>,
+        palette: PaletteSignature,
+        rgba: &dyn Fn(Color) -> [f32; 4],
+    ) -> Self {
+        let device = &gpu.device;
+        let mut lit: BTreeMap<Option<u32>, Vec<Vertex>> = BTreeMap::new();
+        let mut glowing: BTreeMap<Option<u32>, Vec<Vertex>> = BTreeMap::new();
+        let mut glass_verts: Vec<Vertex> = Vec::new();
+        let mut glass_faces: Vec<DynamicFace> = Vec::new();
+        let mut translucent_verts: Vec<Vertex> = Vec::new();
+        let mut translucent_faces: Vec<DynamicFace> = Vec::new();
+
+        for face in scene.face_views() {
+            let m = face.material;
+            let color = linear(rgba(face.color));
+            let texture = face.texture.filter(|_| face.uvs.is_some());
+            let vertex = |i: usize| Vertex {
+                pos: face.corners[i],
+                normal: face.normals.map_or(face.normal, |n| n[i]),
+                face: face.normal,
+                color,
+                mat: [m.roughness, m.metalness, m.glow, m.glass],
+                opt: [
+                    m.ior,
+                    m.dispersion,
+                    if face.two_sided { 1.0 } else { 0.0 },
+                    0.0,
+                ],
+                uv: face.uvs.map_or([0.0; 2], |uv| uv[i]),
+            };
+            let v0 = vertex(0);
+            if m.glass > 0.0 || color[3] < 0.999 {
+                let centroid = face.corners.iter().fold([0.0; 3], |acc, c| add(acc, *c));
+                let centroid = scale(centroid, 1.0 / face.corners.len() as f32);
+                let (verts, faces) = if m.glass > 0.0 {
+                    (&mut glass_verts, &mut glass_faces)
+                } else {
+                    (&mut translucent_verts, &mut translucent_faces)
+                };
+                let start = verts.len();
+                for i in 1..face.corners.len() - 1 {
+                    verts.extend_from_slice(&[v0, vertex(i), vertex(i + 1)]);
+                }
+                let end = verts.len();
+                faces.push(DynamicFace {
+                    centroid,
+                    texture,
+                    range: start..end,
+                });
+            } else {
+                let target = if m.glow > 0.0 {
+                    glowing.entry(texture).or_default()
+                } else {
+                    lit.entry(texture).or_default()
+                };
+                for i in 1..face.corners.len() - 1 {
+                    target.extend_from_slice(&[v0, vertex(i), vertex(i + 1)]);
+                }
+            }
+        }
+
+        let opaque_len: usize =
+            lit.values().map(Vec::len).sum::<usize>() + glowing.values().map(Vec::len).sum::<usize>();
+        let mut opaque = Vec::with_capacity(opaque_len);
+        let mut opaque_batches = Vec::with_capacity(lit.len() + glowing.len());
+        for (texture, tris) in &lit {
+            push_batch(&mut opaque, &mut opaque_batches, *texture, tris);
+        }
+        let shadowed = opaque.len();
+        for (texture, tris) in &glowing {
+            push_batch(&mut opaque, &mut opaque_batches, *texture, tris);
+        }
+        let opaque_buffer = (!opaque.is_empty()).then(|| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("scene opaque"),
+                contents: slice_bytes(&opaque),
+                usage: wgpu::BufferUsages::VERTEX,
+            })
+        });
+
+        let lines = scene
+            .line_views()
+            .map(|(a, b, color, width)| CachedLine {
+                a,
+                b,
+                color: linear(rgba(color)),
+                width,
+            })
+            .collect();
+        let points = scene
+            .point_views()
+            .map(|(at, radius, color)| CachedPoint {
+                at,
+                radius,
+                color: linear(rgba(color)),
+            })
+            .collect();
+        let mut sprites: Vec<CachedSprite> = scene
+            .sprites()
+            .iter()
+            .map(|s| CachedSprite {
+                at: s.at,
+                size: s.size,
+                texture: s.texture,
+                color: linear(rgba(s.color)),
+                glow: s.glow,
+            })
+            .collect();
+        sprites.sort_by_key(|s| s.texture);
+
+        let loaded: Vec<Option<Loaded>> = scene
+            .textures()
+            .iter()
+            .map(|t| {
+                gpu.textures
+                    .get(device, &gpu.queue, &t.data, Space::Color)
+                    .ok()
+            })
+            .collect();
+        let environment = scene
+            .environment()
+            .and_then(|e| Some((e, loaded.get(e.texture as usize)?.clone()?)));
+        let env_view = environment
+            .as_ref()
+            .map_or(&pipelines.white, |(_, map)| &map.view);
+        let material_binds: Vec<wgpu::BindGroup> = std::iter::once(Some(&pipelines.white))
+            .chain(loaded.iter().map(|l| l.as_ref().map(|l| &l.view)))
+            .map(|view| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("scene material"),
+                    layout: &pipelines.material_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(
+                                view.unwrap_or(&pipelines.white),
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&pipelines.material_sampler),
+                        },
+                    ],
+                })
+            })
+            .collect();
+        let globals_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("scene globals"),
+            layout: &pipelines.globals_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: globals_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(shadow_map_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&pipelines.shadow_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(env_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&pipelines.env_sampler),
+                },
+            ],
+        });
+        let shadow_globals = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("scene shadow globals"),
+            layout: &pipelines.globals_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: globals_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(dummy_depth_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&pipelines.shadow_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(env_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&pipelines.env_sampler),
+                },
+            ],
+        });
+
+        Self {
+            scene: Arc::downgrade(scene),
+            palette,
+            opaque_buffer,
+            opaque_batches,
+            shadowed,
+            glass_verts,
+            glass_faces,
+            translucent_verts,
+            translucent_faces,
+            lines,
+            points,
+            sprites,
+            material_binds,
+            environment,
+            globals_bind,
+            shadow_globals,
+            shadow_rendered: false,
+            shadow_light_view_proj: [[0.0; 4]; 4],
+        }
+    }
+
+    fn material(&self, texture: Option<u32>) -> &wgpu::BindGroup {
+        &self.material_binds[texture
+            .map_or(0, |t| t as usize + 1)
+            .min(self.material_binds.len() - 1)]
+    }
+}
+
+#[derive(Default)]
+struct DynamicScratch {
     glass: Vec<Vertex>,
     glass_batches: Vec<Batch>,
     translucent: Vec<Vertex>,
@@ -858,222 +1173,541 @@ struct Geometry {
     overlay: Vec<Vertex>,
     sprites: Vec<Vertex>,
     sprite_batches: Vec<Batch>,
+    order: Vec<(f32, usize)>,
 }
 
-fn geometry(scene: &Scene, frame: &CameraFrame, rgba: &dyn Fn(Color) -> [f32; 4]) -> Geometry {
-    use std::collections::BTreeMap;
-    let mut lit: BTreeMap<Option<u32>, Vec<Vertex>> = BTreeMap::new();
-    let mut glowing: BTreeMap<Option<u32>, Vec<Vertex>> = BTreeMap::new();
-    let mut out = Geometry {
-        opaque: Vec::new(),
-        opaque_batches: Vec::new(),
-        shadowed: 0,
-        glass: Vec::new(),
-        glass_batches: Vec::new(),
-        translucent: Vec::new(),
-        translucent_batches: Vec::new(),
-        overlay: Vec::new(),
-        sprites: Vec::new(),
-        sprite_batches: Vec::new(),
-    };
-    let mut glass_faces: Vec<(f32, Option<u32>, Vec<Vertex>)> = Vec::new();
-    let mut translucent_faces: Vec<(f32, Option<u32>, Vec<Vertex>)> = Vec::new();
-    for face in scene.face_views() {
-        let m = face.material;
-        let color = linear(rgba(face.color));
-        let texture = face.texture.filter(|_| face.uvs.is_some());
-        let vertex = |i: usize| Vertex {
-            pos: face.corners[i],
-            normal: face.normals.map_or(face.normal, |n| n[i]),
-            face: face.normal,
-            color,
-            mat: [m.roughness, m.metalness, m.glow, m.glass],
-            opt: [
-                m.ior,
-                m.dispersion,
-                if face.two_sided { 1.0 } else { 0.0 },
-                0.0,
-            ],
-            uv: face.uvs.map_or([0.0; 2], |uv| uv[i]),
-        };
-        let mut tris = Vec::with_capacity((face.corners.len() - 2) * 3);
-        for i in 1..face.corners.len() - 1 {
-            tris.extend([vertex(0), vertex(i), vertex(i + 1)]);
-        }
-        if m.glass > 0.0 || color[3] < 0.999 {
-            let centroid = face.corners.iter().fold([0.0; 3], |acc, c| add(acc, *c));
-            let centroid = scale(centroid, 1.0 / face.corners.len() as f32);
-            let distance = dot(sub(centroid, frame.eye), frame.forward);
-            if m.glass > 0.0 {
-                glass_faces.push((distance, texture, tris));
-            } else {
-                translucent_faces.push((distance, texture, tris));
-            }
-        } else if m.glow > 0.0 {
-            glowing.entry(texture).or_default().extend(tris);
-        } else {
-            lit.entry(texture).or_default().extend(tris);
-        }
-    }
-    for (texture, tris) in &lit {
-        push_batch(&mut out.opaque, &mut out.opaque_batches, *texture, tris);
-    }
-    out.shadowed = out.opaque.len();
-    for (texture, tris) in &glowing {
-        push_batch(&mut out.opaque, &mut out.opaque_batches, *texture, tris);
-    }
-    glass_faces.sort_by(|a, b| b.0.total_cmp(&a.0));
-    for (_, texture, tris) in &glass_faces {
-        push_batch(&mut out.glass, &mut out.glass_batches, *texture, tris);
-    }
-    translucent_faces.sort_by(|a, b| b.0.total_cmp(&a.0));
-    for (_, texture, tris) in &translucent_faces {
-        push_batch(
-            &mut out.translucent,
-            &mut out.translucent_batches,
-            *texture,
-            tris,
-        );
+impl DynamicScratch {
+    fn clear(&mut self) {
+        self.glass.clear();
+        self.glass_batches.clear();
+        self.translucent.clear();
+        self.translucent_batches.clear();
+        self.overlay.clear();
+        self.sprites.clear();
+        self.sprite_batches.clear();
+        self.order.clear();
     }
 
-    let world_per_pixel =
-        |p: V3| dot(sub(p, frame.eye), frame.forward).max(frame.near) / frame.focal;
-    let flat = |pos: V3, color: [f32; 4], kind: f32, uv: [f32; 2]| Vertex {
-        pos,
-        normal: [0.0, 1.0, 0.0],
-        face: [0.0, 1.0, 0.0],
-        color,
-        mat: [1.0, 0.0, 0.0, 0.0],
-        opt: [1.0, 0.0, 1.0, kind],
-        uv,
-    };
-    for (a, b, color, width) in scene.line_views() {
-        let color = linear(rgba(color));
-        let dir = normalize(sub(b, a));
-        let side_a = normalize(cross(dir, sub(a, frame.eye)));
-        let side_b = normalize(cross(dir, sub(b, frame.eye)));
-        let wa = scale(side_a, width.max(1.0) * 0.5 * world_per_pixel(a));
-        let wb = scale(side_b, width.max(1.0) * 0.5 * world_per_pixel(b));
-        let quad = [add(a, wa), add(b, wb), sub(b, wb), sub(a, wa)];
-        for i in [0, 1, 2, 0, 2, 3] {
-            out.overlay.push(flat(quad[i], color, 1.0, [0.0; 2]));
+    fn build(&mut self, cached: &CachedScene, frame: &CameraFrame) {
+        self.clear();
+        if !cached.glass_faces.is_empty() {
+            self.order.extend(
+                cached
+                    .glass_faces
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| (dot(sub(f.centroid, frame.eye), frame.forward), i)),
+            );
+            self.order.sort_by(|a, b| b.0.total_cmp(&a.0));
+            for &(_, idx) in &self.order {
+                let face = &cached.glass_faces[idx];
+                push_batch(
+                    &mut self.glass,
+                    &mut self.glass_batches,
+                    face.texture,
+                    &cached.glass_verts[face.range.clone()],
+                );
+            }
+            self.order.clear();
+        }
+        if !cached.translucent_faces.is_empty() {
+            self.order.extend(
+                cached
+                    .translucent_faces
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| (dot(sub(f.centroid, frame.eye), frame.forward), i)),
+            );
+            self.order.sort_by(|a, b| b.0.total_cmp(&a.0));
+            for &(_, idx) in &self.order {
+                let face = &cached.translucent_faces[idx];
+                push_batch(
+                    &mut self.translucent,
+                    &mut self.translucent_batches,
+                    face.texture,
+                    &cached.translucent_verts[face.range.clone()],
+                );
+            }
+            self.order.clear();
+        }
+
+        let world_per_pixel =
+            |p: V3| dot(sub(p, frame.eye), frame.forward).max(frame.near) / frame.focal;
+        let flat = |pos: V3, color: [f32; 4], kind: f32, uv: [f32; 2]| Vertex {
+            pos,
+            normal: [0.0, 1.0, 0.0],
+            face: [0.0, 1.0, 0.0],
+            color,
+            mat: [1.0, 0.0, 0.0, 0.0],
+            opt: [1.0, 0.0, 1.0, kind],
+            uv,
+        };
+        for line in &cached.lines {
+            let dir = normalize(sub(line.b, line.a));
+            let side_a = normalize(cross(dir, sub(line.a, frame.eye)));
+            let side_b = normalize(cross(dir, sub(line.b, frame.eye)));
+            let wa = scale(side_a, line.width.max(1.0) * 0.5 * world_per_pixel(line.a));
+            let wb = scale(side_b, line.width.max(1.0) * 0.5 * world_per_pixel(line.b));
+            let quad = [
+                add(line.a, wa),
+                add(line.b, wb),
+                sub(line.b, wb),
+                sub(line.a, wa),
+            ];
+            for i in [0, 1, 2, 0, 2, 3] {
+                self.overlay.push(flat(quad[i], line.color, 1.0, [0.0; 2]));
+            }
+        }
+        for point in &cached.points {
+            let r = point.radius * world_per_pixel(point.at);
+            let (x, y) = (scale(frame.right, r), scale(frame.up, r));
+            let corners = [
+                (add(sub(point.at, x), y), [-1.0, 1.0]),
+                (add(add(point.at, x), y), [1.0, 1.0]),
+                (sub(add(point.at, x), y), [1.0, -1.0]),
+                (sub(sub(point.at, x), y), [-1.0, -1.0]),
+            ];
+            for i in [0, 1, 2, 0, 2, 3] {
+                self.overlay
+                    .push(flat(corners[i].0, point.color, 2.0, corners[i].1));
+            }
+        }
+        for sprite in &cached.sprites {
+            let r = sprite.size * 0.5 * world_per_pixel(sprite.at);
+            let (x, y) = (scale(frame.right, r), scale(frame.up, r));
+            let at = sprite.at;
+            let corners = [
+                (add(sub(at, x), y), [-1.0, 1.0]),
+                (add(add(at, x), y), [1.0, 1.0]),
+                (sub(add(at, x), y), [1.0, -1.0]),
+                (sub(sub(at, x), y), [-1.0, -1.0]),
+            ];
+            let tex_flag = if sprite.texture.is_some() { 1.0 } else { 0.0 };
+            let quad = [0, 1, 2, 0, 2, 3].map(|i| Vertex {
+                mat: [tex_flag, 0.0, sprite.glow, 0.0],
+                ..flat(corners[i].0, sprite.color, 3.0, corners[i].1)
+            });
+            push_batch(
+                &mut self.sprites,
+                &mut self.sprite_batches,
+                sprite.texture,
+                &quad,
+            );
         }
     }
-    for (at, radius, color) in scene.point_views() {
-        let color = linear(rgba(color));
-        let r = radius * world_per_pixel(at);
-        let (x, y) = (scale(frame.right, r), scale(frame.up, r));
-        let corners = [
-            (add(sub(at, x), y), [-1.0, 1.0]),
-            (add(add(at, x), y), [1.0, 1.0]),
-            (sub(add(at, x), y), [1.0, -1.0]),
-            (sub(sub(at, x), y), [-1.0, -1.0]),
-        ];
-        for i in [0, 1, 2, 0, 2, 3] {
-            out.overlay
-                .push(flat(corners[i].0, color, 2.0, corners[i].1));
+}
+
+#[derive(Default)]
+struct DynamicVertexBuffer {
+    buffer: Option<wgpu::Buffer>,
+    capacity: usize,
+}
+
+impl DynamicVertexBuffer {
+    fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, label: &str, data: &[Vertex]) {
+        if data.is_empty() {
+            return;
+        }
+        if self.capacity < data.len() {
+            let new_cap = data.len().max(self.capacity.saturating_mul(2)).max(64);
+            let size = (new_cap * std::mem::size_of::<Vertex>()) as u64;
+            self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+            self.capacity = new_cap;
+        }
+        if let Some(buffer) = &self.buffer {
+            queue.write_buffer(buffer, 0, slice_bytes(data));
         }
     }
-    let mut sprites: Vec<_> = scene.sprites().iter().collect();
-    sprites.sort_by_key(|sprite| sprite.texture);
-    for sprite in sprites {
-        let color = linear(rgba(sprite.color));
-        let r = sprite.size * 0.5 * world_per_pixel(sprite.at);
-        let (x, y) = (scale(frame.right, r), scale(frame.up, r));
-        let at = sprite.at;
-        let corners = [
-            (add(sub(at, x), y), [-1.0, 1.0]),
-            (add(add(at, x), y), [1.0, 1.0]),
-            (sub(add(at, x), y), [1.0, -1.0]),
-            (sub(sub(at, x), y), [-1.0, -1.0]),
-        ];
-        let quad: Vec<Vertex> = [0, 1, 2, 0, 2, 3]
-            .into_iter()
-            .map(|i| Vertex {
-                mat: [
-                    if sprite.texture.is_some() { 1.0 } else { 0.0 },
-                    0.0,
-                    sprite.glow,
-                    0.0,
-                ],
-                ..flat(corners[i].0, color, 3.0, corners[i].1)
-            })
-            .collect();
-        push_batch(
-            &mut out.sprites,
-            &mut out.sprite_batches,
-            sprite.texture,
-            &quad,
+
+    fn slice(&self, count: usize) -> Option<wgpu::BufferSlice<'_>> {
+        if count == 0 {
+            return None;
+        }
+        let size = (count * std::mem::size_of::<Vertex>()) as u64;
+        self.buffer.as_ref().map(|b| b.slice(..size))
+    }
+}
+
+struct SizeTargets {
+    _msaa_color: wgpu::Texture,
+    msaa_color_view: wgpu::TextureView,
+    _msaa_depth: wgpu::Texture,
+    msaa_depth_view: wgpu::TextureView,
+    _msaa_depth_sample_view: wgpu::TextureView,
+    _opaque_resolved: wgpu::Texture,
+    opaque_resolved_view: wgpu::TextureView,
+    _lit: wgpu::Texture,
+    lit_view: wgpu::TextureView,
+    _bloom_a: wgpu::Texture,
+    bloom_a_view: wgpu::TextureView,
+    _bloom_b: wgpu::Texture,
+    bloom_b_view: wgpu::TextureView,
+    output: wgpu::Texture,
+    output_view: wgpu::TextureView,
+    behind_bind: wgpu::BindGroup,
+    bright_opaque_bind: wgpu::BindGroup,
+    bright_lit_bind: wgpu::BindGroup,
+    blur_x_bind: wgpu::BindGroup,
+    blur_y_bind: wgpu::BindGroup,
+    composite_opaque_bind: wgpu::BindGroup,
+    composite_lit_bind: wgpu::BindGroup,
+}
+
+fn scene_texture(
+    device: &wgpu::Device,
+    label: &str,
+    size: (u32, u32),
+    format: wgpu::TextureFormat,
+    samples: u32,
+    usage: wgpu::TextureUsages,
+) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: size.0,
+            height: size.1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: samples,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage,
+        view_formats: &[],
+    })
+}
+
+fn make_post_bind(
+    device: &wgpu::Device,
+    pipelines: &Pipelines,
+    source: &wgpu::TextureView,
+    uniform: &wgpu::Buffer,
+    bloom: &wgpu::TextureView,
+    depth: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("scene post"),
+        layout: &pipelines.post_layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(source),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(&pipelines.linear),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: uniform.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(bloom),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(depth),
+            },
+        ],
+    })
+}
+
+impl SizeTargets {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        gpu: &crate::Gpu,
+        pipelines: &Pipelines,
+        (w, h): (u32, u32),
+        dummy_lit_view: &wgpu::TextureView,
+        post_zero: &wgpu::Buffer,
+        post_step_x: &wgpu::Buffer,
+        post_step_y: &wgpu::Buffer,
+        post_strength: &wgpu::Buffer,
+    ) -> Self {
+        use wgpu::TextureUsages as U;
+        let device = &gpu.device;
+        let sampled = U::RENDER_ATTACHMENT | U::TEXTURE_BINDING;
+        let half = ((w / 2).max(1), (h / 2).max(1));
+        let msaa_color = scene_texture(device, "scene color", (w, h), HDR, SAMPLES, U::RENDER_ATTACHMENT);
+        let msaa_color_view = msaa_color.create_view(&Default::default());
+        let msaa_depth = scene_texture(device, "scene depth", (w, h), DEPTH, SAMPLES, sampled);
+        let msaa_depth_view = msaa_depth.create_view(&Default::default());
+        let msaa_depth_sample_view = msaa_depth.create_view(&wgpu::TextureViewDescriptor {
+            aspect: wgpu::TextureAspect::DepthOnly,
+            ..Default::default()
+        });
+        let opaque_resolved = scene_texture(device, "scene behind glass", (w, h), HDR, 1, sampled);
+        let opaque_resolved_view = opaque_resolved.create_view(&Default::default());
+        let lit = scene_texture(device, "scene lit", (w, h), HDR, 1, sampled);
+        let lit_view = lit.create_view(&Default::default());
+        let bloom_a = scene_texture(device, "scene bloom", half, HDR, 1, sampled);
+        let bloom_a_view = bloom_a.create_view(&Default::default());
+        let bloom_b = scene_texture(device, "scene bloom", half, HDR, 1, sampled);
+        let bloom_b_view = bloom_b.create_view(&Default::default());
+        let output = gpu.target(w, h, "scene output");
+        let output_view = output.create_view(&Default::default());
+
+        let behind_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("scene behind glass"),
+            layout: &pipelines.glass_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&opaque_resolved_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&pipelines.linear),
+                },
+            ],
+        });
+        let bright_opaque_bind = make_post_bind(
+            device,
+            pipelines,
+            &opaque_resolved_view,
+            post_zero,
+            &bloom_b_view,
+            &msaa_depth_sample_view,
         );
+        let bright_lit_bind = make_post_bind(
+            device,
+            pipelines,
+            &lit_view,
+            post_zero,
+            &bloom_b_view,
+            &msaa_depth_sample_view,
+        );
+        let blur_x_bind = make_post_bind(
+            device,
+            pipelines,
+            &bloom_a_view,
+            post_step_x,
+            dummy_lit_view,
+            &msaa_depth_sample_view,
+        );
+        let blur_y_bind = make_post_bind(
+            device,
+            pipelines,
+            &bloom_b_view,
+            post_step_y,
+            dummy_lit_view,
+            &msaa_depth_sample_view,
+        );
+        let composite_opaque_bind = make_post_bind(
+            device,
+            pipelines,
+            &opaque_resolved_view,
+            post_strength,
+            &bloom_a_view,
+            &msaa_depth_sample_view,
+        );
+        let composite_lit_bind = make_post_bind(
+            device,
+            pipelines,
+            &lit_view,
+            post_strength,
+            &bloom_a_view,
+            &msaa_depth_sample_view,
+        );
+        Self {
+            _msaa_color: msaa_color,
+            msaa_color_view,
+            _msaa_depth: msaa_depth,
+            msaa_depth_view,
+            _msaa_depth_sample_view: msaa_depth_sample_view,
+            _opaque_resolved: opaque_resolved,
+            opaque_resolved_view,
+            _lit: lit,
+            lit_view,
+            _bloom_a: bloom_a,
+            bloom_a_view,
+            _bloom_b: bloom_b,
+            bloom_b_view,
+            output,
+            output_view,
+            behind_bind,
+            bright_opaque_bind,
+            bright_lit_bind,
+            blur_x_bind,
+            blur_y_bind,
+            composite_opaque_bind,
+            composite_lit_bind,
+        }
     }
-    out
 }
 
 pub struct SceneState {
     size: (u32, u32),
-    shadow_map: wgpu::Texture,
-    msaa_color: wgpu::Texture,
-    msaa_depth: wgpu::Texture,
-    opaque_resolved: wgpu::Texture,
-    lit: wgpu::Texture,
-    bloom_a: wgpu::Texture,
-    bloom_b: wgpu::Texture,
-    output: wgpu::Texture,
-    dummy_depth: wgpu::Texture,
+    _shadow_map: wgpu::Texture,
+    shadow_map_view: wgpu::TextureView,
+    _dummy_depth: wgpu::Texture,
+    dummy_depth_view: wgpu::TextureView,
+    _dummy_lit: wgpu::Texture,
+    dummy_lit_view: wgpu::TextureView,
+    globals_buffer: wgpu::Buffer,
+    post_zero: wgpu::Buffer,
+    post_step_x: wgpu::Buffer,
+    post_step_y: wgpu::Buffer,
+    post_strength: wgpu::Buffer,
+    last_strength: [u32; 4],
+    targets: SizeTargets,
+    cached_scene: Option<CachedScene>,
+    glass_buf: DynamicVertexBuffer,
+    translucent_buf: DynamicVertexBuffer,
+    overlay_buf: DynamicVertexBuffer,
+    sprites_buf: DynamicVertexBuffer,
+    scratch: DynamicScratch,
     staging: Option<wgpu::Buffer>,
+    opaque_cache_hits: u64,
+    opaque_cache_misses: u64,
 }
 
 impl SceneState {
-    fn new(gpu: &crate::Gpu, (w, h): (u32, u32)) -> Self {
+    pub fn opaque_cache_hits(&self) -> u64 {
+        self.opaque_cache_hits
+    }
+
+    pub fn opaque_cache_misses(&self) -> u64 {
+        self.opaque_cache_misses
+    }
+
+    fn new(gpu: &crate::Gpu, pipelines: &Pipelines, (w, h): (u32, u32)) -> Self {
         use wgpu::TextureUsages as U;
         let device = &gpu.device;
-        let texture = |label: &str, size: (u32, u32), format, samples, usage| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d {
-                    width: size.0,
-                    height: size.1,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: samples,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage,
-                view_formats: &[],
-            })
-        };
         let sampled = U::RENDER_ATTACHMENT | U::TEXTURE_BINDING;
         let half = ((w / 2).max(1), (h / 2).max(1));
+        let shadow_map = scene_texture(
+            device,
+            "scene shadow map",
+            (SHADOW_SIZE, SHADOW_SIZE),
+            DEPTH,
+            1,
+            sampled,
+        );
+        let shadow_map_view = shadow_map.create_view(&Default::default());
+        let dummy_depth = lit_dummy_depth(device);
+        let dummy_depth_view = dummy_depth.create_view(&Default::default());
+        let dummy_lit = lit_dummy(device);
+        let dummy_lit_view = dummy_lit.create_view(&Default::default());
+        let globals_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("scene globals"),
+            size: std::mem::size_of::<Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let post_uniform = |label: &str, values: [f32; 4]| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: slice_bytes(&values),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            })
+        };
+        let post_zero = post_uniform("scene post zero", [0.0; 4]);
+        let post_step_x =
+            post_uniform("scene post step x", [1.0 / half.0 as f32, 0.0, 0.0, 0.0]);
+        let post_step_y =
+            post_uniform("scene post step y", [0.0, 1.0 / half.1 as f32, 0.0, 0.0]);
+        let initial_strength = [0.0f32; 4];
+        let post_strength = post_uniform("scene post strength", initial_strength);
+        let targets = SizeTargets::new(
+            gpu,
+            pipelines,
+            (w, h),
+            &dummy_lit_view,
+            &post_zero,
+            &post_step_x,
+            &post_step_y,
+            &post_strength,
+        );
         Self {
             size: (w, h),
-            shadow_map: texture(
-                "scene shadow map",
-                (SHADOW_SIZE, SHADOW_SIZE),
-                DEPTH,
-                1,
-                sampled,
-            ),
-            msaa_color: texture("scene color", (w, h), HDR, SAMPLES, U::RENDER_ATTACHMENT),
-            msaa_depth: texture("scene depth", (w, h), DEPTH, SAMPLES, sampled),
-            opaque_resolved: texture("scene behind glass", (w, h), HDR, 1, sampled),
-            lit: texture("scene lit", (w, h), HDR, 1, sampled),
-            bloom_a: texture("scene bloom", half, HDR, 1, sampled),
-            bloom_b: texture("scene bloom", half, HDR, 1, sampled),
-            output: gpu.target(w, h, "scene output"),
-            dummy_depth: lit_dummy_depth(device),
+            _shadow_map: shadow_map,
+            shadow_map_view,
+            _dummy_depth: dummy_depth,
+            dummy_depth_view,
+            _dummy_lit: dummy_lit,
+            dummy_lit_view,
+            globals_buffer,
+            post_zero,
+            post_step_x,
+            post_step_y,
+            post_strength,
+            last_strength: initial_strength.map(f32::to_bits),
+            targets,
+            cached_scene: None,
+            glass_buf: DynamicVertexBuffer::default(),
+            translucent_buf: DynamicVertexBuffer::default(),
+            overlay_buf: DynamicVertexBuffer::default(),
+            sprites_buf: DynamicVertexBuffer::default(),
+            scratch: DynamicScratch::default(),
             staging: None,
+            opaque_cache_hits: 0,
+            opaque_cache_misses: 0,
         }
+    }
+
+    fn resize(&mut self, gpu: &crate::Gpu, pipelines: &Pipelines, (w, h): (u32, u32)) {
+        let half = ((w / 2).max(1), (h / 2).max(1));
+        self.size = (w, h);
+        gpu.queue.write_buffer(
+            &self.post_step_x,
+            0,
+            slice_bytes(&[1.0 / half.0 as f32, 0.0, 0.0, 0.0]),
+        );
+        gpu.queue.write_buffer(
+            &self.post_step_y,
+            0,
+            slice_bytes(&[0.0, 1.0 / half.1 as f32, 0.0, 0.0]),
+        );
+        self.targets = SizeTargets::new(
+            gpu,
+            pipelines,
+            (w, h),
+            &self.dummy_lit_view,
+            &self.post_zero,
+            &self.post_step_x,
+            &self.post_step_y,
+            &self.post_strength,
+        );
     }
 }
 
 pub fn render_scene(
-    scene: &Scene,
+    scene: &Arc<Scene>,
     camera: Camera,
     width: f32,
     height: f32,
     pixel_scale: f32,
     rgba: &dyn Fn(Color) -> [f32; 4],
+    state: &mut Option<SceneState>,
+) -> Option<Frame> {
+    render_scene_format(
+        scene,
+        camera,
+        width,
+        height,
+        pixel_scale,
+        rgba,
+        PixelFormat::Bgra,
+        state,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_scene_format(
+    scene: &Arc<Scene>,
+    camera: Camera,
+    width: f32,
+    height: f32,
+    pixel_scale: f32,
+    rgba: &dyn Fn(Color) -> [f32; 4],
+    format: PixelFormat,
     state: &mut Option<SceneState>,
 ) -> Option<Frame> {
     let gpu = gpu()?;
@@ -1086,19 +1720,57 @@ pub fn render_scene(
         .scene
         .get_or_init(|| Pipelines::new(&gpu.device, &gpu.queue));
     let device = &gpu.device;
-    let geometry = geometry(scene, &frame, rgba);
-    let loaded: Vec<Option<Loaded>> = scene
-        .textures()
-        .iter()
-        .map(|t| {
-            gpu.textures
-                .get(device, &gpu.queue, &t.data, Space::Color)
-                .ok()
-        })
-        .collect();
-    let environment = scene
-        .environment()
-        .and_then(|e| Some((e, loaded.get(e.texture as usize)?.clone()?)));
+
+    match state {
+        Some(existing) => {
+            if existing.size != (w, h) {
+                existing.resize(gpu, pipelines, (w, h));
+            }
+        }
+        None => {
+            *state = Some(SceneState::new(gpu, pipelines, (w, h)));
+        }
+    }
+    let state = state.as_mut().expect("made above");
+
+    let palette = palette_signature(rgba);
+    let cache_hit = state
+        .cached_scene
+        .as_ref()
+        .is_some_and(|c| c.matches(scene, &palette));
+    if cache_hit {
+        state.opaque_cache_hits += 1;
+    } else {
+        state.opaque_cache_misses += 1;
+        state.cached_scene = Some(CachedScene::build(
+            gpu,
+            pipelines,
+            &state.globals_buffer,
+            &state.shadow_map_view,
+            &state.dummy_depth_view,
+            scene,
+            palette,
+            rgba,
+        ));
+    }
+    let cached = state.cached_scene.as_mut().expect("built above");
+
+    state.scratch.build(cached, &frame);
+    state
+        .glass_buf
+        .upload(device, &gpu.queue, "scene glass", &state.scratch.glass);
+    state.translucent_buf.upload(
+        device,
+        &gpu.queue,
+        "scene translucent",
+        &state.scratch.translucent,
+    );
+    state
+        .overlay_buf
+        .upload(device, &gpu.queue, "scene overlay", &state.scratch.overlay);
+    state
+        .sprites_buf
+        .upload(device, &gpu.queue, "scene sprites", &state.scratch.sprites);
 
     let distance = dot(sub(frame.center, frame.eye), sub(frame.center, frame.eye)).sqrt();
     let near = frame.near;
@@ -1159,7 +1831,7 @@ pub fn render_scene(
         right: [frame.right[0], frame.right[1], frame.right[2], 0.0],
         up: [frame.up[0], frame.up[1], frame.up[2], 0.0],
         forward: [f[0], f[1], f[2], 0.0],
-        env: match &environment {
+        env: match &cached.environment {
             Some((e, map)) => [
                 e.intensity,
                 1.0,
@@ -1170,152 +1842,46 @@ pub fn render_scene(
         },
         lens: [sx, sy, 0.0, 0.0],
     };
-    let globals_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("scene globals"),
-        contents: bytes(&globals),
-        usage: wgpu::BufferUsages::UNIFORM,
-    });
+    gpu.queue
+        .write_buffer(&state.globals_buffer, 0, bytes(&globals));
 
-    if state.as_ref().is_none_or(|t| t.size != (w, h)) {
-        *state = Some(SceneState::new(gpu, (w, h)));
+    let strength_values = [0.9f32, 0.0, format.shader_mode(), 0.0];
+    let strength_bits = strength_values.map(f32::to_bits);
+    if state.last_strength != strength_bits {
+        gpu.queue
+            .write_buffer(&state.post_strength, 0, slice_bytes(&strength_values));
+        state.last_strength = strength_bits;
     }
-    let targets = state.as_mut().expect("made above");
-    let SceneState {
-        shadow_map,
-        msaa_color,
-        msaa_depth,
-        opaque_resolved,
-        lit,
-        bloom_a,
-        bloom_b,
-        output,
-        dummy_depth,
-        staging,
-        ..
-    } = targets;
-    let half = ((w / 2).max(1), (h / 2).max(1));
-    let view = |t: &wgpu::Texture| t.create_view(&Default::default());
 
-    let env_view = environment
-        .as_ref()
-        .map_or(&pipelines.white, |(_, map)| &map.view);
-    let material_binds: Vec<wgpu::BindGroup> = std::iter::once(Some(&pipelines.white))
-        .chain(loaded.iter().map(|l| l.as_ref().map(|l| &l.view)))
-        .map(|view| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("scene material"),
-                layout: &pipelines.material_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(
-                            view.unwrap_or(&pipelines.white),
-                        ),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&pipelines.material_sampler),
-                    },
-                ],
-            })
-        })
-        .collect();
-    let material = |texture: Option<u32>| {
-        &material_binds[texture
-            .map_or(0, |t| t as usize + 1)
-            .min(material_binds.len() - 1)]
-    };
-    let globals_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("scene globals"),
-        layout: &pipelines.globals_layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: globals_buffer.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(&view(shadow_map)),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::Sampler(&pipelines.shadow_sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: wgpu::BindingResource::TextureView(env_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 4,
-                resource: wgpu::BindingResource::Sampler(&pipelines.env_sampler),
-            },
-        ],
-    });
-    let vertices = |label: &str, data: &[Vertex]| {
-        (!data.is_empty()).then(|| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents: slice_bytes(data),
-                usage: wgpu::BufferUsages::VERTEX,
-            })
-        })
-    };
-    let opaque = vertices("scene opaque", &geometry.opaque);
-    let glass = vertices("scene glass", &geometry.glass);
-    let translucent = vertices("scene translucent", &geometry.translucent);
-    let overlay = vertices("scene overlay", &geometry.overlay);
-    let sprites = vertices("scene sprites", &geometry.sprites);
-    let draw = |pass: &mut wgpu::RenderPass, buffer: &Option<wgpu::Buffer>, count: usize| {
-        if let Some(buffer) = buffer {
-            pass.set_vertex_buffer(0, buffer.slice(..));
+    let draw_slice = |pass: &mut wgpu::RenderPass, slice: Option<wgpu::BufferSlice<'_>>, count: usize| {
+        if count > 0
+            && let Some(slice) = slice
+        {
+            pass.set_vertex_buffer(0, slice);
             pass.draw(0..count as u32, 0..1);
         }
     };
-    let draw_batches =
-        |pass: &mut wgpu::RenderPass, buffer: &Option<wgpu::Buffer>, batches: &[Batch]| {
-            if let Some(buffer) = buffer {
-                pass.set_vertex_buffer(0, buffer.slice(..));
-                for batch in batches {
-                    pass.set_bind_group(1, material(batch.texture), &[]);
-                    pass.draw(batch.range.clone(), 0..1);
-                }
+    let draw_batches_slice = |pass: &mut wgpu::RenderPass,
+                              slice: Option<wgpu::BufferSlice<'_>>,
+                              batches: &[Batch],
+                              cached: &CachedScene| {
+        if let Some(slice) = slice {
+            pass.set_vertex_buffer(0, slice);
+            for batch in batches {
+                pass.set_bind_group(1, cached.material(batch.texture), &[]);
+                pass.draw(batch.range.clone(), 0..1);
             }
-        };
+        }
+    };
 
     let mut encoder = device.create_command_encoder(&Default::default());
-    let shadow_globals = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("scene shadow globals"),
-        layout: &pipelines.globals_layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: globals_buffer.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(&view(dummy_depth)),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::Sampler(&pipelines.shadow_sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: wgpu::BindingResource::TextureView(env_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 4,
-                resource: wgpu::BindingResource::Sampler(&pipelines.env_sampler),
-            },
-        ],
-    });
-    {
-        let shadow_view = view(shadow_map);
+    let need_shadow = !cached.shadow_rendered || cached.shadow_light_view_proj != light_view_proj;
+    if need_shadow {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("scene shadow"),
             color_attachments: &[],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &shadow_view,
+                view: &state.shadow_map_view,
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(1.0),
                     store: wgpu::StoreOp::Store,
@@ -1327,26 +1893,30 @@ pub fn render_scene(
             multiview_mask: None,
         });
         pass.set_pipeline(&pipelines.shadow);
-        pass.set_bind_group(0, &shadow_globals, &[]);
-        draw(&mut pass, &opaque, geometry.shadowed);
+        pass.set_bind_group(0, &cached.shadow_globals, &[]);
+        draw_slice(
+            &mut pass,
+            cached.opaque_buffer.as_ref().map(|b| b.slice(..)),
+            cached.shadowed,
+        );
+        cached.shadow_rendered = true;
+        cached.shadow_light_view_proj = light_view_proj;
     }
-    let color_view = view(msaa_color);
-    let depth_view = view(msaa_depth);
+
     {
-        let resolve = view(opaque_resolved);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("scene main"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &color_view,
+                view: &state.targets.msaa_color_view,
                 depth_slice: None,
-                resolve_target: Some(&resolve),
+                resolve_target: Some(&state.targets.opaque_resolved_view),
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                     store: wgpu::StoreOp::Store,
                 },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &depth_view,
+                view: &state.targets.msaa_depth_view,
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(1.0),
                     store: wgpu::StoreOp::Store,
@@ -1357,51 +1927,57 @@ pub fn render_scene(
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_bind_group(0, &globals_bind, &[]);
-        pass.set_bind_group(1, material(None), &[]);
-        if environment.as_ref().is_some_and(|(e, _)| e.background) {
+        pass.set_bind_group(0, &cached.globals_bind, &[]);
+        pass.set_bind_group(1, cached.material(None), &[]);
+        if cached.environment.as_ref().is_some_and(|(e, _)| e.background) {
             pass.set_pipeline(&pipelines.background);
             pass.draw(0..3, 0..1);
         }
         pass.set_pipeline(&pipelines.opaque);
-        draw_batches(&mut pass, &opaque, &geometry.opaque_batches);
+        draw_batches_slice(
+            &mut pass,
+            cached.opaque_buffer.as_ref().map(|b| b.slice(..)),
+            &cached.opaque_batches,
+            cached,
+        );
         pass.set_pipeline(&pipelines.translucent);
-        draw_batches(&mut pass, &translucent, &geometry.translucent_batches);
+        draw_batches_slice(
+            &mut pass,
+            state.translucent_buf.slice(state.scratch.translucent.len()),
+            &state.scratch.translucent_batches,
+            cached,
+        );
         pass.set_pipeline(&pipelines.sprite);
-        draw_batches(&mut pass, &sprites, &geometry.sprite_batches);
-        pass.set_bind_group(1, material(None), &[]);
+        draw_batches_slice(
+            &mut pass,
+            state.sprites_buf.slice(state.scratch.sprites.len()),
+            &state.scratch.sprite_batches,
+            cached,
+        );
+        pass.set_bind_group(1, cached.material(None), &[]);
         pass.set_pipeline(&pipelines.overlay);
-        draw(&mut pass, &overlay, geometry.overlay.len());
+        draw_slice(
+            &mut pass,
+            state.overlay_buf.slice(state.scratch.overlay.len()),
+            state.scratch.overlay.len(),
+        );
     }
-    let shaded = if glass.is_some() {
-        let behind_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("scene behind glass"),
-            layout: &pipelines.glass_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view(opaque_resolved)),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&pipelines.linear),
-                },
-            ],
-        });
-        let resolve = view(lit);
+
+    let has_glass = !state.scratch.glass.is_empty();
+    if has_glass {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("scene glass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &color_view,
+                view: &state.targets.msaa_color_view,
                 depth_slice: None,
-                resolve_target: Some(&resolve),
+                resolve_target: Some(&state.targets.lit_view),
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Load,
                     store: wgpu::StoreOp::Store,
                 },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &depth_view,
+                view: &state.targets.msaa_depth_view,
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Load,
                     store: wgpu::StoreOp::Store,
@@ -1412,63 +1988,25 @@ pub fn render_scene(
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_bind_group(0, &globals_bind, &[]);
-        pass.set_bind_group(2, &behind_bind, &[]);
+        pass.set_bind_group(0, &cached.globals_bind, &[]);
+        pass.set_bind_group(2, &state.targets.behind_bind, &[]);
         pass.set_pipeline(&pipelines.glass);
-        draw_batches(&mut pass, &glass, &geometry.glass_batches);
-        &lit
-    } else {
-        &opaque_resolved
-    };
+        draw_batches_slice(
+            &mut pass,
+            state.glass_buf.slice(state.scratch.glass.len()),
+            &state.scratch.glass_batches,
+            cached,
+        );
+    }
 
-    let post_uniform = |values: [f32; 4]| {
-        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("scene post"),
-            contents: slice_bytes(&values),
-            usage: wgpu::BufferUsages::UNIFORM,
-        })
-    };
-    let depth_sample_view = msaa_depth.create_view(&wgpu::TextureViewDescriptor {
-        aspect: wgpu::TextureAspect::DepthOnly,
-        ..Default::default()
-    });
-    let post_bind = |source: &wgpu::Texture, uniform: &wgpu::Buffer, bloom: &wgpu::Texture| {
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("scene post"),
-            layout: &pipelines.post_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view(source)),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&pipelines.linear),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: uniform.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&view(bloom)),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&depth_sample_view),
-                },
-            ],
-        })
-    };
     let fullscreen = |encoder: &mut wgpu::CommandEncoder,
-                      target: &wgpu::Texture,
+                      target: &wgpu::TextureView,
                       pipeline: &wgpu::RenderPipeline,
                       bind: &wgpu::BindGroup| {
-        let target = view(target);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("scene post"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &target,
+                view: target,
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
@@ -1485,37 +2023,44 @@ pub fn render_scene(
         pass.set_bind_group(0, bind, &[]);
         pass.draw(0..3, 0..1);
     };
-    let zero = post_uniform([0.0; 4]);
-    let step_x = post_uniform([1.0 / half.0 as f32, 0.0, 0.0, 0.0]);
-    let step_y = post_uniform([0.0, 1.0 / half.1 as f32, 0.0, 0.0]);
+    let (bright_bind, composite_bind) = if has_glass {
+        (
+            &state.targets.bright_lit_bind,
+            &state.targets.composite_lit_bind,
+        )
+    } else {
+        (
+            &state.targets.bright_opaque_bind,
+            &state.targets.composite_opaque_bind,
+        )
+    };
     fullscreen(
         &mut encoder,
-        bloom_a,
+        &state.targets.bloom_a_view,
         &pipelines.bright,
-        &post_bind(shaded, &zero, bloom_b),
+        bright_bind,
     );
     for _ in 0..2 {
         fullscreen(
             &mut encoder,
-            bloom_b,
+            &state.targets.bloom_b_view,
             &pipelines.blur,
-            &post_bind(bloom_a, &step_x, &lit_dummy(device)),
+            &state.targets.blur_x_bind,
         );
         fullscreen(
             &mut encoder,
-            bloom_a,
+            &state.targets.bloom_a_view,
             &pipelines.blur,
-            &post_bind(bloom_b, &step_y, &lit_dummy(device)),
+            &state.targets.blur_y_bind,
         );
     }
-    let strength = post_uniform([0.9, 0.0, 0.0, 0.0]);
     fullscreen(
         &mut encoder,
-        output,
+        &state.targets.output_view,
         &pipelines.composite,
-        &post_bind(shaded, &strength, bloom_a),
+        composite_bind,
     );
-    Some(gpu.read_back(encoder, output, staging))
+    Some(gpu.read_back(encoder, &state.targets.output, format, &mut state.staging))
 }
 
 fn lit_dummy(device: &wgpu::Device) -> wgpu::Texture {
@@ -1555,7 +2100,6 @@ fn lit_dummy_depth(device: &wgpu::Device) -> wgpu::Texture {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zeronium_visual::Token;
 
     fn palette(color: Color) -> [f32; 4] {
         let [r, g, b] = match color.token {
@@ -1568,16 +2112,27 @@ mod tests {
         [r, g, b, color.alpha]
     }
 
-    fn scene(script: &str) -> Scene {
+    fn alt_palette(color: Color) -> [f32; 4] {
+        let [r, g, b] = match color.token {
+            Token::Chart(0) => [0.95, 0.2, 0.2],
+            Token::Chart(1) => [0.2, 0.95, 0.2],
+            Token::Chart(2) => [0.2, 0.2, 0.95],
+            Token::Chart(3) => [0.95, 0.2, 0.95],
+            _ => [0.3, 0.3, 0.32],
+        };
+        [r, g, b, color.alpha]
+    }
+
+    fn scene(script: &str) -> Arc<Scene> {
         let mut visual = zeronium_visual::Visual::load(script, 1).unwrap();
         let tree = visual.render().unwrap();
         let zeronium_visual::NodeKind::Scene(node) = tree.kind else {
             panic!("a scene")
         };
-        visual.draw_scene(node.draw, 0.0).unwrap()
+        Arc::new(visual.draw_scene(node.draw, 0.0).unwrap())
     }
 
-    fn room() -> Scene {
+    fn room() -> Arc<Scene> {
         let mut visual = zeronium_visual::Visual::load(
             r#"
             return function()
@@ -1597,7 +2152,7 @@ mod tests {
         let zeronium_visual::NodeKind::Scene(node) = tree.kind else {
             panic!("a scene")
         };
-        visual.draw_scene(node.draw, 0.0).unwrap()
+        Arc::new(visual.draw_scene(node.draw, 0.0).unwrap())
     }
 
     fn png(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 4]) -> std::sync::Arc<[u8]> {
@@ -1608,7 +2163,7 @@ mod tests {
         out.into()
     }
 
-    fn gallery() -> Scene {
+    fn gallery() -> Arc<Scene> {
         let assets = zeronium_visual::Assets::new(
             [
                 (
@@ -1657,7 +2212,7 @@ mod tests {
         let zeronium_visual::NodeKind::Scene(node) = tree.kind else {
             panic!("a scene")
         };
-        visual.draw_scene(node.draw, 0.0).unwrap()
+        Arc::new(visual.draw_scene(node.draw, 0.0).unwrap())
     }
 
     #[test]
@@ -1678,14 +2233,14 @@ mod tests {
         }
         let (w, h) = (frame.width as usize, frame.height as usize);
         let band = 110;
-        let mut inside = frame.bgra.chunks_exact(4).enumerate().filter(|(i, _)| {
+        let mut inside = frame.pixels.chunks_exact(4).enumerate().filter(|(i, _)| {
             let (x, y) = (i % w, i / w);
             (band..w - band).contains(&x) && (band..h - band).contains(&y)
         });
         assert!(inside.all(|(_, p)| p[3] == 255));
-        assert!(frame.bgra[3] < 3, "the corner fades out");
+        assert!(frame.pixels[3] < 3, "the corner fades out");
         let blueish = frame
-            .bgra
+            .pixels
             .chunks_exact(4)
             .filter(|p| p[0] > 150 && p[2] < 90 && p[1] < 120)
             .count();
@@ -1718,7 +2273,7 @@ mod tests {
             crate::dump_ppm(&frame, &path);
         }
         assert_eq!((frame.width, frame.height), (1440, 720));
-        let drawn = frame.bgra.chunks_exact(4).filter(|p| p[3] > 0).count();
+        let drawn = frame.pixels.chunks_exact(4).filter(|p| p[3] > 0).count();
         let total = (frame.width * frame.height) as usize;
         assert!(drawn > total / 8, "geometry fills the frame: {drawn}");
         assert!(drawn < total, "and the background stays clear");
@@ -1726,7 +2281,7 @@ mod tests {
 
     fn red_center(frame: &Frame) -> f64 {
         let (mut sum, mut count) = (0.0, 0usize);
-        for (i, p) in frame.bgra.chunks_exact(4).enumerate() {
+        for (i, p) in frame.pixels.chunks_exact(4).enumerate() {
             if p[2] > 120 && p[2] as i32 - p[0] as i32 > 50 {
                 sum += (i % frame.width as usize) as f64;
                 count += 1;
@@ -1772,5 +2327,123 @@ mod tests {
             (bare - shelled).abs() < 6.0,
             "box moved from {bare} to {shelled}"
         );
+    }
+
+    #[test]
+    fn scene_pixel_formats_are_equivalent_without_double_swizzle() {
+        if !crate::available() {
+            return;
+        }
+        let s = room();
+        let camera = Camera {
+            yaw: 0.6,
+            pitch: 0.45,
+            zoom: 1.0,
+        };
+        let mut state = None;
+        let rgba = render_scene_format(&s, camera, 320.0, 160.0, 1.0, &palette, PixelFormat::Rgba, &mut state)
+            .unwrap();
+        let bgra = render_scene_format(&s, camera, 320.0, 160.0, 1.0, &palette, PixelFormat::Bgra, &mut state)
+            .unwrap();
+        let premul = render_scene_format(
+            &s,
+            camera,
+            320.0,
+            160.0,
+            1.0,
+            &palette,
+            PixelFormat::BgraPremul,
+            &mut state,
+        )
+        .unwrap();
+
+        let mut saw_opaque = false;
+        let mut saw_translucent = false;
+        let mut saw_transparent = false;
+        let mut red_pixels_rgba = 0usize;
+        for ((r, b), p) in rgba
+            .pixels
+            .chunks_exact(4)
+            .zip(bgra.pixels.chunks_exact(4))
+            .zip(premul.pixels.chunks_exact(4))
+        {
+            assert_eq!([r[2], r[1], r[0], r[3]], [b[0], b[1], b[2], b[3]]);
+            assert!(p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3], "{p:?}");
+            assert_eq!(p[3], b[3]);
+            let a = u16::from(b[3]);
+            for ch in 0..3 {
+                let expected = ((u16::from(b[ch]) * a + 127) / 255) as i32;
+                assert!(
+                    (i32::from(p[ch]) - expected).abs() <= 1,
+                    "ch {ch}: premul={} expected={expected} (straight={b:?})",
+                    p[ch]
+                );
+            }
+            if r[3] == 255 {
+                saw_opaque = true;
+                if r[0] > 140 && r[0] as i32 - r[2] as i32 > 50 {
+                    red_pixels_rgba += 1;
+                }
+            } else if r[3] > 10 && r[3] < 245 {
+                saw_translucent = true;
+            } else if r[3] == 0 {
+                saw_transparent = true;
+            }
+        }
+        assert!(red_pixels_rgba > 500, "chart2 red sphere appears red in RGBA: {red_pixels_rgba}");
+        assert!(saw_opaque && saw_translucent && saw_transparent);
+    }
+
+    #[test]
+    fn static_scene_orbit_reuses_cached_opaque_geometry_and_invalidates_on_scene_or_palette_change() {
+        if !crate::available() {
+            return;
+        }
+        let s1 = room();
+        let mut state = None;
+        let cam_a = Camera {
+            yaw: 0.4,
+            pitch: 0.4,
+            zoom: 1.0,
+        };
+        let cam_b = Camera {
+            yaw: 1.1,
+            pitch: 0.3,
+            zoom: 1.0,
+        };
+
+        render_scene(&s1, cam_a, 240.0, 140.0, 1.0, &palette, &mut state).unwrap();
+        assert_eq!(state.as_ref().unwrap().opaque_cache_misses(), 1);
+        assert_eq!(state.as_ref().unwrap().opaque_cache_hits(), 0);
+
+        // Orbiting the camera on the same Arc<Scene> and palette must reuse cached opaque GPU buffers.
+        let cached_orbit =
+            render_scene(&s1, cam_b, 240.0, 140.0, 1.0, &palette, &mut state).unwrap();
+        assert_eq!(state.as_ref().unwrap().opaque_cache_misses(), 1);
+        assert_eq!(state.as_ref().unwrap().opaque_cache_hits(), 1);
+
+        // Resizing the viewport on the same Arc<Scene> also preserves the cached opaque scene.
+        render_scene(&s1, cam_b, 300.0, 180.0, 1.0, &palette, &mut state).unwrap();
+        assert_eq!(state.as_ref().unwrap().opaque_cache_misses(), 1);
+        assert_eq!(state.as_ref().unwrap().opaque_cache_hits(), 2);
+
+        // Cached orbit output must match a fresh uncached render bit-for-bit.
+        let fresh_orbit =
+            render_scene(&s1, cam_b, 240.0, 140.0, 1.0, &palette, &mut None).unwrap();
+        assert_eq!(cached_orbit.pixels, fresh_orbit.pixels);
+
+        // Changing palette must invalidate the cache and produce visibly different pixels.
+        let recolored =
+            render_scene(&s1, cam_b, 240.0, 140.0, 1.0, &alt_palette, &mut state).unwrap();
+        assert_eq!(state.as_ref().unwrap().opaque_cache_misses(), 2);
+        assert_eq!(state.as_ref().unwrap().opaque_cache_hits(), 2);
+        assert_ne!(recolored.pixels, cached_orbit.pixels);
+
+        // Replacing with a new Arc<Scene> (even if the old Arc is dropped first) must invalidate.
+        drop(s1);
+        let s2 = room();
+        render_scene(&s2, cam_b, 240.0, 140.0, 1.0, &alt_palette, &mut state).unwrap();
+        assert_eq!(state.as_ref().unwrap().opaque_cache_misses(), 3);
+        assert_eq!(state.as_ref().unwrap().opaque_cache_hits(), 2);
     }
 }

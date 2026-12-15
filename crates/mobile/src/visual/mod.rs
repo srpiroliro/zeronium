@@ -433,7 +433,7 @@ struct SurfaceState {
     scene_gpu: Option<zeronium_visual_gpu::SceneState>,
     shader_frame: u32,
     shader_time: f64,
-    scene: Option<(u64, zeronium_visual::Scene)>,
+    scene: Option<(u64, Arc<zeronium_visual::Scene>)>,
     hints: Vec<([f32; 2], f32, String)>,
     hint: Option<String>,
     hover: chart::Hover,
@@ -1020,7 +1020,7 @@ impl Worker {
         if !fresh {
             let time = self.time();
             match self.visual.as_mut()?.draw_scene(node.draw, time) {
-                Ok(scene) => state.scene = Some((self.generation, scene)),
+                Ok(scene) => state.scene = Some((self.generation, Arc::new(scene))),
                 Err(error) => {
                     self.error = Some(error.message);
                     return None;
@@ -1042,19 +1042,24 @@ impl Worker {
         };
         let pixel_scale = self.source.pixel_scale.min(MAX_GPU_SCALE);
         let (image, hints, labels) =
-            match zeronium_visual_gpu::render_scene(
+            match zeronium_visual_gpu::render_scene_format(
                 scene,
                 camera,
                 w,
                 h,
                 pixel_scale,
                 &rgba,
+                zeronium_visual_gpu::PixelFormat::BgraPremul,
                 &mut state.scene_gpu,
             ) {
                 Some(frame) => {
                     let (hints, labels) = scene.annotations(camera, w, h);
                     (
-                        image_of(frame.width, frame.height, frame.bgra),
+                        FrameImage {
+                            width: frame.width,
+                            height: frame.height,
+                            bgra: frame.pixels,
+                        },
                         hints,
                         labels,
                     )
@@ -1164,7 +1169,7 @@ impl Worker {
                 )
             })
             .collect();
-        let rendered = zeronium_visual_gpu::render_shader(
+        let rendered = zeronium_visual_gpu::render_shader_format(
             &zeronium_visual_gpu::ShaderSpec {
                 image: &node.code,
                 buffers: &node.buffers,
@@ -1176,6 +1181,7 @@ impl Worker {
             &uniforms,
             size.0,
             size.1,
+            zeronium_visual_gpu::PixelFormat::BgraPremul,
             &mut state.shader,
         );
         state.shader_frame += 1;
@@ -1184,7 +1190,11 @@ impl Worker {
         }
         match rendered {
             Ok(frame) => Some((
-                Some(image_of(frame.width, frame.height, frame.bgra)),
+                Some(FrameImage {
+                    width: frame.width,
+                    height: frame.height,
+                    bgra: frame.pixels,
+                }),
                 Paint::default(),
             )),
             Err(error) => {
