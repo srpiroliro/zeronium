@@ -126,9 +126,10 @@ fn remember(found: impl Iterator<Item = (String, String)>) {
 }
 
 fn icons_value() -> Value {
-    let map: serde_json::Map<String, Json> =
-        REGISTRY_ICONS.with(|icons| icons.borrow().iter().map(|(k, v)| (k.clone(), json!(v))).collect());
-    Value::from_json(&Json::Object(map).to_string()).unwrap_or(Value::Nil)
+    REGISTRY_ICONS.with(|icons| {
+        let icons = icons.borrow();
+        Value::record(icons.iter().map(|(k, v)| (k.as_str(), Value::from(v.as_str()))))
+    })
 }
 
 async fn learn_icons() {

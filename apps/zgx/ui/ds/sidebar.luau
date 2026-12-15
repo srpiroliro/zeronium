@@ -456,10 +456,17 @@ local function named(key: string, name: string): string
 	return name
 end
 
+local function bez(t: number, a: number, b: number): number
+	local u = 1 - t
+	return 3 * u * u * t * a + 3 * u * t * t * b + t * t * t
+end
+
 local function css_ease(x: number): number
-	local function bez(t: number, a: number, b: number): number
-		local u = 1 - t
-		return 3 * u * u * t * a + 3 * u * t * t * b + t * t * t
+	if x <= 0 then
+		return 0
+	end
+	if x >= 1 then
+		return 1
 	end
 	local t = x
 	for _ = 1, 8 do
@@ -468,7 +475,7 @@ local function css_ease(x: number): number
 			break
 		end
 		local u = 1 - t
-		local slope = 3 * u * u * 0.25 + 6 * u * t * (0.25 - 0.25) + 3 * t * t * (1 - 0.25)
+		local slope = 3 * u * u * 0.25 + 3 * t * t * 0.75
 		if math.abs(slope) < 1e-6 then
 			break
 		end
@@ -481,7 +488,14 @@ local function value(a: Anim, t: number): number
 	if a.dur <= 0 then
 		return a.to
 	end
-	local p = math.clamp((t - a.at - a.delay) / a.dur, 0, 1)
+	local elapsed = t - a.at - a.delay
+	if elapsed <= 0 then
+		return a.from
+	end
+	if elapsed >= a.dur then
+		return a.to
+	end
+	local p = elapsed / a.dur
 	p = if a.css then css_ease(p) else 1 - (1 - p) ^ 3
 	return a.from + (a.to - a.from) * p
 end
@@ -1573,19 +1587,34 @@ return ui.component(function(props: Props): Node
 	end
 
 	local function ordered(sessions: { Session }, placed: { [string]: string }): { Session }
-		local order: { [string]: number } = {}
-		local ages: { [string]: number } = {}
-		local sorted: { Session } = {}
+		local count = #sessions
+		if count == 0 then
+			return {}
+		end
+		if count == 1 then
+			local only = sessions[1]
+			return if placed[only.id] then {} else { only }
+		end
+		local sorted: { Session } = table.create(count) :: { Session }
 		local made = sort:peek() == "created"
 		local now = os.time()
+		local ages: { [string]: number } = {}
+		local order: { [string]: number } = {}
+		local prev_age = -math.huge
+		local already_sorted = true
 		for i, s in sessions do
 			if not placed[s.id] then
+				local age = age_at(s, made, now)
+				if age < prev_age then
+					already_sorted = false
+				end
+				prev_age = age
 				order[s.id] = i
-				ages[s.id] = age_at(s, made, now)
+				ages[s.id] = age
 				table.insert(sorted, s)
 			end
 		end
-		if #sorted > 1 then
+		if #sorted > 1 and not already_sorted then
 			table.sort(sorted, function(a: Session, b: Session): boolean
 				local x, y = ages[a.id], ages[b.id]
 				if x ~= y then
@@ -1597,16 +1626,26 @@ return ui.component(function(props: Props): Node
 		return sorted
 	end
 	local function by_recency(groups: { Group }): { Group }
+		if #groups <= 1 then
+			return groups
+		end
 		local made = sort:peek() == "created"
 		local now = os.time()
 		local rank: { [Group]: number } = {}
 		local newest: { [Group]: number } = {}
+		local prev = -math.huge
+		local already_sorted = true
 		for i, g in groups do
 			rank[g] = i
 			local first = listed(g.sessions)[1]
-			newest[g] = if first then age_at(first, made, now) else math.huge
+			local age = if first then age_at(first, made, now) else math.huge
+			if age < prev then
+				already_sorted = false
+			end
+			prev = age
+			newest[g] = age
 		end
-		if #groups > 1 then
+		if not already_sorted then
 			table.sort(groups, function(a: Group, b: Group): boolean
 				if newest[a] ~= newest[b] then
 					return newest[a] < newest[b]
@@ -2429,13 +2468,28 @@ return ui.component(function(props: Props): Node
 				table.insert(on or list, s)
 			end
 			local function ranked(all: { Session }): { Session }
-				table.sort(all, function(a: Session, b: Session): boolean
-					local x, y = a.rank or 0, b.rank or 0
-					if x ~= y then
-						return x > y
+				local n = #all
+				if n <= 1 then
+					return all
+				end
+				local already_sorted = true
+				for i = 2, n do
+					local prev, cur = all[i - 1], all[i]
+					local x, y = prev.rank or 0, cur.rank or 0
+					if x < y or (x == y and prev.id > cur.id) then
+						already_sorted = false
+						break
 					end
-					return a.id < b.id
-				end)
+				end
+				if not already_sorted then
+					table.sort(all, function(a: Session, b: Session): boolean
+						local x, y = a.rank or 0, b.rank or 0
+						if x ~= y then
+							return x > y
+						end
+						return a.id < b.id
+					end)
+				end
 				return all
 			end
 			local lf = fold.activity()
@@ -3292,20 +3346,61 @@ return ui.component(function(props: Props): Node
 			end
 			return { compact_slot = nil, room_h = room_h, items = out }
 		end)
+		local h_cached_s: Shape? = nil
+		local h_cached_bases: any = nil
+		local h_cached_d: Drag? = nil
+		local h_cached_view = -1
+		local h_cached_out: { number }? = nil
+		local h_cached_total = 0
+		local h_cached_until = -1
 		local heights = ui.computed(function(): { number }
 			local s = sh:get()
 			local bases = base_heights:get()
+			local d = dnd.drag:get()
+			local fill_at = s.at["spacer"]
+			local fill_view = if fill_at then (list_view.height or 0) else 0
+			local t = fold.clock:peek()
+			if
+				h_cached_out ~= nil
+				and s == h_cached_s
+				and bases == h_cached_bases
+				and d == h_cached_d
+				and fill_view == h_cached_view
+				and t <= h_cached_until
+			then
+				if h_cached_until < math.huge then
+					fold.clock:get()
+				end
+				list_total = h_cached_total
+				live.shape, live.heights = s, h_cached_out
+				laid.shape, laid.heights = s, h_cached_out
+				return h_cached_out
+			end
 			local compact_slot = bases.compact_slot
 			local base_items = bases.items
 			local room_h = bases.room_h
-			local t = fold.clock:get()
-			local d = dnd.drag:get()
 			local out = table.create(#s.items) :: { number }
 			local total = 0
+			local active = false
+			local valid_until = math.huge
+			local function track_anim(a: Anim)
+				if a.dur <= 0 then
+					return
+				end
+				local start_t = a.at + a.delay
+				if t < start_t then
+					if start_t < valid_until then
+						valid_until = start_t
+					end
+				elseif t < start_t + a.dur then
+					active = true
+				end
+			end
 			for i, it in s.items do
 				local h: number
 				if it.kind == "gap" then
 					local g = it.gap :: Gap
+					track_anim(g.a)
 					h = g.h * value(g.a, t)
 				else
 					if compact_slot ~= nil then
@@ -3320,25 +3415,40 @@ return ui.component(function(props: Props): Node
 						h = (base_items :: { number })[i]
 					end
 					if d and it.s and it.s.id == d.id then
+						track_anim(dnd.leaving)
 						h *= 1 - value(dnd.leaving, t)
 					end
 				end
 				for _, f in it.chain do
+					track_anim(f.h)
 					h *= value(f.h, t)
 				end
 				if it.grow then
+					track_anim(it.grow)
 					h *= value(it.grow, t)
 				end
 				h = math.max(h, NONE)
 				out[i] = h
 				total += h
 			end
-			local fill_at = s.at["spacer"]
 			if fill_at then
-				local view = list_view.height or 0
-				local fill = math.max(NONE, view - (total - out[fill_at]))
+				local fill = math.max(NONE, fill_view - (total - out[fill_at]))
 				total += fill - out[fill_at]
 				out[fill_at] = fill
+			end
+			if active or valid_until < math.huge then
+				fold.clock:get()
+			end
+			if not active then
+				h_cached_s = s
+				h_cached_bases = bases
+				h_cached_d = d
+				h_cached_view = fill_view
+				h_cached_out = out
+				h_cached_total = total
+				h_cached_until = valid_until
+			else
+				h_cached_out = nil
 			end
 			list_total = total
 			live.shape, live.heights = s, out

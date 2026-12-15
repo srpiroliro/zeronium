@@ -350,6 +350,37 @@ local shelf = ui.computed(function(): { any }
 	return out
 end)
 
+local function same_projects(a: { ds.SidebarProject }?, b: { ds.SidebarProject }): boolean
+	if not a or #a ~= #b then
+		return false
+	end
+	for i = 1, #b do
+		local pa, pb = a[i], b[i]
+		if
+			pa.id ~= pb.id
+			or pa.name ~= pb.name
+			or pa.device ~= pb.device
+			or pa.hue ~= pb.hue
+			or pa.seed ~= pb.seed
+			or pa.src ~= pb.src
+			or pa.emoji ~= pb.emoji
+			or pa.icon ~= pb.icon
+			or pa.empty ~= pb.empty
+			or pa.unused ~= pb.unused
+			or #pa.sessions ~= #pb.sessions
+		then
+			return false
+		end
+		for j = 1, #pb.sessions do
+			if pa.sessions[j] ~= pb.sessions[j] then
+				return false
+			end
+		end
+	end
+	return true
+end
+
+local prev_projects: { ds.SidebarProject }? = nil
 local projects = ui.computed(function(): { ds.SidebarProject }
 	local now = sessions.now:get()
 	local asked = asks:get()
@@ -416,13 +447,13 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			group.unused = true
 		end
 	end
+	local act = activity.on:get()
 	for _, c in now.chats do
 		if just and not (just_group and c.project and by[c.project] == just_group) then
 			continue
 		end
 		local group = (c.project and by[c.project]) or made[loose_of(c.device, now.here)] or loose
 		local status = ASKED[asked[c.id] or ""] or asked_under(c, asked) or c.status
-		local act = activity.on:get()
 		if act and c.woke and (status == nil or status == "done") then
 			status = "woke"
 		end
@@ -451,16 +482,21 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			table.insert(out, group)
 		end
 	end
+	local result = out
 	if only then
-		local kept: { ds.SidebarProject } = {}
+		local filtered: { ds.SidebarProject } = {}
 		for _, g in out do
 			if #g.sessions > 0 then
-				table.insert(kept, g)
+				table.insert(filtered, g)
 			end
 		end
-		return kept
+		result = filtered
 	end
-	return out
+	if same_projects(prev_projects, result) then
+		return prev_projects :: { ds.SidebarProject }
+	end
+	prev_projects = result
+	return result
 end)
 
 local ALL = "::all"

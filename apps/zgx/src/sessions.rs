@@ -1215,7 +1215,7 @@ impl Sessions {
         let config = args
             .field("config")
             .filter(|c| !matches!(c, Value::Nil))
-            .and_then(|c| serde_json::from_str::<Json>(&c.to_json()).ok());
+            .map(crate::host_util::value_to_json);
         let mut params = json!({ "op": "createChat", "chatId": id });
         if let Some(parent) = field("parent") {
             let Some(at) = where_parent_is(&self.chats.borrow(), &parent) else { return Err("missing") };

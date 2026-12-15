@@ -168,6 +168,31 @@ local function syntax_covered(old: string, new: string, p: number): number?
 	end
 	return utf8_floor(new, j - 1)
 end
+local function common_prefix(a: string, b: string): number
+	local na, nb = #a, #b
+	if na == 0 or nb == 0 then
+		return 0
+	end
+	if na >= nb then
+		if string.sub(a, 1, nb) == b then
+			return nb
+		end
+	else
+		if string.sub(b, 1, na) == a then
+			return na
+		end
+	end
+	local lo, hi = 0, math.min(na, nb) - 1
+	while lo < hi do
+		local mid = (lo + hi + 1) // 2
+		if string.sub(a, lo + 1, mid) == string.sub(b, lo + 1, mid) then
+			lo = mid
+		else
+			hi = mid - 1
+		end
+	end
+	return lo
+end
 local function veil_chunks(v: Veil, id: string, text: string, seed: boolean?): { VeilChunk }
 	local e = v.elems[id]
 	if not e then
@@ -176,12 +201,7 @@ local function veil_chunks(v: Veil, id: string, text: string, seed: boolean?): {
 	end
 	local now = ui.now()
 	if text ~= e.text then
-		local p = 0
-		local most = math.min(#text, #e.text)
-		while p < most and string.byte(text, p + 1) == string.byte(e.text, p + 1) do
-			p += 1
-		end
-		p = utf8_floor(text, p)
+		local p = utf8_floor(text, common_prefix(text, e.text))
 		local covered = p
 		local shifted = false
 		if p < #e.text then
@@ -974,6 +994,7 @@ local fit = ui.persist("markdown_code_fit", false)
 
 type CodeFind = { q: string, from: number, cur: number }
 type CodeVeil = { veil: Veil, fading: { VeilChunk } }
+type CodeVeilCtx = { veil: Veil, id: string, seed: boolean? }
 local function code_text(text: string, lang: string, wrap: boolean?, find: CodeFind?, veil: CodeVeil?): Node
 	local props: { [any]: any } = {
 		wrap = wrap,
@@ -1062,12 +1083,33 @@ local function code_shown(text: string): string
 	return shown
 end
 
-local CodeBlock = ui.component(function(props: { lang: string, text: string, class: string?, provide: { [string]: any }?, find: CodeFind?, veil: CodeVeil? }): Node
+local CodeBlock = ui.component(function(props: { lang: string, text: string | () -> string, class: string?, provide: { [string]: any }?, find: CodeFind?, veil: CodeVeil?, veil_ctx: CodeVeilCtx? }): Node
 	local copied = ui.use_state(false)
 	local stop: (() -> ())? = nil
-	local text = code_shown(props.text)
+	local raw_text = props.text
+	local live_text = type(raw_text) == "function"
+	local static_text = if live_text then "" else code_shown(raw_text :: string)
+	local cur_text: any = nil
+	local body_rev: any = nil
+	if live_text then
+		local get_raw = raw_text :: () -> string
+		cur_text = ui.computed(function(): string
+			return code_shown(get_raw())
+		end)
+		local rev = 0
+		local last_shown: string? = nil
+		body_rev = ui.computed(function(): number
+			local s = cur_text:get()
+			if s ~= last_shown then
+				last_shown = s
+				rev += 1
+			end
+			return rev
+		end)
+	end
 	local function copy()
-		ui.clipboard.write(text)
+		local shown = if live_text then cur_text:peek() else static_text
+		ui.clipboard.write(shown)
 		copied:set(true)
 		if stop then
 			stop()
@@ -1075,6 +1117,21 @@ local CodeBlock = ui.component(function(props: { lang: string, text: string, cla
 		stop = ui.after(1400, function()
 			copied:set(false)
 		end)
+	end
+	local function render_body(wrap: boolean?): Node
+		if not live_text then
+			return code_text(static_text, props.lang, wrap, props.find, props.veil)
+		end
+		local veil_ctx = props.veil_ctx
+		return ui.presence(function(): number
+			return body_rev:get()
+		end, function(): Node
+			local shown = cur_text:peek()
+			local vc = if veil_ctx
+				then { veil = veil_ctx.veil, fading = veil_chunks(veil_ctx.veil, veil_ctx.id, shown, veil_ctx.seed) }
+				else props.veil
+			return code_text(shown, props.lang, wrap, props.find, vc)
+		end, if wrap then { w_full = true, min_w = 0 } else nil)
 	end
 	return ui.column {
 		class = props.class,
@@ -1139,13 +1196,13 @@ local CodeBlock = ui.component(function(props: { lang: string, text: string, cla
 			return fit:get()
 		end, function(fitted: boolean): Node
 			if fitted then
-				return ui.column { w_full = true, min_w = 0, code_text(text, props.lang, true, props.find, props.veil) }
+				return ui.column { w_full = true, min_w = 0, render_body(true) }
 			end
 			return ui.scroll_x {
 				w_full = true,
 				fade_x = { 16, 32 },
 				fade_overflow = true,
-				code_text(text, props.lang, nil, props.find, props.veil),
+				render_body(nil),
 			}
 		end, { w_full = true, min_w = 0 }),
 	}
@@ -1632,6 +1689,21 @@ local function estimate(b: any): number
 	return 24
 end
 
+local block_ids: { [any]: number } = setmetatable({}, { __mode = "k" }) :: any
+local next_block_id = 0
+local function block_key(b: MarkdownBlock, n: number): string
+	if b.t == "code" and b.lang ~= "math" and Syntax.highlighter(b.lang) ~= nil then
+		return `code:{n}:{b.lang or ""}`
+	end
+	local id = block_ids[b]
+	if not id then
+		next_block_id += 1
+		id = next_block_id
+		block_ids[b] = id
+	end
+	return `b:{n}:{id}`
+end
+
 local top_lists = 0
 local function own_list(): State<{ any }>
 	local ok, made = pcall(function(): State<{ any }>
@@ -1708,6 +1780,48 @@ return function(props: Props): Node
 			mb = if b.t == "h" then ui.raw(-6, "a heading sits closer to what it heads") else nil,
 			node,
 		})
+	end
+	local function marked_code(slot: State<{ b: MarkdownBlock, n: number, key: string }>, b0: MarkdownBlock, n: number, q: string?, k: number, seed: boolean?): Node
+		local id = if ctx and ctx.veil then tostring(n) else nil
+		local lang_raw = (b0 :: any).lang or ""
+		local lang = string.gsub(string.lower(lang_raw), "[^%w_-]", "-")
+		local find_q = if find and q and q ~= "" then string.lower(q) else nil
+		local code_find: CodeFind? = if find_q then { q = find_q, from = 0, cur = k } else nil
+		local veil = if ctx then ctx.veil else nil
+		local veil_ctx: CodeVeilCtx? = if veil and id then { veil = veil, id = id, seed = seed } else nil
+		local function text_fn(): string
+			local cur = slot:get()
+			return if cur then (cur.b :: any).text or "" else ""
+		end
+		local code_provide = ui.computed(function(): any
+			return token.block({ lang = lang_raw, source = text_fn() })
+		end)
+		local node: Node = ui.div {
+			provide = { code = code_provide },
+			w_full = true,
+			min_w = 0,
+			CodeBlock {
+				lang = lang_raw,
+				text = text_fn,
+				find = code_find,
+				veil_ctx = veil_ctx,
+				class = if lang ~= "" then `md-code lang-{lang}` else "md-code",
+			},
+		}
+		local reveal = if find then (find :: Find).reveal else nil
+		if find_q and k > 0 and reveal then
+			local r = ui.ref()
+			ui.after(0, function()
+				reveal(r)
+			end)
+			return boxed(ui.div {
+				ref = r,
+				w_full = true,
+				min_w = 0,
+				node,
+			})
+		end
+		return boxed(node)
 	end
 	local function run_find(at: number): string
 		if not find then
@@ -1910,16 +2024,37 @@ return function(props: Props): Node
 					local cb, ck, q = string.match(kind, "^built|(%d+):(%d+)|(.*)$")
 					local cur_block, cur_k = tonumber(cb) or 0, tonumber(ck) or 0
 					local settled_run = after() > 0 or (w.live ~= nil and not w.live())
+					local prev_entries: { { b: MarkdownBlock, n: number, key: string } } = {}
+					local entries = ui.computed(function(): { { b: MarkdownBlock, n: number, key: string } }
+						local list = run:get() or EMPTY_BLOCKS
+						local out = table.create(#list) :: { { b: MarkdownBlock, n: number, key: string } }
+						for i, b in list do
+							local n = (at - 1) * CHUNK + i
+							local prev = prev_entries[i]
+							if prev and prev.b == b and prev.n == n then
+								out[i] = prev
+							else
+								out[i] = { b = b, n = n, key = block_key(b, n) }
+							end
+						end
+						prev_entries = out
+						return out
+					end)
 					return ui.column {
 						w_full = true,
 						min_w = 0,
 						gap = "$space.4",
-						ui.each(ui.computed(function(): { MarkdownBlock }
-							return run:get() or EMPTY_BLOCKS
-						end), function(b: MarkdownBlock, i: number)
-							local n = (at - 1) * CHUNK + i
+						ui.each(entries, function(e: { b: MarkdownBlock, n: number, key: string }, _i: number, slot: State<{ b: MarkdownBlock, n: number, key: string }>)
+							local b, n = e.b, e.n
+							if b.t == "code" and b.lang ~= "math" and Syntax.highlighter(b.lang) ~= nil then
+								return marked_code(slot, b, n, q, if n == cur_block then cur_k else 0, settled_run)
+							end
 							return marked(b, n, q, if n == cur_block then cur_k else 0, settled_run)
-						end),
+						end, {
+							key = function(e: { b: MarkdownBlock, n: number, key: string }): string
+								return e.key
+							end,
+						}),
 					}
 				end
 				return ui.div {
