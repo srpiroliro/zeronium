@@ -8,16 +8,19 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use mlua::chunk::ChunkMode;
-use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value, VmState};
+use mlua::chunk::{ChunkMode, Compiler};
+use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value};
 use serde_json::Value as Json;
 use tokio::sync::oneshot;
+use zeronium_visual::watchdog::LuaWatchdog;
 
 const PRELUDE: &str = include_str!("prelude.luau");
 const MAX_SCRIPT_BYTES: usize = 1 << 20;
 pub const MAX_STORE_BYTES: usize = 1 << 20;
 const MAX_DEPTH: usize = 64;
 const OUT_OF_MEMORY: &str = "not enough memory";
+const TIMEOUT_MESSAGE: &str =
+    "the service ran past its time budget (an endless loop, or too much work at once: await between parts)";
 
 #[derive(Debug, Clone)]
 pub struct Limits {
@@ -324,18 +327,20 @@ fn run(
         watches: RefCell::default(),
         next_watch: Cell::new(1),
     });
-    let deadline: Rc<Cell<Option<Instant>>> = Rc::default();
-    let (lua, entry) = match setup(&spec, &ops, &tx, &state, &deadline) {
+    let runtime = match setup(&spec, &ops, &tx, &state) {
         Ok(vm) => vm,
         Err(error) => {
             let _ = loaded.send(Err(error));
             return;
         }
     };
+    let lua = &runtime.lua;
+    let entry = &runtime.entry;
     let enter = |f: &dyn Fn() -> mlua::Result<()>| -> mlua::Result<()> {
-        deadline.set(Some(Instant::now() + limits.slice));
-        let result = f();
-        deadline.set(None);
+        let result = {
+            let _guard = runtime.watchdog.guard(limits.slice);
+            f()
+        };
         status.touch();
         if let Err(mlua::Error::MemoryError(_)) = &result {
             state.dead.set(true);
@@ -481,36 +486,28 @@ struct Entry {
     heard: Function,
 }
 
+struct Runtime {
+    // Declared before `lua` so `entry` and `watchdog` drop before `lua`.
+    entry: Entry,
+    watchdog: LuaWatchdog,
+    lua: Lua,
+}
+
 fn setup(
     spec: &Spec,
     ops: &Arc<dyn Ops>,
     tx: &mpsc::Sender<ToVm>,
     state: &Rc<State>,
-    deadline: &Rc<Cell<Option<Instant>>>,
-) -> Result<(Lua, Entry), String> {
+) -> Result<Runtime, String> {
     let fail = |e: mlua::Error| lua_message(&e);
     let lua = Lua::new_with(
         StdLib::TABLE | StdLib::STRING | StdLib::MATH | StdLib::UTF8 | StdLib::BIT | StdLib::COROUTINE | StdLib::OS,
         LuaOptions::default(),
     )
     .map_err(fail)?;
+    lua.set_compiler(Compiler::new().set_optimization_level(2));
     lua.set_memory_limit(spec.limits.memory).map_err(fail)?;
-    let ticks = Cell::new(0u32);
-    let watched = deadline.clone();
-    lua.set_interrupt(move |_| {
-        let tick = ticks.get().wrapping_add(1);
-        ticks.set(tick);
-        if tick.is_multiple_of(256)
-            && let Some(deadline) = watched.get()
-            && Instant::now() > deadline
-        {
-            return Err(mlua::Error::RuntimeError(
-                "the service ran past its time budget (an endless loop, or too much work at once: await between parts)"
-                    .into(),
-            ));
-        }
-        Ok(VmState::Continue)
-    });
+    let watchdog = LuaWatchdog::install(&lua, TIMEOUT_MESSAGE);
 
     let globals = lua.globals();
     for name in ["loadstring", "require"] {
@@ -535,16 +532,17 @@ fn setup(
         lua.load(PRELUDE).set_name("=zeronium").set_mode(ChunkMode::Text).call(host).map_err(fail)?;
     globals.raw_set("zeronium_service", service).map_err(fail)?;
     lua.sandbox(true).map_err(fail)?;
-    Ok((
-        lua,
-        Entry {
+    Ok(Runtime {
+        entry: Entry {
             dispatch,
             describe,
             done,
             stopping,
             heard,
         },
-    ))
+        watchdog,
+        lua,
+    })
 }
 
 fn natives(
