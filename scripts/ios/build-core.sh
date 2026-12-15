@@ -10,8 +10,7 @@ case "$PLATFORM" in
 esac
 PROFILE=mobile
 if [[ "${CONFIGURATION:-Debug}" == "Release" ]]; then PROFILE=mobile-dist; fi
-LUAU_ENV=""
-if [[ "$PROFILE" == "mobile-dist" ]]; then LUAU_ENV="LUAU_CXXFLAGS=-DNDEBUG"; fi
+LUAU_ENV="LUAU_CXXFLAGS=-DNDEBUG"
 
 OUT="$ROOT/target/ios-core/$PLATFORM"
 mkdir -p "$OUT/include"

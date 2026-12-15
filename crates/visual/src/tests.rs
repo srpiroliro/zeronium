@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use super::*;
 
 fn text_of(node: &Node) -> String {
@@ -468,4 +470,155 @@ fn missing_and_broken_assets_fail_the_check_with_their_names() {
         "{}",
         error.message
     );
+}
+
+#[test]
+fn tight_luau_loop_is_fast_and_endless_loops_still_trip_watchdog() {
+    // 500k iterations of tight arithmetic in Luau should finish well under the 250ms budget
+    // now that `cb.interrupt` is NULL on the hot path and opt level 2 is enabled.
+    let started = Instant::now();
+    let mut visual = Visual::load(
+        r#"
+        local sum = 0
+        for i = 1, 500000 do
+          sum += i * 0.5
+        end
+        return function()
+          local frame = 0
+          for i = 1, 100000 do
+            frame += i
+          end
+          return ui.text(tostring(math.floor(sum) + frame))
+        end
+        "#,
+        1,
+    )
+    .unwrap();
+    let tree = visual.render().unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(text_of(&tree), "67500175000");
+    assert!(
+        elapsed < Duration::from_millis(200),
+        "tight loop took too long: {elapsed:?}"
+    );
+
+    // Endless loop inside render() trips the watchdog, and a subsequent valid call still works.
+    let mut loopy = Visual::load(
+        r#"
+        local s = ui.state { spin = false }
+        return function()
+          if s.spin then
+            while true do end
+          end
+          return ui.column {
+            ui.toggle { label = "Spin", value = s.spin, on_change = function(v) s.spin = v end },
+            ui.text "ok",
+          }
+        end
+        "#,
+        1,
+    )
+    .unwrap();
+    let tree = loopy.render().unwrap();
+    let toggle = find(&tree, &|n| matches!(n.kind, NodeKind::Toggle { .. })).unwrap();
+    let NodeKind::Toggle { on_change, .. } = toggle.kind else {
+        unreachable!()
+    };
+    loopy.call(on_change, HandlerArg::Bool(true)).unwrap();
+    let spin_start = Instant::now();
+    let err = loopy.render().unwrap_err();
+    assert!(err.message.contains("time budget"), "{}", err.message);
+    assert!(spin_start.elapsed() < Duration::from_secs(2));
+
+    // After disarming, VM recovers cleanly and runs at normal speed again.
+    loopy.call(on_change, HandlerArg::Bool(false)).unwrap();
+    let recovered = loopy.render().unwrap();
+    assert_eq!(text_of(&recovered), "|ok");
+}
+
+#[test]
+fn model_material_overrides_apply_across_all_triangles_and_reject_bad_types() {
+    // Build a 2-triangle, 2-material GLB with distinct base roughness/metalness.
+    let positions: [f32; 18] = [
+        0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, // tri 0
+        2.0, 0.0, 0.0, 3.0, 0.0, 0.0, 2.0, 1.0, 0.0, // tri 1
+    ];
+    let bin: Vec<u8> = positions.iter().flat_map(|f| f.to_le_bytes()).collect();
+    let json_body = format!(
+        r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],
+        "nodes":[{{"mesh":0}}],
+        "meshes":[{{"primitives":[
+            {{"attributes":{{"POSITION":0}},"material":0}},
+            {{"attributes":{{"POSITION":1}},"material":1}}
+        ]}}],
+        "materials":[
+            {{"pbrMetallicRoughness":{{"baseColorFactor":[1,0,0,1],"metallicFactor":0.2,"roughnessFactor":0.8}}}},
+            {{"pbrMetallicRoughness":{{"baseColorFactor":[0,0,1,1],"metallicFactor":0.6,"roughnessFactor":0.05}}}}
+        ],
+        "accessors":[
+            {{"bufferView":0,"byteOffset":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}},
+            {{"bufferView":0,"byteOffset":36,"componentType":5126,"count":3,"type":"VEC3","min":[2,0,0],"max":[3,1,0]}}
+        ],
+        "bufferViews":[{{"buffer":0,"byteLength":{len}}}],
+        "buffers":[{{"byteLength":{len}}}]}}"#,
+        len = bin.len()
+    );
+    let mut json = json_body.into_bytes();
+    while !json.len().is_multiple_of(4) {
+        json.push(b' ');
+    }
+    let total = 12 + 8 + json.len() + 8 + bin.len();
+    let mut glb = Vec::with_capacity(total);
+    glb.extend_from_slice(b"glTF");
+    glb.extend_from_slice(&2u32.to_le_bytes());
+    glb.extend_from_slice(&(total as u32).to_le_bytes());
+    glb.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    glb.extend_from_slice(b"JSON");
+    glb.extend_from_slice(&json);
+    glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    glb.extend_from_slice(b"BIN\0");
+    glb.extend_from_slice(&bin);
+
+    let assets = Assets::new([("pair.glb".to_owned(), glb.into())].into_iter().collect());
+
+    let source = r#"
+        return ui.scene { height = 200, draw = function(s)
+          s:model { asset = "pair.glb", glass = true, glow = 1.5, ior = 2.0, dispersion = 0.25 }
+          s:model { asset = "pair.glb", roughness = 0.4, metal = 0.9, glass = 0.3 }
+        end }
+    "#;
+    let mut visual = Visual::load(source, 1).unwrap().with_assets(assets.clone());
+    let NodeKind::Scene(node) = visual.render().unwrap().kind else {
+        panic!()
+    };
+    let scene = visual.draw_scene(node.draw, 0.0).unwrap();
+    let faces: Vec<FaceView> = scene.face_views().collect();
+    assert_eq!(faces.len(), 4);
+    // First model: glass = true clamps roughness to <= 0.08, preserves mat 1's 0.05 and distinct metalness.
+    assert_eq!(faces[0].material.glass, 1.0);
+    assert_eq!(faces[0].material.roughness, 0.08);
+    assert_eq!(faces[0].material.metalness, 0.2);
+    assert_eq!(faces[0].material.glow, 1.5);
+    assert_eq!(faces[0].material.ior, 2.0);
+    assert_eq!(faces[0].material.dispersion, 0.25);
+
+    assert_eq!(faces[1].material.glass, 1.0);
+    assert_eq!(faces[1].material.roughness, 0.05);
+    assert_eq!(faces[1].material.metalness, 0.6);
+    assert_eq!(faces[1].material.glow, 1.5);
+
+    // Second model: numeric overrides apply uniformly across both materials.
+    for face in &faces[2..4] {
+        assert_eq!(face.material.roughness, 0.4);
+        assert_eq!(face.material.metalness, 0.9);
+        assert_eq!(face.material.glass, 0.3);
+    }
+
+    // Invalid material override type must still raise an error cleanly.
+    let bad = r#"
+        return ui.scene { height = 200, draw = function(s)
+          s:model { asset = "pair.glb", roughness = "not-a-number" }
+        end }
+    "#;
+    assert!(check_with_assets(bad, 1, assets).is_err());
 }

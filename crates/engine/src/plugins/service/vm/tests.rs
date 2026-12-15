@@ -97,6 +97,11 @@ zeronium.serve("spin", function()
 	while true do end
 end)
 
+zeronium.serve("nap_then_spin", function()
+	zeronium.sleep(0.01):await()
+	while true do end
+end)
+
 zeronium.serve("hog", function()
 	local t = {}
 	for i = 1, 1e9 do t[i] = string.rep("x", 1024) .. i end
@@ -185,6 +190,10 @@ async fn a_runaway_loop_fails_its_call_and_the_vm_goes_on() {
     let (vm, described, _) = start(dir.path(), limits).await;
     described.unwrap();
     match ask(&vm, "spin", json!({})).await.unwrap() {
+        Err(Failure::Error(why)) => assert!(why.contains("time budget"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    match ask(&vm, "nap_then_spin", json!({})).await.unwrap() {
         Err(Failure::Error(why)) => assert!(why.contains("time budget"), "{why}"),
         other => panic!("{other:?}"),
     }

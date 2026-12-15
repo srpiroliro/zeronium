@@ -640,37 +640,76 @@ fn v3(value: Value, what: &str) -> mlua::Result<V3> {
     }
 }
 
-fn material_of(options: &Table) -> mlua::Result<Material> {
-    material_over(Material::default(), options)
+#[derive(Clone, Copy)]
+enum GlassOverride {
+    Auto,
+    Value(f32),
 }
 
-fn material_over(mut m: Material, options: &Table) -> mlua::Result<Material> {
-    let number = |key: &str| options.raw_get::<Option<f32>>(key);
-    if let Some(v) = number("roughness")? {
-        m.roughness = v.clamp(0.02, 1.0);
+#[derive(Clone, Copy)]
+struct MaterialOverride {
+    roughness: Option<f32>,
+    metalness: Option<f32>,
+    glow: Option<f32>,
+    glass: Option<GlassOverride>,
+    ior: Option<f32>,
+    dispersion: Option<f32>,
+}
+
+impl MaterialOverride {
+    fn parse(options: &Table) -> mlua::Result<Self> {
+        let number = |key: &str| options.raw_get::<Option<f32>>(key);
+        let roughness = number("roughness")?.map(|v| v.clamp(0.02, 1.0));
+        let metalness = number("metal")?.map(|v| v.clamp(0.0, 1.0));
+        let glow = number("glow")?.map(|v| v.clamp(0.0, 8.0));
+        let glass = match options.raw_get::<Value>("glass")? {
+            Value::Boolean(true) => Some(GlassOverride::Auto),
+            Value::Integer(n) => Some(GlassOverride::Value((n as f32).clamp(0.0, 1.0))),
+            Value::Number(n) => Some(GlassOverride::Value((n as f32).clamp(0.0, 1.0))),
+            _ => None,
+        };
+        let ior = number("ior")?.map(|v| v.clamp(1.0, 3.0));
+        let dispersion = number("dispersion")?.map(|v| v.clamp(0.0, 1.0));
+        Ok(Self {
+            roughness,
+            metalness,
+            glow,
+            glass,
+            ior,
+            dispersion,
+        })
     }
-    if let Some(v) = number("metal")? {
-        m.metalness = v.clamp(0.0, 1.0);
-    }
-    if let Some(v) = number("glow")? {
-        m.glow = v.clamp(0.0, 8.0);
-    }
-    match options.raw_get::<Value>("glass")? {
-        Value::Boolean(true) => {
-            m.glass = 1.0;
-            m.roughness = m.roughness.min(0.08);
+
+    fn apply(self, mut m: Material) -> Material {
+        if let Some(v) = self.roughness {
+            m.roughness = v;
         }
-        Value::Integer(n) => m.glass = (n as f32).clamp(0.0, 1.0),
-        Value::Number(n) => m.glass = (n as f32).clamp(0.0, 1.0),
-        _ => {}
+        if let Some(v) = self.metalness {
+            m.metalness = v;
+        }
+        if let Some(v) = self.glow {
+            m.glow = v;
+        }
+        match self.glass {
+            Some(GlassOverride::Auto) => {
+                m.glass = 1.0;
+                m.roughness = m.roughness.min(0.08);
+            }
+            Some(GlassOverride::Value(v)) => m.glass = v,
+            None => {}
+        }
+        if let Some(v) = self.ior {
+            m.ior = v;
+        }
+        if let Some(v) = self.dispersion {
+            m.dispersion = v;
+        }
+        m
     }
-    if let Some(v) = number("ior")? {
-        m.ior = v.clamp(1.0, 3.0);
-    }
-    if let Some(v) = number("dispersion")? {
-        m.dispersion = v.clamp(0.0, 1.0);
-    }
-    Ok(m)
+}
+
+fn material_of(options: &Table) -> mlua::Result<Material> {
+    Ok(MaterialOverride::parse(options)?.apply(Material::default()))
 }
 
 fn texture_of(scene: &mut Scene, options: &Table) -> mlua::Result<Option<u32>> {
@@ -1160,10 +1199,16 @@ impl UserData for Scene {
                     normalize([n[0] / size[0], n[1] / size[1], n[2] / size[2]]),
                 )
             };
+            let material_override = MaterialOverride::parse(&o)?;
+            let materials: Vec<Material> = model
+                .materials
+                .iter()
+                .map(|m| material_override.apply(m.material))
+                .collect();
             let mut images: Vec<Option<u32>> = vec![None; model.images.len()];
             for tri in &model.triangles {
                 let source = &model.materials[tri.material];
-                s.material = material_over(source.material, &o)?;
+                s.material = materials[tri.material];
                 s.texture = texture.or_else(|| {
                     let image = source.texture.filter(|i| *i < images.len())?;
                     Some(*images[image].get_or_insert_with(|| {
