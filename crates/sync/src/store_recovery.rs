@@ -5,6 +5,7 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, OpenFlags};
 
 const KEEP_CORRUPT: usize = 3;
+const SYNC_QUICK_CHECK_MAX_BYTES: u64 = 32 * 1024 * 1024;
 const CHECK_MAX_BYTES: u64 = 1024 * 1024 * 1024;
 
 static CORRUPTION_SEEN: AtomicBool = AtomicBool::new(false);
@@ -44,13 +45,44 @@ pub struct Recovery {
     pub damaged_tables: Vec<String>,
 }
 
-pub(crate) fn damage(path: &Path) -> Option<String> {
+pub(crate) struct DamageCheck {
+    pub reason: Option<String>,
+    pub deferred_check: bool,
+}
+
+pub(crate) fn damage(path: &Path) -> DamageCheck {
     let marker = marker_path(path);
     let asked = marker.exists();
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    if !asked && size > CHECK_MAX_BYTES {
-        tracing::info!(size, "docs store: too large to check at open; skipped");
-        return None;
+    if !asked && size > SYNC_QUICK_CHECK_MAX_BYTES {
+        let probe = (|| -> Result<(), rusqlite::Error> {
+            let conn = Connection::open(path)?;
+            conn.busy_timeout(std::time::Duration::from_secs(5))?;
+            let _: i64 = conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))?;
+            Ok(())
+        })();
+        return match probe {
+            Ok(()) => {
+                if size > CHECK_MAX_BYTES {
+                    tracing::info!(size, "docs store: too large to check at open; skipped");
+                }
+                DamageCheck {
+                    reason: None,
+                    deferred_check: size <= CHECK_MAX_BYTES,
+                }
+            }
+            Err(err) if is_corruption(&err) => DamageCheck {
+                reason: Some(err.to_string()),
+                deferred_check: false,
+            },
+            Err(err) => {
+                tracing::warn!(%err, "docs store: couldn't probe large database at open");
+                DamageCheck {
+                    reason: None,
+                    deferred_check: size <= CHECK_MAX_BYTES,
+                }
+            }
+        };
     }
     let verdict = (|| -> Result<Option<String>, rusqlite::Error> {
         let conn = Connection::open(path)?;
@@ -73,7 +105,38 @@ pub(crate) fn damage(path: &Path) -> Option<String> {
     if found.is_none() && asked {
         let _ = std::fs::remove_file(&marker);
     }
-    found
+    DamageCheck {
+        reason: found,
+        deferred_check: false,
+    }
+}
+
+pub(crate) fn run_deferred_quick_check(conn: &Connection, path: &Path) -> bool {
+    let verdict = (|| -> Result<Option<String>, rusqlite::Error> {
+        let mut stmt = conn.prepare("PRAGMA quick_check(20)")?;
+        let lines: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<_, _>>()?;
+        Ok((lines != ["ok"]).then(|| lines.join("; ")))
+    })();
+    match verdict {
+        Ok(None) => true,
+        Ok(Some(reason)) => {
+            tracing::error!(%reason, path = %path.display(), "docs store: background quick_check found corruption");
+            CORRUPTION_SEEN.store(true, Ordering::SeqCst);
+            request_check(path);
+            true
+        }
+        Err(err) if is_corruption(&err) => {
+            note_error(&err);
+            request_check(path);
+            true
+        }
+        Err(err) => {
+            tracing::debug!(%err, "docs store: deferred quick_check yielded");
+            false
+        }
+    }
 }
 
 pub(crate) fn quarantine(path: &Path) -> std::io::Result<PathBuf> {

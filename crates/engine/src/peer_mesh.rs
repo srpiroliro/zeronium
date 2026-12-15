@@ -636,7 +636,7 @@ async fn run_doc_sync_stream(
     stream: PeerStream,
     stop: CancellationToken,
 ) {
-    let handle = match doc_host.open_for_peer_sync(&chat_id) {
+    let mut handle = match doc_host.open_for_peer_sync(&chat_id) {
         Ok(h) => h,
         Err(err) => {
             tracing::warn!(peer = %peer_id, chat = %chat_id, error = %err, "doc sync: open failed");
@@ -667,17 +667,12 @@ async fn run_doc_sync_stream(
         let Some(pvv) = peer_vv.as_mut() else {
             return Ok(());
         };
-        let doc = handle.doc_ref().doc();
-        let current = doc.oplog_vv();
+        let doc = handle.doc_ref();
+        let current = doc.doc().oplog_vv();
         if pvv.includes_vv(&current) {
             return Ok(());
         }
-        let delta = if pvv.is_empty() {
-            doc.export(loro::ExportMode::Snapshot)
-        } else {
-            doc.export(loro::ExportMode::updates(pvv))
-        };
-        let delta = match delta {
+        let delta = match doc.export_for_peer(pvv) {
             Ok(bytes) => bytes,
             Err(err) => {
                 tracing::warn!(error = ?err, "doc sync: loro export failed");
@@ -742,10 +737,27 @@ async fn run_doc_sync_stream(
                                 }
                                 let delta = &bytes[5 + vv_len..];
                                 if !delta.is_empty() {
-                                    if let Err(err) = handle.doc_ref().doc().import(delta) {
-                                        tracing::warn!(peer = %peer_id, chat = %chat_id, error = ?err, "doc sync: loro import failed");
-                                    } else {
-                                        handle.touch_access();
+                                    match handle.doc_ref().import_peer_bytes(delta) {
+                                        Ok(zeronium_doc::ImportPeerOutcome::Applied(_)) => {
+                                            handle.touch_access();
+                                        }
+                                        Ok(zeronium_doc::ImportPeerOutcome::Rebased(rebased)) => {
+                                            match doc_host.replace_rebased_doc(&chat_id, rebased) {
+                                                Ok(next) => {
+                                                    handle = next;
+                                                    changes = handle.subscribe_changes();
+                                                    let _ = *changes.borrow_and_update();
+                                                    handle.touch_access();
+                                                }
+                                                Err(err) => {
+                                                    tracing::warn!(peer = %peer_id, chat = %chat_id, error = %err, "doc sync: rebased doc swap failed");
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                        Err(err) => {
+                                            tracing::warn!(peer = %peer_id, chat = %chat_id, error = ?err, "doc sync: loro import failed");
+                                        }
                                     }
                                 }
                                 if push_if_ahead(&handle, &mut peer_vv, &mut tx).await.is_err() {

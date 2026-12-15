@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use base64::Engine as _;
@@ -249,6 +249,10 @@ pub struct TranscriptSnapshot {
     pub replay_baseline: Arc<zeronium_doc::TranscriptBaseline>,
 }
 
+const DIRTY_MESSAGES: u8 = 1 << 0;
+const DIRTY_QUEUE: u8 = 1 << 1;
+const DIRTY_COMMANDS: u8 = 1 << 2;
+
 pub struct ChatDocHandle {
     chat_id: String,
     device_id: String,
@@ -258,6 +262,7 @@ pub struct ChatDocHandle {
     transcript_history: Arc<Mutex<crate::transcript_history::TranscriptHistory>>,
     queue_tx: watch::Sender<Vec<QueuedMessage>>,
     changes: watch::Receiver<u64>,
+    dirty_roots: Arc<AtomicU8>,
     drain_lock: tokio::sync::Mutex<()>,
     command_drain_lock: tokio::sync::Mutex<()>,
     steered_rows: Mutex<Vec<String>>,
@@ -270,6 +275,12 @@ pub struct ChatDocHandle {
     writers: Arc<AtomicUsize>,
     pub(crate) persistence: Option<Arc<crate::chat_persistence::ChatPersistence>>,
     _sub: loro::Subscription,
+    #[cfg(test)]
+    queue_publishes: AtomicUsize,
+    #[cfg(test)]
+    command_drains: AtomicUsize,
+    #[cfg(test)]
+    queue_drains: AtomicUsize,
 }
 
 pub struct DocWriter {
@@ -421,7 +432,13 @@ impl ChatDocHandle {
         Ok(slot)
     }
 
+    fn take_dirty_roots(&self) -> u8 {
+        self.dirty_roots.swap(0, Ordering::AcqRel)
+    }
+
     fn publish_queue(&self) {
+        #[cfg(test)]
+        self.queue_publishes.fetch_add(1, Ordering::Relaxed);
         match self.doc.read_queue() {
             Ok(items) => {
                 self.queue_tx.send_if_modified(|slot| {
@@ -810,10 +827,8 @@ impl DocHost {
                         || self
                             .inner
                             .store
-                            .load_snapshot(&chat.id)
-                            .ok()
-                            .flatten()
-                            .is_some()
+                            .has_snapshot(&chat.id)
+                            .unwrap_or(false)
                     {
                         out.insert(chat.id);
                     }
@@ -899,16 +914,22 @@ impl DocHost {
             return Ok(handle.clone());
         }
         self.inner.document_loads.fetch_add(1, Ordering::Relaxed);
-        let stored = self.inner.store.load_snapshot_with_cursor(chat_id)?;
+        let stored = self
+            .inner
+            .store
+            .load_loro_doc_with_cursor(chat_id)
+            .map_err(|err| match err {
+                zeronium_sync::StoreError::Loro(e) => {
+                    EngineError::Other(format!("snapshot import failed: {e}"))
+                }
+                other => EngineError::Store(other),
+            })?;
         let mut snapshot_len = 0usize;
         let mut chat2_cursor = 0u64;
         let doc = match stored {
-            Some((bytes, cursor, _epoch)) => {
-                snapshot_len = bytes.len();
+            Some((raw, cursor, _epoch, bytes_len)) => {
+                snapshot_len = bytes_len;
                 chat2_cursor = cursor;
-                let raw = loro::LoroDoc::new();
-                raw.import(&bytes)
-                    .map_err(|e| EngineError::Other(format!("snapshot import failed: {e}")))?;
                 SessionDoc::from_doc(raw)
             }
             None => {
@@ -934,6 +955,9 @@ impl DocHost {
         let changed_persistence = persistence.clone();
 
         let (changed_tx, changed_rx) = watch::channel(0u64);
+        let (commands_tx, commands_rx) = watch::channel(0u64);
+        let dirty_roots = Arc::new(AtomicU8::new(0));
+        let dirty_roots_cb = dirty_roots.clone();
         let (messages_tx, _) = watch::channel(TranscriptSnapshot::default());
         let transcript_history = Arc::new(Mutex::new(
             crate::transcript_history::TranscriptHistory::default(),
@@ -942,15 +966,37 @@ impl DocHost {
         let watched = messages_tx.clone();
         let weak_doc = Arc::downgrade(&doc);
         let sub = doc.doc().subscribe_root(Arc::new(move |diff| {
-            if watched.receiver_count() > 0 {
-                if let Some(doc) = weak_doc.upgrade() {
-                    lock(&history).observe(doc.doc(), &diff);
+            let mut mask = 0u8;
+            for change in &diff.events {
+                match change.path.first() {
+                    Some((_, loro::Index::Key(root))) => match root.as_str() {
+                        "messages" => mask |= DIRTY_MESSAGES,
+                        "queue" => mask |= DIRTY_QUEUE,
+                        "commands" => mask |= DIRTY_COMMANDS,
+                        _ => {}
+                    },
+                    _ => mask |= DIRTY_MESSAGES | DIRTY_QUEUE | DIRTY_COMMANDS,
                 }
-            } else {
+            }
+            if mask != 0 {
+                dirty_roots_cb.fetch_or(mask, Ordering::AcqRel);
+            }
+            if mask & DIRTY_MESSAGES != 0 {
+                if watched.receiver_count() > 0 {
+                    if let Some(doc) = weak_doc.upgrade() {
+                        lock(&history).observe(doc.doc(), &diff);
+                    }
+                } else {
+                    *lock(&history) = Default::default();
+                }
+            } else if watched.receiver_count() == 0 {
                 *lock(&history) = Default::default();
             }
             if let Some(persistence) = &changed_persistence {
                 persistence.dirty(false);
+            }
+            if mask & DIRTY_COMMANDS != 0 {
+                commands_tx.send_modify(|v| *v = v.wrapping_add(1));
             }
             changed_tx.send_modify(|v| *v = v.wrapping_add(1));
         }));
@@ -968,6 +1014,7 @@ impl DocHost {
             transcript_history,
             queue_tx,
             changes: changed_rx.clone(),
+            dirty_roots,
             drain_lock: tokio::sync::Mutex::new(()),
             command_drain_lock: tokio::sync::Mutex::new(()),
             steered_rows: Mutex::new(Vec::new()),
@@ -980,15 +1027,63 @@ impl DocHost {
             writers: Arc::new(AtomicUsize::new(0)),
             persistence,
             _sub: sub,
+            #[cfg(test)]
+            queue_publishes: AtomicUsize::new(0),
+            #[cfg(test)]
+            command_drains: AtomicUsize::new(0),
+            #[cfg(test)]
+            queue_drains: AtomicUsize::new(0),
         });
         self.arm_existing_queue_edit_expiries(&handle);
 
         lock(&self.inner.handles).insert(chat_id.to_string(), handle.clone());
         drop(opening);
         self.refresh_connectivity();
-        self.spawn_worker(chat_task(self.clone(), Arc::downgrade(&handle), changed_rx));
+        self.spawn_worker(chat_task(
+            self.clone(),
+            Arc::downgrade(&handle),
+            changed_rx,
+            commands_rx,
+        ));
         self.evict_over_budget();
         Ok(handle)
+    }
+
+    pub(crate) fn replace_rebased_doc(
+        &self,
+        chat_id: &str,
+        rebased: SessionDoc,
+    ) -> Result<Arc<ChatDocHandle>, EngineError> {
+        let bytes = rebased.export_snapshot()?;
+        let old = lock(&self.inner.handles).remove(chat_id);
+        let cursor = old
+            .as_ref()
+            .and_then(|h| h.persistence.as_ref().map(|p| p.cursor()))
+            .unwrap_or(0);
+        self.inner.store.save_base_snapshot(
+            chat_id,
+            &bytes,
+            cursor,
+            crate::chat_persistence::CHAT2_DOC_EPOCH,
+        )?;
+        let fresh = self.open_local(chat_id)?;
+        if let Some(old) = old {
+            if old.messages_tx.receiver_count() > 0
+                && let Ok(entries) = fresh.doc.read_entries_shared()
+            {
+                let joined = zeronium_doc::join_continuation_shared(entries);
+                old.messages_tx.send_replace(TranscriptSnapshot {
+                    entries: Arc::new(joined),
+                    replay_baseline: Arc::default(),
+                });
+            }
+            if old.queue_tx.receiver_count() > 0
+                && let Ok(queue) = fresh.doc.read_queue()
+            {
+                old.queue_tx.send_replace(queue);
+            }
+        }
+        Ok(fresh)
     }
 
     pub fn spawn_transcript_salvage(&self, journals_dir: std::path::PathBuf) {
@@ -1005,9 +1100,13 @@ impl DocHost {
                     continue;
                 }
                 let journal = journals_dir.join(format!("{}.jsonl", chat.id));
-                let journaled = std::fs::metadata(&journal)
-                    .map(|m| m.len() > 0)
-                    .unwrap_or(false);
+                let journaled = tokio::task::spawn_blocking(move || {
+                    std::fs::metadata(&journal)
+                        .map(|m| m.len() > 0)
+                        .unwrap_or(false)
+                })
+                .await
+                .unwrap_or(false);
                 if !journaled {
                     continue;
                 }
@@ -1019,52 +1118,80 @@ impl DocHost {
     }
 
     async fn salvage_chat_transcript(&self, chat_id: &str) -> Result<(), String> {
-        let stored = self
-            .inner
-            .store
-            .load_snapshot_with_cursor(chat_id)
-            .map_err(|e| e.to_string())?;
-        if let Some((bytes, _, _epoch)) = &stored {
-            let raw = loro::LoroDoc::new();
-            raw.import(bytes).map_err(|e| e.to_string())?;
-            if !SessionDoc::from_doc(raw)
-                .read_entries()
-                .map_err(|e| e.to_string())?
-                .is_empty()
-            {
-                return Ok(());
-            }
-        }
         let rollback_id = format!("{chat_id}.pre-chat2");
-        let source = self
-            .inner
-            .store
-            .load_snapshot(&rollback_id)
-            .map_err(|e| e.to_string())?
+        let store = self.inner.store.clone();
+        let chat_id_owned = chat_id.to_owned();
+        let rollback_id_owned = rollback_id.clone();
+        let candidate = tokio::task::spawn_blocking(move || -> Result<Option<(Vec<u8>, Vec<SessionMessageEntry>)>, String> {
+            let has_rollback = store
+                .has_snapshot(&rollback_id_owned)
+                .map_err(|e| e.to_string())?;
+            let has_main = store
+                .has_snapshot(&chat_id_owned)
+                .map_err(|e| e.to_string())?;
+            let epoch = if has_main {
+                store
+                    .snapshot_epoch(&chat_id_owned)
+                    .map_err(|e| e.to_string())?
+            } else {
+                0
+            };
+            if !has_rollback && (!has_main || epoch >= crate::chat_persistence::CHAT2_DOC_EPOCH) {
+                return Ok(None);
+            }
+            let stored = if has_main {
+                store
+                    .load_snapshot_with_cursor(&chat_id_owned)
+                    .map_err(|e| e.to_string())?
+            } else {
+                None
+            };
+            if let Some((bytes, _, _epoch)) = &stored {
+                let raw = loro::LoroDoc::new();
+                raw.import(bytes).map_err(|e| e.to_string())?;
+                if raw.get_list("messages").len() > 0 {
+                    return Ok(None);
+                }
+            }
+            let source = if has_rollback {
+                store
+                    .load_snapshot(&rollback_id_owned)
+                    .map_err(|e| e.to_string())?
+            } else {
+                None
+            }
             .or_else(|| {
                 stored
                     .filter(|(_, _, epoch)| *epoch < crate::chat_persistence::CHAT2_DOC_EPOCH)
                     .map(|(bytes, _, _)| bytes)
             });
-        let Some(bytes) = source else { return Ok(()) };
-        let raw = loro::LoroDoc::new();
-        raw.import(&bytes).map_err(|e| e.to_string())?;
-        let fat = SessionDoc::from_doc(raw);
-        let rebuilt = zeronium_doc::rebuild::rebuild_thin_doc(&fat).map_err(|e| e.to_string())?;
-        let entries = rebuilt.doc.read_entries().map_err(|e| e.to_string())?;
-        if entries.is_empty() {
+            let Some(bytes) = source else {
+                return Ok(None);
+            };
+            let raw = loro::LoroDoc::new();
+            raw.import(&bytes).map_err(|e| e.to_string())?;
+            if raw.get_list("messages").len() == 0 {
+                return Ok(None);
+            }
+            let fat = SessionDoc::from_doc(raw);
+            let rebuilt =
+                zeronium_doc::rebuild::rebuild_thin_doc(&fat).map_err(|e| e.to_string())?;
+            let entries = rebuilt.doc.read_entries().map_err(|e| e.to_string())?;
+            if entries.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some((bytes, entries)))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        let Some((bytes, entries)) = candidate else {
             return Ok(());
-        }
+        };
         let handle = self.open(chat_id).map_err(|e| e.to_string())?;
-        if !handle
-            .doc()
-            .read_entries()
-            .map_err(|e| e.to_string())?
-            .is_empty()
-        {
+        if handle.doc().doc().get_list("messages").len() > 0 {
             return Ok(());
         }
-        if matches!(self.inner.store.load_snapshot(&rollback_id), Ok(None)) {
+        if !self.inner.store.has_snapshot(&rollback_id).unwrap_or(false) {
             let _ = self.inner.store.save_snapshot(&rollback_id, &bytes);
         }
         let _drain = handle.drain_lock.lock().await;
@@ -2023,6 +2150,8 @@ impl DocHost {
     }
 
     pub async fn drain_queue(&self, handle: &Arc<ChatDocHandle>) {
+        #[cfg(test)]
+        handle.queue_drains.fetch_add(1, Ordering::Relaxed);
         let Some(sessions) = self.sessions() else {
             return;
         };
@@ -2878,6 +3007,8 @@ impl DocHost {
     }
 
     async fn drain_command_kind(&self, handle: &Arc<ChatDocHandle>, controls_only: bool) {
+        #[cfg(test)]
+        handle.command_drains.fetch_add(1, Ordering::Relaxed);
         let Some(sessions) = self.sessions() else {
             return;
         };
@@ -4187,10 +4318,14 @@ mod queued_message_prompt_tests {
     }
 }
 
-async fn chat_task(host: DocHost, weak: Weak<ChatDocHandle>, mut changed_rx: watch::Receiver<u64>) {
+async fn chat_task(
+    host: DocHost,
+    weak: Weak<ChatDocHandle>,
+    mut changed_rx: watch::Receiver<u64>,
+    mut control_changes: watch::Receiver<u64>,
+) {
     let control_host = host.clone();
     let control_weak = weak.clone();
-    let mut control_changes = changed_rx.clone();
     host.spawn_worker(async move {
         loop {
             let Some(handle) = control_weak.upgrade() else {
@@ -4217,14 +4352,32 @@ async fn chat_task(host: DocHost, weak: Weak<ChatDocHandle>, mut changed_rx: wat
                     break;
                 }
                 let Some(handle) = weak.upgrade() else { break };
-                let publishing = handle.clone();
-                let published = tokio::task::spawn_blocking(move || {
-                    publishing.publish_messages_if_watched();
-                    publishing.publish_queue();
-                });
-                host.drain_commands(&handle).await;
-                host.drain_queue(&handle).await;
-                let _ = published.await;
+                let dirty = handle.take_dirty_roots();
+                let messages_dirty = dirty & DIRTY_MESSAGES != 0;
+                let queue_dirty = dirty & DIRTY_QUEUE != 0;
+                let commands_dirty = dirty & DIRTY_COMMANDS != 0;
+                let published = if messages_dirty || queue_dirty {
+                    let publishing = handle.clone();
+                    Some(tokio::task::spawn_blocking(move || {
+                        if messages_dirty {
+                            publishing.publish_messages_if_watched();
+                        }
+                        if queue_dirty {
+                            publishing.publish_queue();
+                        }
+                    }))
+                } else {
+                    None
+                };
+                if commands_dirty {
+                    host.drain_commands(&handle).await;
+                }
+                if queue_dirty {
+                    host.drain_queue(&handle).await;
+                }
+                if let Some(published) = published {
+                    let _ = published.await;
+                }
                 if save_deadline.is_none() {
                     save_deadline = Some(
                         tokio::time::Instant::now()
@@ -4441,6 +4594,232 @@ mod publication_eviction_tests {
         })
         .await
         .expect("the evicted chat's doc (and its read cache) is freed");
+        host.shutdown_workers().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn chats_for_remote_host_and_salvage_avoid_unnecessary_snapshot_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+        let ws = crate::workspace_host::WorkspaceHost::open(
+            store.clone(),
+            crate::workspace_host::WorkspaceHostConfig {
+                device_id: "local-dev".into(),
+                device_name: "Local".into(),
+                platform: "macos".into(),
+                org_id: "org".into(),
+                user_id: "user".into(),
+            },
+        )
+        .unwrap();
+        let now = chrono::Utc::now();
+        ws.import_chat_row(&zeronium_proto::Chat {
+            id: "remote-chat".into(),
+            device_id: "remote-dev".into(),
+            title: Some("Remote".into()),
+            archived: false,
+            cwd: None,
+            branch: None,
+            checkout_id: None,
+            source_context: None,
+            config: None,
+            last_message_preview: None,
+            last_message_at: None,
+            created_at: now,
+            harness_session_id: None,
+            harness_session_cwd: None,
+            harness_session_harness: None,
+            space_id: None,
+            parent_chat_id: None,
+            last_seen_at: None,
+            room_gen: Some(2),
+            child_kind: None,
+            sleep: None,
+        })
+        .unwrap();
+
+        // Save a base + delta for remote-chat; has_snapshot must NOT trigger delta merge!
+        let doc = SessionDoc::init("remote-chat").unwrap();
+        let vv = doc.doc().oplog_vv();
+        let base = store
+            .save_base_snapshot("remote-chat", &doc.export_snapshot().unwrap(), 1, 2)
+            .unwrap();
+        doc.push_message(&SessionMessageEntry {
+            id: "u1".into(),
+            role: MessageRole::User,
+            parts: vec![MessagePart::Text {
+                id: "t0".into(),
+                text: "hi".into(),
+            }],
+            created_at: 1,
+            device_id: "remote-dev".into(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        })
+        .unwrap();
+        let delta = doc.export(loro::ExportMode::updates(&vv)).unwrap();
+        assert!(store.append_snapshot_delta("remote-chat", base, &delta, 2).unwrap());
+
+        let host = DocHost::new(
+            store.clone(),
+            DocHostConfig {
+                device_id: "local-dev".into(),
+                default_harness: HarnessId::Mock,
+            },
+        );
+        host.set_workspace(ws);
+
+        let before_merges = store.delta_merges();
+        let remote = host.chats_for_remote_host("remote-dev");
+        assert_eq!(remote, vec!["remote-chat".to_string()]);
+        assert_eq!(
+            store.delta_merges(),
+            before_merges,
+            "chats_for_remote_host must use has_snapshot without merging snapshots"
+        );
+
+        // Salvage on an epoch-2 chat without `.pre-chat2` rollback must skip in O(1) without loading.
+        store
+            .save_snapshot_with_cursor("epoch2-no-rollback", b"not-even-loro", 0, 2)
+            .unwrap();
+        host.salvage_chat_transcript("epoch2-no-rollback")
+            .await
+            .expect("epoch >= 2 without rollback must skip before loading snapshot");
+
+        // Salvage WITH a `.pre-chat2` rollback still recovers into an empty epoch-2 chat.
+        let fat = SessionDoc::init("needs-salvage").unwrap();
+        fat.push_message(&SessionMessageEntry {
+            id: "orig-1".into(),
+            role: MessageRole::User,
+            parts: vec![MessagePart::Text {
+                id: "t0".into(),
+                text: "preserved".into(),
+            }],
+            created_at: 1,
+            device_id: "local-dev".into(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        })
+        .unwrap();
+        let empty = SessionDoc::init("needs-salvage").unwrap();
+        store
+            .save_snapshot_with_cursor("needs-salvage", &empty.export_snapshot().unwrap(), 0, 2)
+            .unwrap();
+        store
+            .save_snapshot("needs-salvage.pre-chat2", &fat.export_snapshot().unwrap())
+            .unwrap();
+        host.salvage_chat_transcript("needs-salvage").await.unwrap();
+        let salvaged_handle = host.open("needs-salvage").unwrap();
+        let entries = salvaged_handle.doc().read_entries().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, "orig-1");
+        drop(salvaged_handle);
+        host.shutdown_workers().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn chat_task_dirty_flags_skip_queue_and_commands_during_message_streaming() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+        let host = DocHost::new(
+            store,
+            DocHostConfig {
+                device_id: "host".into(),
+                default_harness: HarnessId::Mock,
+            },
+        );
+        let handle = host.open("stream-dirty").unwrap();
+        let _rx = handle.watch_messages();
+        // Let initial startup drains settle.
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        let q_pub_before = handle.queue_publishes.load(Ordering::Relaxed);
+        let q_drain_before = handle.queue_drains.load(Ordering::Relaxed);
+        let c_drain_before = handle.command_drains.load(Ordering::Relaxed);
+
+        let mut writer = zeronium_doc::SegmentWriter::begin(handle.doc(), "a1", "host", 1).unwrap();
+        let mut text = String::new();
+        for i in 0..8 {
+            text.push_str(&format!("chunk-{i} "));
+            writer
+                .sync(&[MessagePart::Text {
+                    id: "p0".into(),
+                    text: text.clone(),
+                }])
+                .unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        assert_eq!(
+            handle.queue_publishes.load(Ordering::Relaxed),
+            q_pub_before,
+            "streaming message appends must not publish queue"
+        );
+        assert_eq!(
+            handle.queue_drains.load(Ordering::Relaxed),
+            q_drain_before,
+            "streaming message appends must not drain queue"
+        );
+        assert_eq!(
+            handle.command_drains.load(Ordering::Relaxed),
+            c_drain_before,
+            "streaming message appends must not drain commands"
+        );
+
+        // Mutating queue triggers publish_queue + drain_queue, not drain_commands.
+        handle
+            .doc()
+            .push_queued(&QueuedMessage {
+                id: "q1".into(),
+                text: "queued".into(),
+                attachments: Vec::new(),
+                hold_for_turn_end: false,
+                issued_by: "host".into(),
+                issued_at: 2,
+                edited_at: None,
+                delivery_gate: None,
+                config: None,
+            })
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while handle.queue_publishes.load(Ordering::Relaxed) == q_pub_before
+                || handle.queue_drains.load(Ordering::Relaxed) == q_drain_before
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("queue edit must trigger queue publish and drain");
+        assert_eq!(
+            handle.command_drains.load(Ordering::Relaxed),
+            c_drain_before,
+            "queue edit must not drain commands"
+        );
+
+        // Mutating commands triggers command drain.
+        handle
+            .doc()
+            .queue_command(&SessionCommandEntry {
+                id: "cmd-1".into(),
+                payload: SessionCommandPayload::Interrupt {},
+                issued_by: "host".into(),
+                issued_at: 3,
+                based_on: None,
+                expires_at: None,
+                status: SessionCommandStatus::Pending,
+                resolution: None,
+            })
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while handle.command_drains.load(Ordering::Relaxed) == c_drain_before {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("command edit must trigger command drain");
+
+        drop(handle);
         host.shutdown_workers().await;
     }
 

@@ -21,6 +21,8 @@ pub enum StoreError {
     Sqlite(rusqlite::Error),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
+    #[error("loro: {0}")]
+    Loro(#[from] loro::LoroError),
 }
 
 impl From<rusqlite::Error> for StoreError {
@@ -121,6 +123,9 @@ const MIGRATIONS: &[&str] = &[
     "UPDATE sidecar_blobs
      SET rev = rev + 1, pending_rev = rev + 1
      WHERE pending_body IS NOT NULL AND pending_rev IS NULL;",
+    "CREATE INDEX IF NOT EXISTS snapshot_deltas_doc_base_seq ON snapshot_deltas(doc_id, base_saved_at, seq);
+     CREATE INDEX IF NOT EXISTS row_deltas_doc_base_seq ON row_deltas(doc_id, base_saved_at, seq);
+     CREATE INDEX IF NOT EXISTS sidecar_blobs_pending ON sidecar_blobs(pending_rev) WHERE pending_body IS NOT NULL AND pending_rev IS NOT NULL;",
 ];
 
 const STORE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -138,6 +143,17 @@ const MAINTENANCE_BUSY_TIMEOUT: Duration = Duration::from_millis(250);
 const MAINTENANCE_YIELD_BUSY_TIMEOUT: Duration = Duration::from_millis(50);
 const SLEEP_FLUSH_MAINTENANCE_WAIT: Duration = Duration::from_secs(5);
 const INCREMENTAL_VACUUM_PAGES: i64 = 256;
+
+fn configure_connection_pragmas(conn: &Connection) {
+    let cache_kib: i64 = if cfg!(target_os = "ios") {
+        -16_384
+    } else {
+        -32_768
+    };
+    let _ = conn.pragma_update(None, "cache_size", cache_kib);
+    let _ = conn.pragma_update(None, "temp_store", "MEMORY");
+    let _ = conn.pragma_update(None, "mmap_size", 67_108_864i64);
+}
 
 fn is_sqlite_busy(err: &rusqlite::Error) -> bool {
     matches!(
@@ -427,6 +443,7 @@ pub struct DocsStore {
     deltas_stopped: std::sync::atomic::AtomicBool,
     loaded: Mutex<std::collections::HashMap<String, LoadedBase>>,
     delta_merges: std::sync::atomic::AtomicU64,
+    deferred_check: std::sync::atomic::AtomicBool,
     path: PathBuf,
     recovery: Option<crate::store_recovery::Recovery>,
     sync_jobs_changed: tokio::sync::watch::Sender<u64>,
@@ -439,10 +456,14 @@ impl DocsStore {
         let data_dir = data_dir.as_ref();
         std::fs::create_dir_all(data_dir)?;
         let path = data_dir.join("docs.sqlite3");
-        let damaged = path
+        let check = path
             .exists()
-            .then(|| crate::store_recovery::damage(&path))
-            .flatten()
+            .then(|| crate::store_recovery::damage(&path));
+        let deferred_check = check
+            .as_ref()
+            .is_some_and(|c| c.reason.is_none() && c.deferred_check);
+        let damaged = check
+            .and_then(|c| c.reason)
             .map(|reason| -> Result<_, StoreError> {
                 tracing::error!(%reason, path = %path.display(), "docs store: damaged; rebuilding it");
                 Ok((reason, crate::store_recovery::quarantine(&path)?))
@@ -457,6 +478,7 @@ impl DocsStore {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT_BYTES)?;
+        configure_connection_pragmas(&conn);
         migrate(&mut conn)?;
         conn.busy_timeout(MAINTENANCE_BUSY_TIMEOUT)?;
         checkpoint_truncate(&conn, &path, "open");
@@ -475,6 +497,7 @@ impl DocsStore {
         snap_conn.busy_timeout(STORE_BUSY_TIMEOUT)?;
         snap_conn.pragma_update(None, "synchronous", "NORMAL")?;
         snap_conn.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT_BYTES)?;
+        configure_connection_pragmas(&snap_conn);
         Ok(Self {
             conn: TimedMutex::new(conn),
             snap_conn: TimedMutex::new(snap_conn),
@@ -493,6 +516,7 @@ impl DocsStore {
             deltas_stopped: std::sync::atomic::AtomicBool::new(false),
             loaded: Mutex::new(std::collections::HashMap::new()),
             delta_merges: std::sync::atomic::AtomicU64::new(0),
+            deferred_check: std::sync::atomic::AtomicBool::new(deferred_check),
             path,
             recovery,
             sync_jobs_changed: tokio::sync::watch::Sender::new(0),
@@ -1423,6 +1447,13 @@ impl DocsStore {
         store_blocking(|| self.load_snapshot_with_cursor_blocking(doc_id))
     }
 
+    pub fn load_loro_doc_with_cursor(
+        &self,
+        doc_id: &str,
+    ) -> Result<Option<(loro::LoroDoc, u64, u32, usize)>, StoreError> {
+        store_blocking(|| self.load_loro_doc_with_cursor_blocking(doc_id))
+    }
+
     pub fn snapshot_epoch(&self, doc_id: &str) -> Result<u32, StoreError> {
         store_blocking(|| {
             Ok(self
@@ -1444,7 +1475,10 @@ impl DocsStore {
         self.load_merged(doc_id)
     }
 
-    fn load_merged(&self, doc_id: &str) -> Result<Option<(Vec<u8>, u64, u32)>, StoreError> {
+    fn load_raw_with_deltas(
+        &self,
+        doc_id: &str,
+    ) -> Result<Option<(Vec<u8>, u64, u32, i64, Vec<Delta>)>, StoreError> {
         let mut conn = self.snap_conn();
         let read = conn.transaction()?;
         let row = read
@@ -1461,19 +1495,39 @@ impl DocsStore {
                 },
             )
             .optional()?;
-        let Some((bytes, cursor, epoch, saved_at)) = row else { return Ok(None) };
+        let Some((bytes, cursor, epoch, saved_at)) = row else {
+            return Ok(None);
+        };
         let deltas = load_deltas(&read, doc_id)?;
         read.commit()?;
-        drop(conn);
+        Ok(Some((bytes, cursor, epoch, saved_at, deltas)))
+    }
+
+    fn load_loro_doc_with_cursor_blocking(
+        &self,
+        doc_id: &str,
+    ) -> Result<Option<(loro::LoroDoc, u64, u32, usize)>, StoreError> {
+        let Some((bytes, cursor, epoch, saved_at, deltas)) = self.load_raw_with_deltas(doc_id)?
+        else {
+            return Ok(None);
+        };
         if deltas.is_empty() {
-            if let Ok(meta) = loro::LoroDoc::decode_import_blob_meta(&bytes, false) {
-                self.offer_base(doc_id, saved_at, epoch, meta.partial_end_vv, 0, 0, bytes.len());
-            }
-            return Ok(Some((bytes, cursor, epoch)));
+            let doc = loro::LoroDoc::new();
+            doc.import(&bytes)?;
+            self.offer_base(
+                doc_id,
+                saved_at,
+                epoch,
+                doc.oplog_vv(),
+                0,
+                0,
+                bytes.len(),
+            );
+            return Ok(Some((doc, cursor, epoch, bytes.len())));
         }
         self.delta_merges
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let merge = merge_deltas(doc_id, &bytes, &deltas);
+        let merge = merge_deltas_to_doc(doc_id, &bytes, &deltas);
         if let Some((at, kind)) = merge.stop {
             self.park_delta_tail(doc_id, &deltas[at..], kind)?;
         }
@@ -1482,9 +1536,67 @@ impl DocsStore {
             && deltas.iter().all(|delta| delta.base_saved_at == saved_at)
         {
             let delta_bytes = deltas.iter().map(|delta| delta.bytes.len()).sum();
+            self.offer_base(
+                doc_id,
+                saved_at,
+                epoch,
+                version.clone(),
+                deltas.len(),
+                delta_bytes,
+                bytes.len(),
+            );
+        }
+        match merge.doc {
+            Some(doc) => {
+                let last = &deltas[merge.applied - 1];
+                let cursor = if last.base_saved_at == saved_at {
+                    last.cursor
+                } else {
+                    cursor
+                };
+                Ok(Some((doc, cursor, epoch, bytes.len() + merge.applied_bytes)))
+            }
+            None => {
+                let doc = loro::LoroDoc::new();
+                doc.import(&bytes)?;
+                Ok(Some((doc, cursor, epoch, bytes.len())))
+            }
+        }
+    }
+
+    fn load_merged(&self, doc_id: &str) -> Result<Option<(Vec<u8>, u64, u32)>, StoreError> {
+        let Some((bytes, cursor, epoch, saved_at, deltas)) = self.load_raw_with_deltas(doc_id)?
+        else {
+            return Ok(None);
+        };
+        if deltas.is_empty() {
+            if let Ok(meta) = loro::LoroDoc::decode_import_blob_meta(&bytes, false) {
+                self.offer_base(doc_id, saved_at, epoch, meta.partial_end_vv, 0, 0, bytes.len());
+            }
+            return Ok(Some((bytes, cursor, epoch)));
+        }
+        self.delta_merges
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let merge = merge_deltas_to_doc(doc_id, &bytes, &deltas);
+        if let Some((at, kind)) = merge.stop {
+            self.park_delta_tail(doc_id, &deltas[at..], kind)?;
+        }
+        let exported = merge.doc.and_then(|doc| match doc.export(loro::ExportMode::Snapshot) {
+            Ok(exported) => Some(exported),
+            Err(error) => {
+                tracing::warn!(doc = doc_id, %error, "merged snapshot did not export; loading the base");
+                None
+            }
+        });
+        if exported.is_some()
+            && merge.stop.is_none()
+            && let Some(version) = &merge.version
+            && deltas.iter().all(|delta| delta.base_saved_at == saved_at)
+        {
+            let delta_bytes = deltas.iter().map(|delta| delta.bytes.len()).sum();
             self.offer_base(doc_id, saved_at, epoch, version.clone(), deltas.len(), delta_bytes, bytes.len());
         }
-        Ok(Some(match merge.merged {
+        Ok(Some(match exported {
             Some(merged) => {
                 let last = &deltas[merge.applied - 1];
                 let cursor = if last.base_saved_at == saved_at { last.cursor } else { cursor };
@@ -1727,6 +1839,15 @@ impl DocsStore {
             };
             on_enter();
             maintain_with(&conn, &self.path, || self.maintenance_should_yield());
+            if !self.maintenance_should_yield()
+                && self
+                    .deferred_check
+                    .swap(false, std::sync::atomic::Ordering::AcqRel)
+                && !crate::store_recovery::run_deferred_quick_check(&conn, &self.path)
+            {
+                self.deferred_check
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
             drop(conn);
             drop(guard);
         });
@@ -1868,15 +1989,22 @@ enum MergeStop {
     Undecodable,
 }
 
-struct Merge {
-    merged: Option<Vec<u8>>,
+struct MergeDoc {
+    doc: Option<loro::LoroDoc>,
     version: Option<loro::VersionVector>,
     applied: usize,
+    applied_bytes: usize,
     stop: Option<(usize, MergeStop)>,
 }
 
-fn merge_deltas(doc_id: &str, base: &[u8], deltas: &[Delta]) -> Merge {
-    let none = |stop| Merge { merged: None, version: None, applied: 0, stop };
+fn merge_deltas_to_doc(doc_id: &str, base: &[u8], deltas: &[Delta]) -> MergeDoc {
+    let none = |stop| MergeDoc {
+        doc: None,
+        version: None,
+        applied: 0,
+        applied_bytes: 0,
+        stop,
+    };
     let doc = loro::LoroDoc::new();
     if let Err(error) = doc.import(base) {
         tracing::warn!(doc = doc_id, %error, "snapshot base did not decode for its deltas; loading it alone");
@@ -1884,6 +2012,7 @@ fn merge_deltas(doc_id: &str, base: &[u8], deltas: &[Delta]) -> Merge {
     }
     let mut next_seq: std::collections::HashMap<i64, i64> = std::collections::HashMap::new();
     let mut applied = 0;
+    let mut applied_bytes = 0usize;
     let mut stop = None;
     for (i, delta) in deltas.iter().enumerate() {
         let expected = next_seq.entry(delta.base_saved_at).or_insert(1);
@@ -1895,6 +2024,7 @@ fn merge_deltas(doc_id: &str, base: &[u8], deltas: &[Delta]) -> Merge {
             Ok(status) if status.pending.is_none() => {
                 *expected += 1;
                 applied += 1;
+                applied_bytes += delta.bytes.len();
             }
             Ok(_) => {
                 stop = Some((i, MergeStop::Pending));
@@ -1927,12 +2057,13 @@ fn merge_deltas(doc_id: &str, base: &[u8], deltas: &[Delta]) -> Merge {
     } else {
         doc
     };
-    match doc.export(loro::ExportMode::Snapshot) {
-        Ok(bytes) => Merge { merged: Some(bytes), version: Some(doc.oplog_vv()), applied, stop },
-        Err(error) => {
-            tracing::warn!(doc = doc_id, %error, "merged snapshot did not export; loading the base");
-            none(stop)
-        }
+    let version = doc.oplog_vv();
+    MergeDoc {
+        doc: Some(doc),
+        version: Some(version),
+        applied,
+        applied_bytes,
+        stop,
     }
 }
 
@@ -3625,5 +3756,47 @@ mod maintenance_tests {
             after > 0,
             "expected bounded chunk to leave remaining free pages for later steps"
         );
+    }
+
+    #[test]
+    fn load_loro_doc_with_cursor_and_composite_indexes_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DocsStore::open(dir.path()).unwrap();
+
+        // Verify the 3 new composite/partial indexes exist.
+        let conn = store.conn();
+        for idx in [
+            "snapshot_deltas_doc_base_seq",
+            "row_deltas_doc_base_seq",
+            "sidecar_blobs_pending",
+        ] {
+            let exists: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name=?1)",
+                    params![idx],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(exists, "expected index {idx} to be created by migration");
+        }
+        drop(conn);
+
+        let doc = loro::LoroDoc::new();
+        doc.get_text("t").insert(0, "base").unwrap();
+        doc.commit();
+        let base_vv = doc.oplog_vv();
+        let base = store
+            .save_base_snapshot("chat", &doc.export(loro::ExportMode::Snapshot).unwrap(), 10, 2)
+            .unwrap();
+        doc.get_text("t").insert(4, " + delta").unwrap();
+        doc.commit();
+        let delta = doc.export(loro::ExportMode::updates(&base_vv)).unwrap();
+        assert!(store.append_snapshot_delta("chat", base, &delta, 15).unwrap());
+
+        let (loaded, cursor, epoch, bytes_len) =
+            store.load_loro_doc_with_cursor("chat").unwrap().unwrap();
+        assert_eq!(loaded.get_text("t").to_string(), "base + delta");
+        assert_eq!((cursor, epoch), (15, 2));
+        assert!(bytes_len > 0);
     }
 }

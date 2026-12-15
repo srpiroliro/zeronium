@@ -8,11 +8,19 @@ impl RegistryDoc {
     }
 
     pub(super) fn ordered_sidebar_pins(&self) -> Vec<(String, String)> {
-        let mut pins: Vec<_> = self
-            .overlay_rows(KIND_SIDEBAR_PINS)
+        let pin_rows = self.overlay_rows(KIND_SIDEBAR_PINS);
+        if pin_rows.is_empty() {
+            return Vec::new();
+        }
+        let locations: HashMap<String, RegistryRow> = self
+            .overlay_rows("sidebarLocations")
+            .into_iter()
+            .map(|r| (r.id.clone(), r))
+            .collect();
+        let mut pins: Vec<_> = pin_rows
             .into_iter()
             .filter_map(|row| {
-                if !self.sidebar_location_is_pinned(&row.id, &row) {
+                if !Self::sidebar_location_is_pinned_with(locations.get(&row.id), &row) {
                     return None;
                 }
                 let key = row.fields.get("orderKey")?.as_str()?;
