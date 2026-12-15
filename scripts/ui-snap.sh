@@ -127,7 +127,7 @@ add_preset() {
 	esac
 }
 
-for p in "${PRESETS[@]}"; do
+for p in ${PRESETS[@]+"${PRESETS[@]}"}; do
 	add_preset "$p"
 done
 
