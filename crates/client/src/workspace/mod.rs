@@ -1,7 +1,7 @@
 mod view;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use zeronium_doc::{RegistryDoc, WorkspaceState};
@@ -30,6 +30,10 @@ pub(crate) struct WorkspaceStore {
     snapshot: RwLock<Arc<WorkspaceSnapshot>>,
     recompute: Mutex<()>,
     revision: AtomicU64,
+    inputs_dirty: AtomicBool,
+    last_doc_gen: AtomicU64,
+    last_synced: AtomicBool,
+    next_time_change_ms: AtomicI64,
 }
 
 impl WorkspaceStore {
@@ -42,6 +46,10 @@ impl WorkspaceStore {
             snapshot: RwLock::new(Arc::new(WorkspaceSnapshot::default())),
             recompute: Mutex::new(()),
             revision: AtomicU64::new(0),
+            inputs_dirty: AtomicBool::new(true),
+            last_doc_gen: AtomicU64::new(u64::MAX),
+            last_synced: AtomicBool::new(false),
+            next_time_change_ms: AtomicI64::new(0),
         }
     }
 
@@ -55,13 +63,18 @@ impl WorkspaceStore {
     }
 
     pub(crate) fn state(&self) -> (Arc<WorkspaceState>, Option<SidebarPreferences>) {
+        let (state, prefs, _) = self.state_with_gen();
+        (state, prefs)
+    }
+
+    fn state_with_gen(&self) -> (Arc<WorkspaceState>, Option<SidebarPreferences>, u64) {
         let doc = lock(&self.doc);
         let generation = doc.generation();
         let mut cache = lock(&self.cache);
         if let Some(cached) = cache.as_ref()
             && cached.generation == generation
         {
-            return (cached.state.clone(), cached.prefs.clone());
+            return (cached.state.clone(), cached.prefs.clone(), generation);
         }
         let state = Arc::new(doc.read_all().unwrap_or_else(|err| {
             tracing::warn!(error = %err, "registry read failed");
@@ -78,7 +91,7 @@ impl WorkspaceStore {
             state: state.clone(),
             prefs: prefs.clone(),
         });
-        (state, prefs)
+        (state, prefs, generation)
     }
 
     pub(crate) fn chat(&self, chat_id: &str) -> Option<zeronium_proto::Chat> {
@@ -92,11 +105,36 @@ impl WorkspaceStore {
 
     pub(crate) fn set_presence(&self, device_id: &str, at_ms: i64) {
         lock(&self.presence).insert(device_id.to_owned(), at_ms);
+        self.inputs_dirty.store(true, Ordering::Release);
     }
 
     #[allow(dead_code)]
     pub(crate) fn replace_presence(&self, presence: HashMap<String, i64>) {
-        *lock(&self.presence) = presence;
+        let mut guard = lock(&self.presence);
+        if *guard != presence {
+            *guard = presence;
+            self.inputs_dirty.store(true, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn adopt_presence(
+        &self,
+        presence: HashMap<String, i64>,
+        now_ms: i64,
+    ) -> (bool, Vec<String>) {
+        let mut current = lock(&self.presence);
+        if *current == presence {
+            return (false, Vec::new());
+        }
+        let fresh = |at: i64| now_ms - at < crate::connectivity::PRESENCE_FRESH_MS;
+        let back: Vec<String> = presence
+            .iter()
+            .filter(|(device, at)| fresh(**at) && !current.get(*device).is_some_and(|b| fresh(*b)))
+            .map(|(device, _)| device.clone())
+            .collect();
+        *current = presence;
+        self.inputs_dirty.store(true, Ordering::Release);
+        (true, back)
     }
 
     pub(crate) fn presence(&self) -> HashMap<String, i64> {
@@ -112,6 +150,22 @@ impl WorkspaceStore {
                 && s.checkout_id == status.checkout_id)
         });
         all.push(status);
+        self.inputs_dirty.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn mark_dirty(&self) {
+        self.inputs_dirty.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn needs_recompute(&self, now_ms: i64, synced: bool) -> bool {
+        if self.inputs_dirty.load(Ordering::Acquire)
+            || self.revision.load(Ordering::Acquire) == 0
+            || self.last_synced.load(Ordering::Acquire) != synced
+            || now_ms >= self.next_time_change_ms.load(Ordering::Acquire)
+        {
+            return true;
+        }
+        lock(&self.doc).generation() != self.last_doc_gen.load(Ordering::Acquire)
     }
 
     pub(crate) fn snapshot(&self) -> Arc<WorkspaceSnapshot> {
@@ -125,7 +179,8 @@ impl WorkspaceStore {
         synced: bool,
     ) -> Option<u64> {
         let _serial = lock(&self.recompute);
-        let (state, prefs) = self.state();
+        self.inputs_dirty.store(false, Ordering::Release);
+        let (state, prefs, doc_gen) = self.state_with_gen();
         let presence = self.presence();
         let change_requests = lock(&self.change_requests).clone();
         let previous = self.snapshot();
@@ -142,6 +197,10 @@ impl WorkspaceStore {
                 previous: Some(&previous),
             },
         );
+        self.last_doc_gen.store(doc_gen, Ordering::Release);
+        self.last_synced.store(synced, Ordering::Release);
+        self.next_time_change_ms
+            .store(next.next_time_change_ms(), Ordering::Release);
         if previous.revision > 0 && next.content_hash() == previous.content_hash() {
             return None;
         }

@@ -1,6 +1,7 @@
 mod color;
 mod keys;
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
@@ -232,7 +233,36 @@ impl zc::TerminalSink for Sink {
     }
 }
 
-fn resolve_fg(cell: &CellSnapshot, fg: CellColor, bg: CellColor, dark: bool) -> u32 {
+#[derive(Default)]
+struct ContrastCache {
+    last: (u32, u32, u32),
+    has_last: bool,
+    map: HashMap<(u32, u32), u32>,
+}
+
+impl ContrastCache {
+    #[inline]
+    fn ensure(&mut self, fg: u32, bg: u32) -> u32 {
+        if self.has_last && self.last.0 == fg && self.last.1 == bg {
+            return self.last.2;
+        }
+        let out = *self
+            .map
+            .entry((fg, bg))
+            .or_insert_with(|| color::ensure_contrast(fg, bg, color::MIN_CONTRAST));
+        self.last = (fg, bg, out);
+        self.has_last = true;
+        out
+    }
+}
+
+fn resolve_fg(
+    cell: &CellSnapshot,
+    fg: CellColor,
+    bg: CellColor,
+    dark: bool,
+    cache: &mut ContrastCache,
+) -> u32 {
     let alpha = if cell.dim { 0xa0 } else { 0xff };
     let back = color::rgb(bg, dark).unwrap_or(if dark {
         color::BG_DARK
@@ -249,41 +279,25 @@ fn resolve_fg(cell: &CellSnapshot, fg: CellColor, bg: CellColor, dark: bool) -> 
             };
             color::rgba(base, alpha)
         }
-        Some(rgb) => color::rgba(
-            color::ensure_contrast(rgb, back, color::MIN_CONTRAST),
-            alpha,
-        ),
+        Some(rgb) => color::rgba(cache.ensure(rgb, back), alpha),
     }
 }
 
-fn runs(cells: &[CellSnapshot], dark: bool) -> TerminalLine {
+fn runs(cells: &[CellSnapshot], dark: bool, cache: &mut ContrastCache) -> TerminalLine {
     let mut out: Vec<TerminalRun> = Vec::new();
     for (col, cell) in cells.iter().enumerate() {
         if cell.wide_spacer {
             continue;
         }
-        let (fg, bg) = cell.display_colors();
-        let run = TerminalRun {
-            col: col as u16,
-            cells: if cell.wide { 2 } else { 1 },
-            text: if cell.ch == '\0' {
-                " ".into()
-            } else {
-                cell.ch.to_string()
-            },
-            fg: resolve_fg(cell, fg, bg, dark),
-            bg: color::rgb(bg, dark).map_or(0, |rgb| color::rgba(rgb, 0xff)),
-            bold: cell.bold,
-            italic: cell.italic,
-            underline: cell.underline,
-            wide: cell.wide,
-            selected: cell.selected,
-            predicted: cell.predicted,
-        };
-        if let Some(last) = out.last_mut()
-            && !run.wide
+        let (fg_color, bg_color) = cell.display_colors();
+        let fg = resolve_fg(cell, fg_color, bg_color, dark, cache);
+        let bg = color::rgb(bg_color, dark).map_or(0, |rgb| color::rgba(rgb, 0xff));
+        let ch = if cell.ch == '\0' { ' ' } else { cell.ch };
+        let col_u16 = col as u16;
+        if !cell.wide
+            && let Some(last) = out.last_mut()
             && !last.wide
-            && last.col + last.cells == run.col
+            && last.col + last.cells == col_u16
             && (
                 last.fg,
                 last.bg,
@@ -293,20 +307,34 @@ fn runs(cells: &[CellSnapshot], dark: bool) -> TerminalLine {
                 last.selected,
                 last.predicted,
             ) == (
-                run.fg,
-                run.bg,
-                run.bold,
-                run.italic,
-                run.underline,
-                run.selected,
-                run.predicted,
+                fg,
+                bg,
+                cell.bold,
+                cell.italic,
+                cell.underline,
+                cell.selected,
+                cell.predicted,
             )
         {
-            last.text.push_str(&run.text);
+            last.text.push(ch);
             last.cells += 1;
             continue;
         }
-        out.push(run);
+        let mut text = String::with_capacity(if cell.wide { ch.len_utf8() } else { 16 });
+        text.push(ch);
+        out.push(TerminalRun {
+            col: col_u16,
+            cells: if cell.wide { 2 } else { 1 },
+            text,
+            fg,
+            bg,
+            bold: cell.bold,
+            italic: cell.italic,
+            underline: cell.underline,
+            wide: cell.wide,
+            selected: cell.selected,
+            predicted: cell.predicted,
+        });
     }
     while out
         .last()
@@ -452,15 +480,19 @@ impl TerminalSession {
             s.scroll_frac.clamp(0.0, 1.0)
         };
         let (shape, blinks) = s.emu.cursor_style();
+        let mut contrast_cache = ContrastCache::default();
         TerminalFrame {
             revision: self.revision.load(Ordering::Acquire),
             cols: s.emu.cols() as u16,
             rows: s.emu.rows() as u16,
-            lines: lines.iter().map(|cells| runs(cells, dark)).collect(),
+            lines: lines
+                .iter()
+                .map(|cells| runs(cells, dark, &mut contrast_cache))
+                .collect(),
             above: (scroll_frac > 0.0)
                 .then(|| s.emu.line_above())
                 .flatten()
-                .map(|cells| runs(&cells, dark)),
+                .map(|cells| runs(&cells, dark, &mut contrast_cache)),
             scroll_frac,
             cursor: cursor.map(|c| TerminalCursor {
                 row: c.row as u16,
@@ -729,7 +761,8 @@ mod tests {
     fn rows_become_styled_runs() {
         let mut e = Emulator::new(40, 3);
         e.feed(b"\x1b[31mred\x1b[0m plain \x1b[1;44mbold\x1b[0m   ");
-        let line = runs(&e.lines()[0], true);
+        let mut cache = ContrastCache::default();
+        let line = runs(&e.lines()[0], true, &mut cache);
         let texts: Vec<&str> = line.runs.iter().map(|r| r.text.as_str()).collect();
         assert_eq!(texts, ["red", " plain ", "bold"], "trailing blanks dropped");
         assert_eq!(line.runs[0].fg, 0xf87171ff);
@@ -743,9 +776,36 @@ mod tests {
         e.feed("a宽b".as_bytes());
         let mut cells = e.lines()[0].clone();
         cells[3].predicted = true;
-        let line = runs(&cells, true);
+        let mut cache = ContrastCache::default();
+        let line = runs(&cells, true, &mut cache);
         assert_eq!(line.runs[1].text, "宽");
         assert!(line.runs[1].wide && line.runs[1].cells == 2);
         assert!(line.runs[2].predicted && line.runs[2].col == 3);
+    }
+
+    #[test]
+    fn contrast_cache_matches_direct_ensure_contrast_across_colors() {
+        let mut cache = ContrastCache::default();
+        let mut e = Emulator::new(80, 2);
+        e.feed(b"\x1b[38;2;0;0;128mnavy text\x1b[38;2;20;20;20;48;2;10;10;10mdim on dark\x1b[0m \x1b[2;32mfaint green\x1b[0m");
+        for dark in [true, false] {
+            let cells = e.lines()[0].clone();
+            let cached_line = runs(&cells, dark, &mut cache);
+            let mut fresh = ContrastCache::default();
+            let direct_line = runs(&cells, dark, &mut fresh);
+            assert_eq!(cached_line, direct_line);
+            for (fg, bg) in [
+                (0x000080, color::BG_DARK),
+                (0x141414, 0x0a0a0a),
+                (0xf87171, color::BG_DARK),
+                (0xdc2626, color::BG_LIGHT),
+                (0xeeeeee, color::BG_LIGHT),
+            ] {
+                assert_eq!(
+                    cache.ensure(fg, bg),
+                    color::ensure_contrast(fg, bg, color::MIN_CONTRAST)
+                );
+            }
+        }
     }
 }

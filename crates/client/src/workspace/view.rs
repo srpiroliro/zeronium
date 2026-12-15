@@ -4,11 +4,11 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use zeronium_doc::WorkspaceState;
-use zeronium_proto::view::{attention_rank, display_status, representative_space};
+use zeronium_proto::view::{SESSION_STALE_MS, attention_rank, display_status, session_expires};
 use zeronium_proto::{
     ChangeRequestState, ChangeRequestSummary, Chat, ChatIndicator, CheckoutChangeRequestStatus,
-    Device, Session, SidebarPreferences, SleepState, Space, TruchetTile, WaitingKind,
-    project_truchet_tile,
+    Device, ReasoningLevel, Session, SidebarPreferences, SleepState, Space, TruchetTile,
+    WaitingKind, project_truchet_tile,
 };
 
 use crate::catalog;
@@ -30,6 +30,31 @@ pub fn relative_time_label(at_ms: i64, now_ms: i64) -> String {
         60..3_600 => format!("{}m", secs / 60),
         3_600..86_400 => format!("{}h", secs / 3_600),
         _ => format!("{}d", secs / 86_400),
+    }
+}
+
+pub(crate) fn next_relative_time_change_ms(at_ms: i64, now_ms: i64) -> i64 {
+    let secs = (now_ms - at_ms).max(0) / 1000;
+    let delta_ms = match secs {
+        0..60 => 60_000,
+        60..3_600 => (secs / 60 + 1).saturating_mul(60_000),
+        3_600..86_400 => (secs / 3_600 + 1).saturating_mul(3_600_000),
+        _ => (secs / 86_400 + 1).saturating_mul(86_400_000),
+    };
+    at_ms.saturating_add(delta_ms)
+}
+
+fn reasoning_str(level: ReasoningLevel) -> &'static str {
+    match level {
+        ReasoningLevel::Minimal => "minimal",
+        ReasoningLevel::Low => "low",
+        ReasoningLevel::Medium => "medium",
+        ReasoningLevel::High => "high",
+        ReasoningLevel::XHigh => "xhigh",
+        ReasoningLevel::Max => "max",
+        ReasoningLevel::Ultra => "ultra",
+        ReasoningLevel::Ultracode => "ultracode",
+        ReasoningLevel::Ultrathink => "ultrathink",
     }
 }
 
@@ -168,6 +193,7 @@ pub struct WorkspaceSnapshot {
     pub sessions: HashMap<String, Arc<SessionRow>>,
     children: HashMap<String, Vec<Arc<SessionRow>>>,
     content_hash: u64,
+    next_time_change_ms: i64,
 }
 
 impl WorkspaceSnapshot {
@@ -197,6 +223,10 @@ impl WorkspaceSnapshot {
 
     pub(crate) fn content_hash(&self) -> u64 {
         self.content_hash
+    }
+
+    pub(crate) fn next_time_change_ms(&self) -> i64 {
+        self.next_time_change_ms
     }
 
     pub fn search(&self, query: &str, limit: usize) -> Vec<SearchHit> {
@@ -307,6 +337,7 @@ fn sort_recency(rows: &mut [&Chat]) {
     rows.sort_by(|a, b| sort_key(b).cmp(&sort_key(a)).then_with(|| a.id.cmp(&b.id)));
 }
 
+#[allow(dead_code)]
 pub(crate) fn change_request_for_chat<'a>(
     chat: &Chat,
     statuses: &'a [CheckoutChangeRequestStatus],
@@ -373,10 +404,11 @@ fn hash_row(row: &SessionRow) -> u64 {
 }
 
 struct RowContext<'a> {
-    all_spaces: &'a [Space],
     spaces: HashMap<&'a str, &'a Space>,
+    space_looks: HashMap<&'a str, (u32, TruchetTile)>,
     devices: HashMap<&'a str, &'a Device>,
     sessions: HashMap<&'a str, &'a Session>,
+    change_requests: HashMap<(&'a str, &'a str, &'a str, &'a str), &'a CheckoutChangeRequestStatus>,
     pinned: HashSet<&'a str>,
     section_of: HashMap<&'a str, &'a str>,
     asking_under: HashSet<&'a str>,
@@ -436,33 +468,44 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
     let project = chat
         .space_id
         .as_deref()
-        .and_then(|id| rc.spaces.get(id))
+        .and_then(|id| rc.spaces.get(id).copied())
         .map(|space| {
-            let rep = representative_space(rc.all_spaces, space);
+            let (color_index, tile) = rc.space_looks[space.id.as_str()];
             ProjectRef {
                 id: space.id.clone(),
                 name: space.display_name().to_owned(),
-                color_index: project_color_index(&rep.path),
-                tile: project_truchet_tile(space, rep),
+                color_index,
+                tile,
             }
         });
     let device = rc.devices.get(chat.device_id.as_str());
     let config = chat.config.as_ref();
-    let harness = config.and_then(|c| {
-        serde_json::to_value(c.harness)
-            .ok()?
-            .as_str()
-            .map(str::to_owned)
-    });
+    let harness = config.map(|c| c.harness.as_str().to_owned());
     let model = config.and_then(|c| c.model.clone());
     let reasoning = config
         .and_then(|c| c.reasoning)
-        .and_then(|r| serde_json::to_value(r).ok()?.as_str().map(str::to_owned));
+        .map(|r| reasoning_str(r).to_owned());
     let title = chat
         .title
         .as_deref()
         .map(str::trim)
         .filter(|t| !t.is_empty());
+    let pull_request = chat.source_context.as_ref().and_then(|source| {
+        let branch = source.branch.trim();
+        if branch.is_empty() || source.checkout_id.is_empty() {
+            return None;
+        }
+        rc.change_requests
+            .get(&(
+                chat.device_id.as_str(),
+                source.repo_root.as_str(),
+                branch,
+                source.checkout_id.as_str(),
+            ))
+            .and_then(|status| status.change_request.as_ref())
+            .cloned()
+    });
+    let last_activity_ms = sort_key(chat).timestamp_millis();
     let mut row = SessionRow {
         id: chat.id.clone(),
         revision: 0,
@@ -496,14 +539,14 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
         indicator,
         host_indicator,
         working_since_ms,
-        last_activity_ms: sort_key(chat).timestamp_millis(),
-        time_label: relative_time_label(sort_key(chat).timestamp_millis(), now_ms),
+        last_activity_ms,
+        time_label: relative_time_label(last_activity_ms, now_ms),
         created_at_ms: chat.created_at.timestamp_millis(),
         unseen: zeronium_proto::view::has_unseen_activity(chat, session),
         archived: chat.archived,
         pinned: rc.pinned.contains(chat.id.as_str()),
         section_id: rc.section_of.get(chat.id.as_str()).map(|s| (*s).to_owned()),
-        pull_request: change_request_for_chat(chat, cx.change_requests).cloned(),
+        pull_request,
         send_state,
         parent_chat_id: chat.parent_chat_id.clone(),
         delegated: chat.child_kind == Some(zeronium_proto::ChildKind::Subagent),
@@ -539,38 +582,104 @@ pub(crate) fn derive(
             section_of.entry(id.as_str()).or_insert(section.id.as_str());
         }
     }
-    let rc = RowContext {
-        all_spaces: &state.spaces,
-        spaces: state.spaces.iter().map(|s| (s.id.as_str(), s)).collect(),
-        devices: state.devices.iter().map(|d| (d.id.as_str(), d)).collect(),
-        sessions: state
-            .sessions
-            .iter()
-            .map(|s| (s.chat_id.as_str(), s))
-            .collect(),
-        pinned: pinned_order.iter().map(String::as_str).collect(),
-        section_of,
-        asking_under: HashSet::new(),
-    };
-    let rc = RowContext {
-        asking_under: state
-            .chats
-            .iter()
-            .filter(|c| c.child_kind == Some(zeronium_proto::ChildKind::Subagent) && !c.archived)
-            .filter(|c| {
-                let session = rc.sessions.get(c.id.as_str()).copied();
-                zeronium_proto::view::native_display_status(c, session, cx.now) == ChatIndicator::AwaitingInput
-            })
-            .filter_map(|c| c.parent_chat_id.as_deref())
-            .collect(),
-        ..rc
-    };
-
-    let rows: HashMap<String, Arc<SessionRow>> = state
+    let mut repo_representatives: HashMap<&str, &Space> = HashMap::new();
+    for space in &state.spaces {
+        if let Some(repo_id) = space.repository_id.as_deref() {
+            repo_representatives
+                .entry(repo_id)
+                .and_modify(|best| {
+                    if (space.created_at, space.id.as_str()) < (best.created_at, best.id.as_str()) {
+                        *best = space;
+                    }
+                })
+                .or_insert(space);
+        }
+    }
+    let space_looks: HashMap<&str, (u32, TruchetTile)> = state
+        .spaces
+        .iter()
+        .map(|space| {
+            let rep = space
+                .repository_id
+                .as_deref()
+                .and_then(|repo_id| repo_representatives.get(repo_id).copied())
+                .unwrap_or(space);
+            (
+                space.id.as_str(),
+                (project_color_index(&rep.path), project_truchet_tile(space, rep)),
+            )
+        })
+        .collect();
+    let mut change_requests: HashMap<(&str, &str, &str, &str), &CheckoutChangeRequestStatus> =
+        HashMap::with_capacity(cx.change_requests.len());
+    for status in cx.change_requests {
+        if !status.checkout_id.is_empty() {
+            change_requests
+                .entry((
+                    status.device_id.as_str(),
+                    status.cwd.as_str(),
+                    status.branch.as_str(),
+                    status.checkout_id.as_str(),
+                ))
+                .or_insert(status);
+        }
+    }
+    let sessions_map: HashMap<&str, &Session> = state
+        .sessions
+        .iter()
+        .map(|s| (s.chat_id.as_str(), s))
+        .collect();
+    let asking_under: HashSet<&str> = state
         .chats
         .iter()
-        .map(|chat| (chat.id.clone(), build_row(chat, &rc, cx)))
+        .filter(|c| c.child_kind == Some(zeronium_proto::ChildKind::Subagent) && !c.archived)
+        .filter(|c| {
+            let session = sessions_map.get(c.id.as_str()).copied();
+            zeronium_proto::view::native_display_status(c, session, cx.now)
+                == ChatIndicator::AwaitingInput
+        })
+        .filter_map(|c| c.parent_chat_id.as_deref())
         .collect();
+    let rc = RowContext {
+        spaces: state.spaces.iter().map(|s| (s.id.as_str(), s)).collect(),
+        space_looks,
+        devices: state.devices.iter().map(|d| (d.id.as_str(), d)).collect(),
+        sessions: sessions_map,
+        change_requests,
+        pinned: pinned_order.iter().map(String::as_str).collect(),
+        section_of,
+        asking_under,
+    };
+
+    let mut next_time_change_ms = i64::MAX;
+    for (device_id, &at_ms) in cx.presence {
+        if device_id != cx.self_device_id && now_ms - at_ms < PRESENCE_FRESH_MS {
+            next_time_change_ms = next_time_change_ms.min(at_ms.saturating_add(PRESENCE_FRESH_MS));
+        }
+    }
+    for session in &state.sessions {
+        if session_expires(session) {
+            let updated_ms = session.updated_at.timestamp_millis();
+            if now_ms - updated_ms <= SESSION_STALE_MS {
+                next_time_change_ms = next_time_change_ms.min(
+                    updated_ms
+                        .saturating_add(SESSION_STALE_MS)
+                        .saturating_add(1),
+                );
+            }
+        }
+    }
+
+    let mut rows: HashMap<String, Arc<SessionRow>> = HashMap::with_capacity(state.chats.len());
+    for chat in &state.chats {
+        let built = build_row(chat, &rc, cx);
+        next_time_change_ms = next_time_change_ms
+            .min(next_relative_time_change_ms(built.last_activity_ms, now_ms));
+        if let Some(until_ms) = built.sleep_until_ms {
+            next_time_change_ms = next_time_change_ms.min(until_ms);
+        }
+        rows.insert(chat.id.clone(), built);
+    }
 
     let mut active: Vec<&Chat> = state
         .chats
@@ -616,6 +725,30 @@ pub(crate) fn derive(
         .map(|c| row(c))
         .collect();
 
+    let mut sessions_by_space: HashMap<&str, Vec<Arc<SessionRow>>> = HashMap::new();
+    let mut projectless: Vec<Arc<SessionRow>> = Vec::new();
+    let mut pull_requests = PullRequestGroups::default();
+    let mut device_session_counts: HashMap<&str, u32> = HashMap::new();
+    for chat in &active {
+        let r = row(chat);
+        *device_session_counts
+            .entry(chat.device_id.as_str())
+            .or_insert(0) += 1;
+        match chat.space_id.as_deref() {
+            Some(space_id) => sessions_by_space
+                .entry(space_id)
+                .or_default()
+                .push(r.clone()),
+            None => projectless.push(r.clone()),
+        }
+        match r.pull_request.as_ref().map(|pr| pr.state) {
+            Some(ChangeRequestState::Open) => pull_requests.open.push(r),
+            Some(ChangeRequestState::Merged) => pull_requests.merged.push(r),
+            Some(ChangeRequestState::Closed) => pull_requests.closed.push(r),
+            None => {}
+        }
+    }
+
     let mut spaces: Vec<&Space> = state.spaces.iter().collect();
     spaces.sort_by(|a, b| {
         a.created_at
@@ -625,34 +758,43 @@ pub(crate) fn derive(
     // One environment per project: every space is a project of its own, never merged with
     // clones on other devices. A name shared with a space on another device carries the
     // device, so both stay listed and tell apart.
-    let names: Vec<(String, &str)> = state
-        .spaces
-        .iter()
-        .map(|s| (s.display_name().to_lowercase(), s.device_id.as_str()))
-        .collect();
+    enum NameOwners<'a> {
+        One(&'a str),
+        Multiple,
+    }
+    let mut name_owners: HashMap<String, NameOwners<'_>> = HashMap::with_capacity(state.spaces.len());
+    for space in &state.spaces {
+        let lowered = space.display_name().to_lowercase();
+        name_owners
+            .entry(lowered)
+            .and_modify(|owner| {
+                if let NameOwners::One(dev) = *owner
+                    && dev != space.device_id.as_str()
+                {
+                    *owner = NameOwners::Multiple;
+                }
+            })
+            .or_insert(NameOwners::One(space.device_id.as_str()));
+    }
     let projects: Vec<ProjectView> = spaces
         .iter()
         .map(|space| {
-            let sessions: Vec<Arc<SessionRow>> = active
-                .iter()
-                .filter(|c| c.space_id.as_deref() == Some(space.id.as_str()))
-                .map(|c| row(c))
-                .collect();
+            let sessions = sessions_by_space
+                .remove(space.id.as_str())
+                .unwrap_or_default();
             let indicator = sessions
                 .iter()
                 .map(|r| r.indicator)
                 .min_by_key(|i| attention_rank(*i))
                 .unwrap_or(ChatIndicator::Idle);
-            let representative = representative_space(&state.spaces, space);
+            let (color_index, tile) = rc.space_looks[space.id.as_str()];
             let device_name = rc
                 .devices
                 .get(space.device_id.as_str())
                 .and_then(|d| device_display_name(d));
             let name = space.display_name();
             let lowered = name.to_lowercase();
-            let twin_elsewhere = names
-                .iter()
-                .any(|(other, device)| *other == lowered && *device != space.device_id);
+            let twin_elsewhere = matches!(name_owners.get(&lowered), Some(NameOwners::Multiple));
             let group_name = match device_name.as_deref() {
                 Some(device) if twin_elsewhere => format!("{name} · {device}"),
                 _ => name.to_owned(),
@@ -661,8 +803,8 @@ pub(crate) fn derive(
                 id: space.id.clone(),
                 name: name.to_owned(),
                 path: space.path.clone(),
-                color_index: project_color_index(&representative.path),
-                tile: project_truchet_tile(space, representative),
+                color_index,
+                tile,
                 device_id: space.device_id.clone(),
                 device_name,
                 device_online: device_online(
@@ -682,22 +824,6 @@ pub(crate) fn derive(
             }
         })
         .collect();
-    let projectless: Vec<Arc<SessionRow>> = active
-        .iter()
-        .filter(|c| c.space_id.is_none())
-        .map(|c| row(c))
-        .collect();
-
-    let mut pull_requests = PullRequestGroups::default();
-    for chat in &active {
-        let row = row(chat);
-        match row.pull_request.as_ref().map(|pr| pr.state) {
-            Some(ChangeRequestState::Open) => pull_requests.open.push(row),
-            Some(ChangeRequestState::Merged) => pull_requests.merged.push(row),
-            Some(ChangeRequestState::Closed) => pull_requests.closed.push(row),
-            None => {}
-        }
-    }
 
     let mut archived_chats: Vec<&Chat> = state
         .chats
@@ -737,7 +863,10 @@ pub(crate) fn derive(
             capabilities: device.capabilities.clone(),
             is_execution_host: is_execution_host(device),
             is_self: device.id == cx.self_device_id,
-            session_count: active.iter().filter(|c| c.device_id == device.id).count() as u32,
+            session_count: device_session_counts
+                .get(device.id.as_str())
+                .copied()
+                .unwrap_or(0),
         })
         .collect();
     devices.sort_by(|a, b| {
@@ -765,6 +894,7 @@ pub(crate) fn derive(
         sessions: rows,
         children,
         content_hash: 0,
+        next_time_change_ms,
     };
     snapshot.content_hash = snapshot_hash(&snapshot);
     snapshot
@@ -1058,5 +1188,232 @@ mod tests {
         assert_eq!(there.group_name, "Zeronium · imperium");
         assert_eq!(snap.project("downloads").unwrap().group_name, "Downloads");
         assert_eq!(here.tile, there.tile, "clones still share their look");
+    }
+
+    #[test]
+    fn direct_harness_and_reasoning_strings_match_serde() {
+        for harness in zeronium_proto::HarnessId::ALL {
+            assert_eq!(
+                serde_json::to_value(harness).unwrap().as_str().unwrap(),
+                harness.as_str()
+            );
+        }
+        let all_reasoning = [
+            ReasoningLevel::Minimal,
+            ReasoningLevel::Low,
+            ReasoningLevel::Medium,
+            ReasoningLevel::High,
+            ReasoningLevel::XHigh,
+            ReasoningLevel::Max,
+            ReasoningLevel::Ultra,
+            ReasoningLevel::Ultracode,
+            ReasoningLevel::Ultrathink,
+        ];
+        for level in all_reasoning {
+            assert_eq!(
+                serde_json::to_value(level).unwrap().as_str().unwrap(),
+                reasoning_str(level)
+            );
+        }
+    }
+
+    #[test]
+    fn derive_indexed_matches_reference_lookups_and_div009_invariants() {
+        let now = Utc::now();
+        let make_space = |id: &str, device: &str, name: &str, repo: Option<&str>, secs: i64| Space {
+            id: id.to_owned(),
+            device_id: device.to_owned(),
+            path: format!("/repos/{device}/{id}"),
+            name: Some(name.to_owned()),
+            git_detected: repo.is_some(),
+            git_checked_at: None,
+            checkout_id: None,
+            repository_id: repo.map(str::to_owned),
+            github_repo: None,
+            icon: None,
+            created_at: now + chrono::Duration::seconds(secs),
+        };
+        let make_device = |id: &str, name: &str, platform: &str| -> Device {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "name": name, "platform": platform
+            }))
+            .unwrap()
+        };
+        let make_chat = |id: &str,
+                         device: &str,
+                         space_id: Option<&str>,
+                         branch: &str,
+                         checkout: &str,
+                         secs: i64|
+         -> Chat {
+            serde_json::from_value(serde_json::json!({
+                "id": id,
+                "deviceId": device,
+                "title": format!("Chat {id}"),
+                "archived": false,
+                "spaceId": space_id,
+                "cwd": format!("/repos/{device}"),
+                "sourceContext": {
+                    "cwd": format!("/repos/{device}"),
+                    "repoRoot": format!("/repos/{device}"),
+                    "branch": branch,
+                    "checkoutId": checkout,
+                    "observedAt": now,
+                },
+                "config": {
+                    "harness": "claude-code",
+                    "model": "claude-sonnet-4-6",
+                    "reasoning": "xhigh",
+                    "sandbox": "workspace-write"
+                },
+                "createdAt": now + chrono::Duration::seconds(secs),
+                "lastMessageAt": now + chrono::Duration::seconds(secs),
+            }))
+            .unwrap()
+        };
+
+        let spaces = vec![
+            make_space("s-mac-new", "mac", "App", Some("repo-1"), 20),
+            make_space("s-srv-old", "srv", "app", Some("repo-1"), 5),
+            make_space("s-mac-dup1", "mac", "LocalOnly", None, 10),
+            make_space("s-mac-dup2", "mac", "localonly", None, 15),
+        ];
+        let chats = vec![
+            make_chat("c1", "mac", Some("s-mac-new"), "feat-a", "chk-1", 100),
+            make_chat("c2", "srv", Some("s-srv-old"), "feat-b", "chk-2", 90),
+            make_chat("c3", "mac", None, "main", "chk-3", 80),
+            make_chat("c4", "mac", Some("s-mac-dup1"), "feat-c", "", 70),
+        ];
+        let pr1 = ChangeRequestSummary {
+            provider: "github".into(),
+            number: 42,
+            url: "https://example.com/pr/42".into(),
+            title: "First PR".into(),
+            state: ChangeRequestState::Open,
+            head_ref: "feat-a".into(),
+            base_ref: "main".into(),
+            signals: None,
+        };
+        let pr2 = ChangeRequestSummary {
+            provider: "github".into(),
+            number: 99,
+            url: "https://example.com/pr/99".into(),
+            title: "Merged PR".into(),
+            state: ChangeRequestState::Merged,
+            head_ref: "feat-b".into(),
+            base_ref: "main".into(),
+            signals: None,
+        };
+        let change_requests = vec![
+            // Duplicate key: first match (pr1) must win, matching `.iter().find()`.
+            CheckoutChangeRequestStatus {
+                device_id: "mac".into(),
+                cwd: "/repos/mac".into(),
+                branch: "feat-a".into(),
+                checkout_id: "chk-1".into(),
+                change_request: Some(pr1.clone()),
+                updated_at: now,
+            },
+            CheckoutChangeRequestStatus {
+                device_id: "mac".into(),
+                cwd: "/repos/mac".into(),
+                branch: "feat-a".into(),
+                checkout_id: "chk-1".into(),
+                change_request: Some(pr2.clone()),
+                updated_at: now,
+            },
+            CheckoutChangeRequestStatus {
+                device_id: "srv".into(),
+                cwd: "/repos/srv".into(),
+                branch: "feat-b".into(),
+                checkout_id: "chk-2".into(),
+                change_request: Some(pr2.clone()),
+                updated_at: now,
+            },
+            // Empty checkout_id must never match.
+            CheckoutChangeRequestStatus {
+                device_id: "mac".into(),
+                cwd: "/repos/mac".into(),
+                branch: "feat-c".into(),
+                checkout_id: String::new(),
+                change_request: Some(pr1.clone()),
+                updated_at: now,
+            },
+        ];
+        let state = WorkspaceState {
+            chats: chats.clone(),
+            devices: vec![
+                make_device("mac", "MacBook", "macos"),
+                make_device("srv", "Server", "linux"),
+                make_device("phone", "iPhone", "ios"),
+            ],
+            sessions: Vec::new(),
+            spaces: spaces.clone(),
+        };
+        let snap = super::derive(
+            &state,
+            None,
+            &DeriveContext {
+                self_device_id: "phone",
+                now,
+                presence: &HashMap::from([("mac".into(), now.timestamp_millis())]),
+                change_requests: &change_requests,
+                send_states: &HashMap::new(),
+                synced: true,
+                previous: None,
+            },
+        );
+
+        // DIV-009: every space is its own group_key, twins on other devices add device name,
+        // same-name spaces on the SAME device do NOT add device name.
+        let p_mac = snap.project("s-mac-new").unwrap();
+        let p_srv = snap.project("s-srv-old").unwrap();
+        let p_dup1 = snap.project("s-mac-dup1").unwrap();
+        let p_dup2 = snap.project("s-mac-dup2").unwrap();
+        assert_eq!(p_mac.group_key, "s-mac-new");
+        assert_eq!(p_srv.group_key, "s-srv-old");
+        assert_eq!(p_mac.group_name, "App · MacBook");
+        assert_eq!(p_srv.group_name, "app · Server");
+        assert_eq!(p_dup1.group_name, "LocalOnly");
+        assert_eq!(p_dup2.group_name, "localonly");
+
+        // Representative space look parity with zeronium_proto::view::representative_space.
+        for space in &spaces {
+            let expected_rep = zeronium_proto::view::representative_space(&spaces, space);
+            let proj = snap.project(&space.id).unwrap();
+            assert_eq!(proj.color_index, project_color_index(&expected_rep.path));
+            assert_eq!(proj.tile, project_truchet_tile(space, expected_rep));
+        }
+
+        // Change request lookup parity with linear change_request_for_chat.
+        for chat in &chats {
+            let expected_pr = change_request_for_chat(chat, &change_requests).cloned();
+            let row = snap.session(&chat.id).unwrap();
+            assert_eq!(row.pull_request, expected_pr);
+            assert_eq!(row.harness.as_deref(), Some("claude-code"));
+            assert_eq!(row.reasoning.as_deref(), Some("xhigh"));
+        }
+        assert_eq!(snap.pull_requests.open.len(), 1);
+        assert_eq!(snap.pull_requests.open[0].id, "c1");
+        assert_eq!(snap.pull_requests.merged.len(), 1);
+        assert_eq!(snap.pull_requests.merged[0].id, "c2");
+        assert_eq!(snap.projectless.len(), 1);
+        assert_eq!(snap.projectless[0].id, "c3");
+        assert_eq!(snap.device("mac").unwrap().session_count, 3);
+        assert_eq!(snap.device("srv").unwrap().session_count, 1);
+        assert_eq!(snap.device("phone").unwrap().session_count, 0);
+    }
+
+    #[test]
+    fn next_relative_time_change_hits_exact_bucket_boundaries() {
+        let base = 1_000_000i64;
+        for offset in [0, 30_000, 59_999, 60_000, 119_999, 3_540_000, 3_600_000, 86_399_999, 86_400_000] {
+            let now = base + offset;
+            let cur = relative_time_label(base, now);
+            let next = next_relative_time_change_ms(base, now);
+            assert!(next > now, "next={next} <= now={now}");
+            assert_eq!(relative_time_label(base, next - 1), cur, "changed early for offset {offset}");
+            assert_ne!(relative_time_label(base, next), cur, "did not change at boundary for offset {offset}");
+        }
     }
 }

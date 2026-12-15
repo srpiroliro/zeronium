@@ -76,6 +76,12 @@ final class OrbView: UIView {
         setNeedsDisplay()
     }
 
+    private struct LineBatchKey: Hashable {
+        let width: UInt32
+        let gray: UInt8
+        let alpha: UInt8
+    }
+
     override func draw(_ rect: CGRect) {
         guard let frame = frameData, frame.size > 0, let ctx = UIGraphicsGetCurrentContext() else { return }
         let dark = traitCollection.userInterfaceStyle == .dark
@@ -84,17 +90,40 @@ final class OrbView: UIView {
         ctx.scaleBy(x: scale, y: scale)
         ctx.setLineCap(.butt)
         let lines = frame.lines
-        var i = 0
-        while i + 6 < lines.count {
-            ctx.setStrokeColor(gray: ink(lines[i + 5], dark), alpha: CGFloat(min(1, max(0, lines[i + 6]))))
-            ctx.setLineWidth(CGFloat(lines[i + 4]))
-            ctx.move(to: CGPoint(x: CGFloat(lines[i]), y: CGFloat(lines[i + 1])))
-            ctx.addLine(to: CGPoint(x: CGFloat(lines[i + 2]), y: CGFloat(lines[i + 3])))
-            ctx.strokePath()
-            i += 7
+        if lines.count >= 7 {
+            var order: [LineBatchKey] = []
+            var batches: [LineBatchKey: CGMutablePath] = [:]
+            var i = 0
+            while i + 6 < lines.count {
+                let gray = ink(lines[i + 5], dark)
+                let alpha = CGFloat(min(1, max(0, lines[i + 6])))
+                let key = LineBatchKey(
+                    width: lines[i + 4].bitPattern,
+                    gray: UInt8((gray * 255).rounded()),
+                    alpha: UInt8((alpha * 64).rounded())
+                )
+                let path: CGMutablePath
+                if let existing = batches[key] {
+                    path = existing
+                } else {
+                    path = CGMutablePath()
+                    batches[key] = path
+                    order.append(key)
+                }
+                path.move(to: CGPoint(x: CGFloat(lines[i]), y: CGFloat(lines[i + 1])))
+                path.addLine(to: CGPoint(x: CGFloat(lines[i + 2]), y: CGFloat(lines[i + 3])))
+                i += 7
+            }
+            for key in order {
+                guard let path = batches[key] else { continue }
+                ctx.setStrokeColor(gray: CGFloat(key.gray) / 255, alpha: CGFloat(key.alpha) / 64)
+                ctx.setLineWidth(CGFloat(Float(bitPattern: key.width)))
+                ctx.addPath(path)
+                ctx.strokePath()
+            }
         }
         let dots = frame.dots
-        i = 0
+        var i = 0
         while i + 4 < dots.count {
             let r = CGFloat(dots[i + 2])
             ctx.setFillColor(gray: ink(dots[i + 3], dark), alpha: CGFloat(min(1, max(0, dots[i + 4]))))

@@ -2,8 +2,10 @@ import UIKit
 
 enum Palette {
     static func dynamic(_ light: UInt32, _ dark: UInt32, alpha: CGFloat = 1) -> UIColor {
-        UIColor { traits in
-            UIColor(hex: traits.userInterfaceStyle == .dark ? dark : light, alpha: alpha)
+        let lightColor = UIColor(hex: light, alpha: alpha)
+        let darkColor = UIColor(hex: dark, alpha: alpha)
+        return UIColor { traits in
+            traits.userInterfaceStyle == .dark ? darkColor : lightColor
         }
     }
 
@@ -37,6 +39,39 @@ enum Palette {
         UIColor { $0.userInterfaceStyle == .dark ? dark : light }
     }
 
+    private static let inlineCodeTextColor = dynamic(0x3F3F46, 0xDCDCE0)
+    private static let inlineCodeBackgroundColor = dynamic(0xE9E9ED, 0x1A1A1E)
+    private static let codeTextColor = dynamic(0x303035, 0xE8E8EA)
+    private static let quoteBarColor = dynamic(0x5B43E8, 0x8B7CF6, alpha: 0.45)
+    private static let tableBorderColor = dynamic(0xE2E2E6, 0x232327)
+    private static let tableHeaderBackgroundColor = dynamic(0xF3F3F5, 0x121215)
+    private static let syntaxKeywordColor = dynamic(0x5B43E8, 0x8B7CF6)
+    private static let syntaxStringColor = dynamic(0x15803D, 0x34D399)
+    private static let syntaxCommentColor = dynamic(0x6B7280, 0x92929A)
+    private static let syntaxNumberColor = dynamic(0xA16207, 0xFACC15)
+    private static let syntaxFunctionColor = dynamic(0x2563EB, 0x60A5FA)
+    private static let syntaxTypeColor = dynamic(0x7E22CE, 0xC084FC)
+    private static let syntaxVariableColor = dynamic(0x303035, 0xE8E8EA)
+    private static let syntaxPropertyColor = dynamic(0x0E7490, 0x22D3EE)
+    private static let syntaxOperatorColor = dynamic(0x52525B, 0xA1A1AA)
+    private static let syntaxTagColor = dynamic(0xBE185D, 0xF472B6)
+    private static let syntaxAttributeColor = dynamic(0xB91C1C, 0xF87171)
+    private static let textFaintColor = dynamic(0x797981, 0x85858A)
+    private static let textSoftColor = dynamic(0x303035, 0xE8E8EA, alpha: 0.85)
+    private static let toolRailColor = dual(UIColor(white: 0, alpha: 0.162), UIColor(white: 1, alpha: 0.12))
+    private static let toolBadgeColor = dual(UIColor(white: 0, alpha: 0.06), UIColor(white: 1, alpha: 0.06))
+    private static let toolWellColor = dual(UIColor(white: 1, alpha: 0.16), UIColor(white: 0, alpha: 0.16))
+    private static let agentCardColor = dual(UIColor(white: 0, alpha: 0.03), UIColor(white: 1, alpha: 0.03))
+    private static let agentCardBorderColor = dual(UIColor(white: 0, alpha: 0.0945), UIColor(white: 1, alpha: 0.07))
+    private static let agentTileColor = dual(UIColor(white: 0, alpha: 0.08), UIColor(white: 1, alpha: 0.08))
+    private static let diffAddWashColor = dynamic(0x15803D, 0x34D399, alpha: 0.055)
+    private static let diffDelWashColor = dynamic(0xDC2626, 0xF87171, alpha: 0.055)
+    private static let diffAddBarColor = dynamic(0x15803D, 0x34D399, alpha: 0.55)
+    private static let diffDelBarColor = dynamic(0xDC2626, 0xF87171, alpha: 0.55)
+    private static let diffHunkColor = dual(UIColor(hex: 0x5B43E8, alpha: 0.07), UIColor(hex: 0x8B7CF6, alpha: 0.08))
+    private static let dangerWashColor = dual(UIColor(hex: 0xDC2626, alpha: 0.08), UIColor(hex: 0xF87171, alpha: 0.12))
+    private static let dangerSoftColor = dynamic(0xB91C1C, 0xFCA5A5)
+
     static func color(_ role: ColorRole) -> UIColor {
         switch role {
         case .text: text
@@ -46,44 +81,43 @@ enum Palette {
         case .danger: danger
         case .success: success
         case .warning: warning
-        case .inlineCodeText: dynamic(0x3F3F46, 0xDCDCE0)
-        case .inlineCodeBackground: dynamic(0xE9E9ED, 0x1A1A1E)
-        case .codeText: dynamic(0x303035, 0xE8E8EA)
+        case .inlineCodeText: inlineCodeTextColor
+        case .inlineCodeBackground: inlineCodeBackgroundColor
+        case .codeText: codeTextColor
         case .codeBackground: codeBackground
         case .codeBorder: codeBorder
-        case .quoteBar: dynamic(0x5B43E8, 0x8B7CF6, alpha: 0.45)
+        case .quoteBar: quoteBarColor
         case .rule: hairline
-        case .tableBorder: dynamic(0xE2E2E6, 0x232327)
-        case .tableHeaderBackground: dynamic(0xF3F3F5, 0x121215)
+        case .tableBorder: tableBorderColor
+        case .tableHeaderBackground: tableHeaderBackgroundColor
         case .userBubble: userBubble
         case .chipBackground: chip
-        case .syntaxKeyword: dynamic(0x5B43E8, 0x8B7CF6)
-        case .syntaxString: dynamic(0x15803D, 0x34D399)
-        case .syntaxComment: dynamic(0x6B7280, 0x92929A)
-        case .syntaxNumber, .syntaxConstant: dynamic(0xA16207, 0xFACC15)
-        case .syntaxFunction: dynamic(0x2563EB, 0x60A5FA)
-        case .syntaxType: dynamic(0x7E22CE, 0xC084FC)
-        case .syntaxVariable: dynamic(0x303035, 0xE8E8EA)
-        case .syntaxProperty: dynamic(0x0E7490, 0x22D3EE)
-        case .syntaxOperator, .syntaxPunctuation: dynamic(0x52525B, 0xA1A1AA)
-        case .syntaxTag: dynamic(0xBE185D, 0xF472B6)
-        case .syntaxAttribute: dynamic(0xB91C1C, 0xF87171)
-        case .syntaxEscape: dynamic(0x0E7490, 0x22D3EE)
-        case .textFaint: dynamic(0x797981, 0x85858A)
-        case .textSoft: dynamic(0x303035, 0xE8E8EA, alpha: 0.85)
-        case .toolRail: dual(UIColor(white: 0, alpha: 0.162), UIColor(white: 1, alpha: 0.12))
-        case .toolBadge: dual(UIColor(white: 0, alpha: 0.06), UIColor(white: 1, alpha: 0.06))
-        case .toolWell: dual(UIColor(white: 1, alpha: 0.16), UIColor(white: 0, alpha: 0.16))
-        case .agentCard: dual(UIColor(white: 0, alpha: 0.03), UIColor(white: 1, alpha: 0.03))
-        case .agentCardBorder: dual(UIColor(white: 0, alpha: 0.0945), UIColor(white: 1, alpha: 0.07))
-        case .agentTile: dual(UIColor(white: 0, alpha: 0.08), UIColor(white: 1, alpha: 0.08))
-        case .diffAddWash: dynamic(0x15803D, 0x34D399, alpha: 0.055)
-        case .diffDelWash: dynamic(0xDC2626, 0xF87171, alpha: 0.055)
-        case .diffAddBar: dynamic(0x15803D, 0x34D399, alpha: 0.55)
-        case .diffDelBar: dynamic(0xDC2626, 0xF87171, alpha: 0.55)
-        case .diffHunk: dual(UIColor(hex: 0x5B43E8, alpha: 0.07), UIColor(hex: 0x8B7CF6, alpha: 0.08))
-        case .dangerWash: dual(UIColor(hex: 0xDC2626, alpha: 0.08), UIColor(hex: 0xF87171, alpha: 0.12))
-        case .dangerSoft: dynamic(0xB91C1C, 0xFCA5A5)
+        case .syntaxKeyword: syntaxKeywordColor
+        case .syntaxString: syntaxStringColor
+        case .syntaxComment: syntaxCommentColor
+        case .syntaxNumber, .syntaxConstant: syntaxNumberColor
+        case .syntaxFunction: syntaxFunctionColor
+        case .syntaxType: syntaxTypeColor
+        case .syntaxVariable: syntaxVariableColor
+        case .syntaxProperty, .syntaxEscape: syntaxPropertyColor
+        case .syntaxOperator, .syntaxPunctuation: syntaxOperatorColor
+        case .syntaxTag: syntaxTagColor
+        case .syntaxAttribute: syntaxAttributeColor
+        case .textFaint: textFaintColor
+        case .textSoft: textSoftColor
+        case .toolRail: toolRailColor
+        case .toolBadge: toolBadgeColor
+        case .toolWell: toolWellColor
+        case .agentCard: agentCardColor
+        case .agentCardBorder: agentCardBorderColor
+        case .agentTile: agentTileColor
+        case .diffAddWash: diffAddWashColor
+        case .diffDelWash: diffDelWashColor
+        case .diffAddBar: diffAddBarColor
+        case .diffDelBar: diffDelBarColor
+        case .diffHunk: diffHunkColor
+        case .dangerWash: dangerWashColor
+        case .dangerSoft: dangerSoftColor
         }
     }
 }

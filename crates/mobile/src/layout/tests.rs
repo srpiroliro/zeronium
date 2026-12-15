@@ -1508,3 +1508,164 @@ fn truncated_tool_diff_shows_truncation_notice() {
         d.text
     );
 }
+
+#[test]
+fn settled_tool_group_and_open_diff_stay_cached_while_text_streams() {
+    let old_text = (0..60).map(|i| format!("let line_{i} = {i};\n")).collect::<String>();
+    let new_text = (0..60).map(|i| format!("let line_{i} = {};\n", i + 1)).collect::<String>();
+    let make_tool = || MessagePart::Tool {
+        id: "t-edit".into(),
+        call: zeronium_proto::ToolCall::EditFile {
+            path: "src/lib.rs".into(),
+            old_string: None,
+            new_string: None,
+        },
+        is_error: false,
+        resolved: true,
+        output: None,
+        diff: Some(zeronium_proto::ToolDiff {
+            path: "src/lib.rs".into(),
+            old_text: Some(old_text.clone()),
+            new_text: new_text.clone(),
+            start_line: Some(1),
+            truncated: false,
+            total_additions: None,
+            total_deletions: None,
+        }),
+        output_ref: None,
+        output_bytes: None,
+        diff_ref: None,
+        diff_stats: None,
+        subagent_ref: None,
+        subagent_status: None,
+        subagent_tail: None,
+        preview_paths: Vec::new(),
+        exit_code: None,
+        output_truncated: false,
+        output_lines: None,
+        review: None,
+        chats: Vec::new(),
+        privacy_suppressed: false,
+        execution_key: None,
+    };
+
+    let mut w = worker(390.0);
+    let group_key = rows::row_key("a#g0");
+    w.builder.expanded.insert(group_key);
+    w.builder.detail_open.insert(rows::row_key("a#g0/t-edit"), true);
+
+    let set_text = |w: &mut Worker, text: &str, streaming: bool| {
+        w.input = TranscriptInput {
+            entries: vec![Arc::new(SessionMessageEntry {
+                id: "a".into(),
+                role: MessageRole::Assistant,
+                parts: vec![
+                    make_tool(),
+                    MessagePart::Text { id: "txt0".into(), text: text.to_owned() },
+                ],
+                created_at: 0,
+                device_id: String::new(),
+                status: Some(if streaming { MessageStatus::Streaming } else { MessageStatus::Complete }),
+                continuation_of: None,
+                duration_ms: None,
+            })],
+            working: streaming,
+            streaming,
+            ..Default::default()
+        };
+    };
+
+    set_text(&mut w, "Updating ", true);
+    let f1 = w.pass();
+    let tool_p1 = f1.placement(0).unwrap();
+    assert_eq!(tool_p1.kind, RowKind::Tools);
+    let diffs_after_first = tools::DIFF_CALLS.with(|c| c.get());
+
+    // Stream 10 more text tokens into the same assistant entry.
+    let mut body = "Updating ".to_owned();
+    for i in 0..10 {
+        body.push_str(&format!("token{i} "));
+        set_text(&mut w, &body, true);
+        let fi = w.pass();
+        let tool_pi = fi.placement(0).unwrap();
+        assert_eq!(
+            tool_pi.version, tool_p1.version,
+            "settled ToolGroup version must not bump on streaming text token {i}"
+        );
+    }
+    assert_eq!(
+        tools::DIFF_CALLS.with(|c| c.get()),
+        diffs_after_first,
+        "similar::TextDiff must not re-run for an unchanged open tool diff while text streams"
+    );
+
+    // Toggling the tool detail closed must invalidate and rebuild the tool row cleanly.
+    w.builder.detail_open.insert(rows::row_key("a#g0/t-edit"), false);
+    w.builder.invalidate(group_key);
+    let f_closed = w.pass();
+    assert_ne!(f_closed.placement(0).unwrap().version, tool_p1.version);
+    assert!(f_closed.placement(0).unwrap().height < tool_p1.height);
+}
+
+#[test]
+fn streaming_code_block_throttles_highlighting_and_settles_identically() {
+    let mut w = worker(390.0);
+    let prefix = "```rust\nfn main() {\n    let mut total = ";
+    let tokens = ["1", "0", " ", "+", " ", "2", "0", " ", "+", " ", "3", "0", ";"];
+    let mut text = prefix.to_owned();
+    let before = markdown::HIGHLIGHT_CALLS.with(|c| c.get());
+    w.input = debug_input(
+        vec![DebugEntry { id: "a".into(), user: false, text: text.clone(), streaming: true }],
+        true,
+    );
+    w.pass();
+    for tok in tokens {
+        text.push_str(tok);
+        w.input = debug_input(
+            vec![DebugEntry { id: "a".into(), user: false, text: text.clone(), streaming: true }],
+            true,
+        );
+        w.pass();
+    }
+    let streaming_calls = markdown::HIGHLIGHT_CALLS.with(|c| c.get()) - before;
+    assert!(
+        streaming_calls < tokens.len() as u64,
+        "expected throttled syntax highlighting during intra-line streaming, got {streaming_calls} calls for {} tokens",
+        tokens.len()
+    );
+
+    text.push_str("\n}\n```");
+    w.input = debug_input(
+        vec![DebugEntry { id: "a".into(), user: false, text: text.clone(), streaming: false }],
+        false,
+    );
+    let streamed = w.pass();
+
+    let mut fresh = worker(390.0);
+    fresh.input = debug_input(
+        vec![DebugEntry { id: "a".into(), user: false, text, streaming: false }],
+        false,
+    );
+    let expected = fresh.pass();
+    assert_eq!(streamed.row_count(), expected.row_count());
+    let ds = streamed.display(0).unwrap();
+    let de = expected.display(0).unwrap();
+    assert_eq!(ds.text, de.text);
+    assert_eq!(ds.runs, de.runs, "settled code block runs must match fresh parse exactly");
+}
+
+#[test]
+fn all_placements_and_tail_index_of_match_individual_lookups() {
+    let mut w = worker(390.0);
+    w.input = transcript(12);
+    let frame = w.pass();
+    let all = frame.all_placements();
+    assert_eq!(all.len(), frame.row_count() as usize);
+    for (i, p) in all.iter().enumerate() {
+        assert_eq!(Some(p), frame.placement(i as u32).as_ref());
+    }
+    // Tail lookup must succeed without initializing the lazy HashMap index.
+    let last = all.last().unwrap();
+    assert_eq!(frame.index_of(last.key), Some(last.index));
+    assert!(frame.index.get().is_none(), "tail index_of must not force HashMap allocation");
+}

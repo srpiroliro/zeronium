@@ -556,6 +556,17 @@ impl SessionCore {
         self.view_attached.load(Ordering::Acquire)
     }
 
+    pub(crate) fn composer_needs_time_tick(&self, client: &Arc<ClientInner>, now: i64) -> bool {
+        if client.is_demo() || !self.view_attached() {
+            return false;
+        }
+        let attached_at = self.attached_at_ms.load(Ordering::Acquire);
+        if attached_at <= 0 || now - attached_at < LOAD_PATIENCE_MS {
+            return false;
+        }
+        self.composer().transcript_load == TranscriptLoad::Syncing
+    }
+
     pub(crate) fn touch(&self) {
         self.touched_ms.store(now_ms(), Ordering::Release);
     }
