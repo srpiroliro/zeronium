@@ -360,3 +360,247 @@ fn fallback_runs_get_letter_spacing() {
     );
     assert_close(p.max_content_width(), 38.0 + 4.0, "4 graphemes × 1pt");
 }
+
+struct CountingRunHost {
+    calls: AtomicUsize,
+    measured_chars: AtomicUsize,
+    runs: std::sync::Mutex<Vec<String>>,
+}
+
+impl CountingRunHost {
+    fn new() -> Self {
+        Self {
+            calls: AtomicUsize::new(0),
+            measured_chars: AtomicUsize::new(0),
+            runs: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl FallbackMeasurer for CountingRunHost {
+    fn measure(&self, _style: StyleId, text: &str) -> f32 {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        let n = text.chars().count();
+        self.measured_chars.fetch_add(n, Ordering::Relaxed);
+        12.0 * n as f32
+    }
+
+    fn measure_run(&self, _style: StyleId, text: &str, advances: &mut Vec<f32>) -> bool {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        let chars: Vec<char> = text.chars().collect();
+        self.measured_chars
+            .fetch_add(chars.len(), Ordering::Relaxed);
+        self.runs.lock().unwrap().push(text.to_owned());
+        for (i, &c) in chars.iter().enumerate() {
+            let kern = if c == 'テ' && chars.get(i + 1) == Some(&'キ') {
+                -2.0
+            } else {
+                0.0
+            };
+            advances.push(12.0 + kern);
+        }
+        true
+    }
+}
+
+fn counting_book() -> (FontBook, StyleId, Arc<CountingRunHost>) {
+    let mut book = FontBook::new();
+    let face = book.add_face(font_bytes("Geist.ttf")).unwrap();
+    let style = book.add_style(face, 15.0, StyleOptions::default());
+    let host = Arc::new(CountingRunHost::new());
+    book.set_fallback(host.clone());
+    (book, style, host)
+}
+
+#[test]
+fn streaming_cjk_paragraph_is_linear_in_work_and_cache_memory() {
+    // Build a >500-char CJK paragraph with no ASCII spaces (Han, Kana, Hangul, CJK punctuation).
+    let base = "中文排版需要处理标点符号，例如「引号」、《书名号》、（括号）以及省略号。日本語のテキストも正しく折り返されます。한국어문장도줄바꿈이됩니다。";
+    let mut paragraph = String::new();
+    while paragraph.chars().count() < 520 {
+        paragraph.push_str(base);
+    }
+    let total_chars = paragraph.chars().count();
+    assert!(total_chars >= 520);
+
+    let (book, style, host) = counting_book();
+    let mut stream_cache = WidthCache::new();
+    let mut last_prepared = None;
+    for (i, g) in paragraph.grapheme_indices(true) {
+        let prefix = &paragraph[..i + g.len()];
+        let spans = [Span::new(0..prefix.len(), style)];
+        last_prepared = Some(prepare(&book, &mut stream_cache, prefix, &spans, &normal()));
+    }
+    let streamed = last_prepared.unwrap();
+    let measured_chars = host.measured_chars.load(Ordering::Relaxed);
+    let cache_stats = stream_cache.stats();
+
+    // O(N^2) streaming would measure ~135,000+ chars and leak >700 KiB into WidthCache.
+    assert!(
+        measured_chars < total_chars * 4,
+        "expected O(N) measured chars for {total_chars}-char CJK stream, got {measured_chars}"
+    );
+    assert!(
+        cache_stats.bytes < 64 * 1024,
+        "expected O(N) WidthCache bytes, got {} bytes ({} entries)",
+        cache_stats.bytes,
+        cache_stats.entries
+    );
+
+    // Final layout and advances must match a fresh non-streaming prepare() identically.
+    let (fresh_book, fresh_style, _) = counting_book();
+    let mut fresh_cache = WidthCache::new();
+    let full_spans = [Span::new(0..paragraph.len(), fresh_style)];
+    let fresh = prepare(
+        &fresh_book,
+        &mut fresh_cache,
+        &paragraph,
+        &full_spans,
+        &normal(),
+    );
+    assert_close(
+        streamed.max_content_width(),
+        fresh.max_content_width(),
+        "streamed vs fresh CJK width",
+    );
+    for w in [120.0, 200.0, 320.0] {
+        assert_eq!(streamed.lines(w), fresh.lines(w), "width {w}");
+    }
+}
+
+#[test]
+fn streaming_pure_kana_and_emoji_stay_linear_without_splitting_clusters() {
+    // 500-char pure Hiragana/Katakana with zero spaces, Kanji, or punctuation.
+    let kana_unit = "あいうえおかきくけこさしすせそテキスト";
+    let mut kana = String::new();
+    while kana.chars().count() < 500 {
+        kana.push_str(kana_unit);
+    }
+    let total_kana = kana.chars().count();
+
+    let (book, style, host) = counting_book();
+    let mut cache = WidthCache::new();
+    let mut last = None;
+    for (i, g) in kana.grapheme_indices(true) {
+        let prefix = &kana[..i + g.len()];
+        last = Some(prepare(
+            &book,
+            &mut cache,
+            prefix,
+            &[Span::new(0..prefix.len(), style)],
+            &normal(),
+        ));
+    }
+    let streamed = last.unwrap();
+    let measured = host.measured_chars.load(Ordering::Relaxed);
+    assert!(
+        measured < total_kana * 12,
+        "expected O(N) measured chars for {total_kana}-char pure Kana stream, got {measured}"
+    );
+    assert!(
+        cache.stats().bytes < 128 * 1024,
+        "expected O(N) WidthCache bytes for Kana stream, got {}",
+        cache.stats().bytes
+    );
+
+    let mut fresh_cache = WidthCache::new();
+    let fresh = prepare(
+        &book,
+        &mut fresh_cache,
+        &kana,
+        &[Span::new(0..kana.len(), style)],
+        &normal(),
+    );
+    assert_eq!(streamed.lines(180.0), fresh.lines(180.0));
+    assert_close(
+        streamed.max_content_width(),
+        fresh.max_content_width(),
+        "kana streamed vs fresh",
+    );
+
+    // Emoji stream containing multi-codepoint ZWJ, flags, and skin-tone clusters.
+    let clusters = [
+        "👨\u{200D}👩\u{200D}👧\u{200D}👦",
+        "🇺🇸",
+        "👋🏽",
+        "1\u{FE0F}\u{20E3}",
+        "🎉",
+        "🚀",
+    ];
+    let emoji: String = (0..120).map(|i| clusters[i % clusters.len()]).collect();
+    let (ebook, estyle, ehost) = counting_book();
+    let mut ecache = WidthCache::new();
+    for (i, g) in emoji.grapheme_indices(true) {
+        let prefix = &emoji[..i + g.len()];
+        let _ = prepare(
+            &ebook,
+            &mut ecache,
+            prefix,
+            &[Span::new(0..prefix.len(), estyle)],
+            &normal(),
+        );
+    }
+    let runs = ehost.runs.lock().unwrap().clone();
+    // Each unique emoji cluster is measured at most once and never split mid-cluster.
+    assert!(
+        ehost.measured_chars.load(Ordering::Relaxed) <= 32,
+        "emoji stream re-measured clusters: {runs:?}"
+    );
+    for cluster in &clusters[..4] {
+        assert!(
+            runs.iter().any(|r| r == cluster),
+            "multi-codepoint emoji cluster {cluster:?} was not kept intact: {runs:?}"
+        );
+    }
+}
+
+#[test]
+fn complex_scripts_stay_intact_and_large_runs_do_not_leak_cache() {
+    let (book, style, host) = counting_book();
+    let mut cache = WidthCache::new();
+    let text = "مرحبا بالعالم،नमस्ते";
+    let _ = prepare(
+        &book,
+        &mut cache,
+        text,
+        &[Span::new(0..text.len(), style)],
+        &normal(),
+    );
+    let runs = host.runs.lock().unwrap().clone();
+    assert_eq!(runs, vec!["مرحبا", "بالعالم", "،", "नमस्ते"]);
+
+    // Streaming a long unspaced Arabic run (>256 bytes) must not leak O(N^2) prefixes into arena.
+    let long_arabic = "مرحبا".repeat(45); // 225 chars = 450 UTF-8 bytes
+    let (book2, style2, host2) = counting_book();
+    let mut cache2 = WidthCache::new();
+    let mut prefix = String::new();
+    for chunk in long_arabic.as_bytes().chunks(10) {
+        // Every Arabic char here is 2 UTF-8 bytes, so chunks of 10 bytes are exact char boundaries.
+        prefix.push_str(std::str::from_utf8(chunk).unwrap());
+        let _ = prepare(
+            &book2,
+            &mut cache2,
+            &prefix,
+            &[Span::new(0..prefix.len(), style2)],
+            &normal(),
+        );
+    }
+    let stats_after_stream = cache2.stats();
+    assert!(
+        stats_after_stream.bytes < 16 * 1024,
+        "large Arabic stream leaked into WidthCache: {} bytes ({} entries)",
+        stats_after_stream.bytes,
+        stats_after_stream.entries
+    );
+
+    // Warm re-prepare of the same large run must hit the single-slot large-run cache.
+    let calls_before = host2.calls.load(Ordering::Relaxed);
+    let _ = prepare(
+        &book2,
+        &mut cache2,
+        &prefix,
+        &[Span::new(0..prefix.len(), style2)],
+        &normal(),
+    );
+    assert_eq!(host2.calls.load(Ordering::Relaxed), calls_before);
+}
