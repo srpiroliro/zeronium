@@ -119,22 +119,20 @@ return function(props: Props): Node
 		end, { pass = true }))
 	end
 	table.insert(pane, ui.div {})
+	local chats_by_id = ui.computed(function(): { [string]: sessions.Chat }
+		local now = sessions.now:get()
+		local by: { [string]: sessions.Chat } = {}
+		for _, c in now.archived or {} do
+			by[c.id] = c
+		end
+		for _, c in now.chats do
+			by[c.id] = c
+		end
+		return by
+	end)
 	local open_chat = ui.computed(function(): sessions.Chat?
 		local s = route.session:get()
-		if not s then
-			return nil
-		end
-		for _, c in sessions.now:get().chats do
-			if c.id == s.id then
-				return c
-			end
-		end
-		for _, c in sessions.now:get().archived or {} do
-			if c.id == s.id then
-				return c
-			end
-		end
-		return nil
+		return if s then chats_by_id:get()[s.id] else nil
 	end)
 	local has_chat = ui.computed(function(): boolean
 		return open_chat:get() ~= nil

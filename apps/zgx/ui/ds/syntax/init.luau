@@ -316,12 +316,45 @@ local function runs(line: string, spans: { Span }): { Run }
 	return out
 end
 
-function M.lines(text: string, language: string?): { { Run } }
-	local id = canonical(language)
-	local h = if id then highlighters[id] else nil
-	local out: { { Run } } = {}
-	local state: any = 0
-	for line in string.gmatch(if string.sub(text, -1) == "\n" then text else text .. "\n", "(.-)\r?\n") do
+type LinesEntry = {
+	text: string,
+	settled_end: number,
+	settled_count: number,
+	settled_state: any,
+	lines: { { Run } },
+}
+
+local LINES_PER_LANG = 8
+local LINES_MAX_LANGS = 24
+local lines_cache: { [string]: { LinesEntry } } = {}
+local lines_langs = 0
+
+local function lex_range(text: string, from: number, h: Highlighter?, state: any, out: { { Run } }): (number, number, any)
+	local n = #text
+	local settled_end = from - 1
+	local settled_count = #out
+	local settled_state = state
+	if from > n then
+		if from == 1 then
+			-- Empty string produces one empty line to match original M.lines("") behavior.
+			if h then
+				local spans
+				spans, state = h("", state)
+				table.insert(out, runs("", spans))
+			else
+				table.insert(out, {} :: { Run })
+			end
+		end
+		return settled_end, settled_count, settled_state
+	end
+	local at = from
+	while at <= n do
+		local nl = string.find(text, "\n", at, true)
+		local line_end = if nl then nl - 1 else n
+		if line_end >= at and string.byte(text, line_end) == 13 then
+			line_end -= 1
+		end
+		local line = string.sub(text, at, line_end)
 		if h then
 			local spans
 			spans, state = h(line, state)
@@ -330,6 +363,95 @@ function M.lines(text: string, language: string?): { { Run } }
 			table.insert(out, {} :: { Run })
 		else
 			table.insert(out, { { text = line, color = TEXT } })
+		end
+		if nl then
+			settled_end = nl
+			settled_count = #out
+			settled_state = state
+			at = nl + 1
+		else
+			break
+		end
+	end
+	return settled_end, settled_count, settled_state
+end
+
+function M.lines(text: string, language: string?): { { Run } }
+	local id = canonical(language)
+	local h = if id then highlighters[id] else nil
+	local cache_key = id or ""
+	local bucket = lines_cache[cache_key]
+	local best: LinesEntry? = nil
+	local best_idx = 0
+	if bucket then
+		for idx, entry in bucket do
+			if entry.text == text then
+				if idx > 1 then
+					table.remove(bucket, idx)
+					table.insert(bucket, 1, entry)
+				end
+				return entry.lines
+			end
+			if entry.settled_end > 0 and #text > entry.settled_end then
+				local matched = false
+				local prev_len = #entry.text
+				if #text >= prev_len and string.sub(text, 1, prev_len) == entry.text then
+					matched = true
+				elseif string.sub(text, 1, entry.settled_end) == string.sub(entry.text, 1, entry.settled_end) then
+					matched = true
+				end
+				if matched and (best == nil or entry.settled_end > (best :: LinesEntry).settled_end) then
+					best = entry
+					best_idx = idx
+				end
+			end
+		end
+	end
+	local out: { { Run } }
+	local from = 1
+	local state: any = 0
+	if best then
+		local b = best :: LinesEntry
+		out = table.create(b.settled_count + 4) :: { { Run } }
+		table.move(b.lines, 1, b.settled_count, 1, out)
+		from = b.settled_end + 1
+		state = b.settled_state
+	else
+		out = {}
+	end
+	local settled_end, settled_count, settled_state = lex_range(text, from, h, state, out)
+	if not bucket then
+		if lines_langs >= LINES_MAX_LANGS then
+			table.clear(lines_cache)
+			lines_langs = 0
+		end
+		bucket = {}
+		lines_cache[cache_key] = bucket
+		lines_langs += 1
+	end
+	local list = bucket :: { LinesEntry }
+	if best and best_idx > 0 then
+		-- Streaming growth updates the matched slot in place so settled prefixes never evict sibling code blocks.
+		local b = best :: LinesEntry
+		b.text = text
+		b.settled_end = settled_end
+		b.settled_count = settled_count
+		b.settled_state = settled_state
+		b.lines = out
+		if best_idx > 1 then
+			table.remove(list, best_idx)
+			table.insert(list, 1, b)
+		end
+	else
+		table.insert(list, 1, {
+			text = text,
+			settled_end = settled_end,
+			settled_count = settled_count,
+			settled_state = settled_state,
+			lines = out,
+		})
+		if #list > LINES_PER_LANG then
+			table.remove(list)
 		end
 	end
 	return out

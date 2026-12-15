@@ -3466,13 +3466,22 @@ impl View {
     }
 
     fn drop_arrived_prompts(&self, open: &Open) {
-        let ids: std::collections::HashSet<&str> = open.entries.iter().map(|e| &*e.id).collect();
         let mut pending = self.pending.borrow_mut();
-        if let Some(prompts) = pending.get_mut(&open.id) {
+        let Some(prompts) = pending.get_mut(&open.id) else {
+            return;
+        };
+        if prompts.is_empty() {
+            pending.remove(&open.id);
+            return;
+        }
+        if prompts.len() <= 4 {
+            prompts.retain(|p| !open.entries.iter().rev().any(|e| &*e.id == p.id));
+        } else {
+            let ids: std::collections::HashSet<&str> = open.entries.iter().map(|e| &*e.id).collect();
             prompts.retain(|p| !ids.contains(p.id.as_str()));
-            if prompts.is_empty() {
-                pending.remove(&open.id);
-            }
+        }
+        if prompts.is_empty() {
+            pending.remove(&open.id);
         }
     }
 
@@ -4523,7 +4532,7 @@ async fn warm_cleared(args: Value) -> Result<Value, Outcome> {
 }
 
 fn json_value(json: Json) -> Value {
-    Value::from_json(&json.to_string()).unwrap_or(Value::Nil)
+    crate::host_util::json_to_value(&json)
 }
 
 fn plain_id(id: &str) -> bool {
@@ -5622,7 +5631,7 @@ fn apply_counted(entries: &mut Vec<Entry>, frame: &mut Json, counted: bool) -> R
             None => 0,
             Some(after) => entries
                 .iter()
-                .position(|e| &*e.id == after)
+                .rposition(|e| &*e.id == after)
                 .map(|i| i + 1)
                 .ok_or(())?,
         };
@@ -5632,6 +5641,7 @@ fn apply_counted(entries: &mut Vec<Entry>, frame: &mut Json, counted: bool) -> R
     for add in frame["append"].as_array().into_iter().flatten() {
         let entry = entries
             .iter_mut()
+            .rev()
             .find(|e| add["entry"].as_str() == Some(&*e.id))
             .ok_or(())?;
         entry.patched = None;
@@ -5639,7 +5649,7 @@ fn apply_counted(entries: &mut Vec<Entry>, frame: &mut Json, counted: bool) -> R
         let streaming = entry["status"].as_str() == Some("streaming");
         let part = entry["parts"]
             .as_array_mut()
-            .and_then(|parts| parts.iter_mut().find(|p| p["id"] == add["part"]))
+            .and_then(|parts| parts.iter_mut().rev().find(|p| p["id"] == add["part"]))
             .ok_or(())?;
         let kind = part["kind"].as_str().unwrap_or_default().to_owned();
         let more = add["text"].as_str().unwrap_or_default();
@@ -5668,7 +5678,7 @@ fn apply_counted(entries: &mut Vec<Entry>, frame: &mut Json, counted: bool) -> R
         }
     }
     for patch in frame["parts"].as_array().into_iter().flatten() {
-        let entry = entries.iter_mut().find(|e| patch["entry"].as_str() == Some(&*e.id)).ok_or(())?;
+        let entry = entries.iter_mut().rev().find(|e| patch["entry"].as_str() == Some(&*e.id)).ok_or(())?;
         let at = patch["at"].as_u64().ok_or(())? as usize;
         let part = &patch["part"];
         let id = part["id"].as_str().ok_or(())?.to_owned();
@@ -7154,8 +7164,11 @@ pub(crate) fn draft_of(e: &Json) -> Value {
         return draft_value("", "");
     }
     let id = e["id"].as_str().unwrap_or_default();
-    let kept = e["parts"]
-        .as_array()
+    let parts = e["parts"].as_array();
+    let thought = parts
+        .and_then(|parts| parts.last())
+        .filter(|p| p["kind"].as_str() == Some("reasoning"));
+    let kept = parts
         .filter(|_| !LIVE_ROWS_OFF.get())
         .and_then(|parts| {
             LIVE_ROWS.with_borrow(|rows| {
@@ -7166,40 +7179,50 @@ pub(crate) fn draft_of(e: &Json) -> Value {
             })
         });
     if let Some(None) = kept
-        && let Some(Value::Str(text)) =
+        && let Some(text @ Value::Str(_)) =
             LIVE_ROWS.with_borrow(|rows| rows.get(id).map(|row| row.text.clone()))
     {
-        return with_thought(draft_value(id, &text), e["parts"].as_array());
+        return draft_record(id, text, None, thought);
     }
-    let tail = e["parts"].as_array().and_then(|parts| match kept {
+    let tail = parts.and_then(|parts| match kept {
         Some(Some(at)) => parts.get(at).filter(|p| p["kind"].as_str() == Some("text")),
         _ => parts
             .iter()
             .rev()
             .find(|p| p["kind"].as_str() == Some("text")),
     });
-    let words = match tail {
-        Some(tail) => Value::record([
-            ("id", Value::from(id)),
-            (
-                "text",
-                Value::from(tail["text"].as_str().unwrap_or_default()),
-            ),
-            ("part", Value::from(tail["id"].as_str().unwrap_or_default())),
-            (
-                "part_text",
-                Value::from(tail["text"].as_str().unwrap_or_default()),
-            ),
-        ]),
-        None => draft_value(id, &entry_text(e)),
-    };
-    with_thought(words, e["parts"].as_array())
+    match tail {
+        Some(tail) => {
+            let text = Value::from(tail["text"].as_str().unwrap_or_default());
+            let part_id = tail["id"].as_str().unwrap_or_default();
+            draft_record(id, text, Some(part_id), thought)
+        }
+        None => draft_record(id, Value::from(entry_text(e).as_str()), None, thought),
+    }
+}
+
+fn draft_record(id: &str, text: Value, part: Option<&str>, thought: Option<&Json>) -> Value {
+    let mut fields: Vec<(&str, Value)> = Vec::with_capacity(6);
+    fields.push(("id", Value::from(id)));
+    if let Some(part) = part {
+        fields.push(("text", text.clone()));
+        fields.push(("part", Value::from(part)));
+        fields.push(("part_text", text));
+    } else {
+        fields.push(("text", text));
+    }
+    if let Some(thought) = thought {
+        fields.push(("thought", Value::from(thought["id"].as_str().unwrap_or_default())));
+        fields.push(("thought_text", Value::from(thought_words(thought["text"].as_str().unwrap_or_default()).as_str())));
+    }
+    Value::record(fields)
 }
 
 fn draft_value(id: &str, text: &str) -> Value {
     Value::record([("id", Value::from(id)), ("text", Value::from(text))])
 }
 
+#[cfg(test)]
 fn with_thought(draft: Value, parts: Option<&Vec<Json>>) -> Value {
     match parts.and_then(|parts| parts.last()).filter(|p| p["kind"].as_str() == Some("reasoning")) {
         Some(thought) => with_fields(
@@ -9067,6 +9090,30 @@ mod tests {
         let parts = vec![thought, text];
         assert!(with_thought(draft(), Some(&parts)).field("thought").is_none());
         assert!(with_thought(draft(), None).field("thought").is_none());
+    }
+
+    #[test]
+    fn draft_of_shares_rc_between_text_and_part_text() {
+        let entry = json!({
+            "id": "e1",
+            "role": "assistant",
+            "status": "streaming",
+            "parts": [
+                { "kind": "text", "id": "p1", "text": "Streaming reply body" },
+                { "kind": "reasoning", "id": "r1", "text": "  Thinking\n" },
+            ],
+        });
+        let draft = draft_of(&entry);
+        match (draft.field("text"), draft.field("part_text")) {
+            (Some(Value::Str(a)), Some(Value::Str(b))) => {
+                assert!(std::rc::Rc::ptr_eq(a, b), "text and part_text must share the same Rc<str>");
+                assert_eq!(&**a, "Streaming reply body");
+            }
+            other => panic!("expected Value::Str for text and part_text, got {other:?}"),
+        }
+        assert_eq!(text_of(&draft, "part"), "p1");
+        assert_eq!(text_of(&draft, "thought"), "r1");
+        assert_eq!(text_of(&draft, "thought_text"), "Thinking");
     }
 
     #[test]

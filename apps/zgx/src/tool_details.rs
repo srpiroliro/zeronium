@@ -178,8 +178,16 @@ pub fn diff_value(diff: &Json) -> Option<Value> {
     ]))
 }
 
+const DIFF_DEADLINE: std::time::Duration = std::time::Duration::from_millis(100);
+
 fn diff_lines(old: &str, new: &str, base: usize) -> (Vec<Line>, usize, usize) {
-    let diff = similar::TextDiff::from_lines(old, new);
+    diff_lines_with_deadline(old, new, base, DIFF_DEADLINE)
+}
+
+fn diff_lines_with_deadline(old: &str, new: &str, base: usize, limit: std::time::Duration) -> (Vec<Line>, usize, usize) {
+    let diff = similar::TextDiff::configure()
+        .deadline(std::time::Instant::now() + limit)
+        .diff_lines(old, new);
     let mut out = Vec::new();
     let (mut added, mut removed) = (0, 0);
     for group in diff.grouped_ops(3) {
@@ -488,5 +496,23 @@ mod tests {
         assert_eq!(value.field("text"), Some(&Value::from("a\nb")));
         assert_eq!(value.field("trimmed"), Some(&Value::Bool(true)));
         assert!(matches!(value.field("exit_code"), Some(Value::Num(n)) if *n == 1.0));
+    }
+
+    #[test]
+    fn diff_lines_respects_deadline_on_large_inputs() {
+        use std::fmt::Write as _;
+        let mut old = String::new();
+        let mut new = String::new();
+        for i in 0..4_000usize {
+            let _ = writeln!(old, "line_old_{i:04}_{}", (i * 2654435761) % 997);
+            let _ = writeln!(new, "line_new_{i:04}_{}", ((i + 17) * 1597334677) % 991);
+        }
+        let start = std::time::Instant::now();
+        let (lines, added, removed) = diff_lines_with_deadline(&old, &new, 1, std::time::Duration::from_millis(50));
+        let elapsed = start.elapsed();
+        assert!(elapsed < std::time::Duration::from_millis(500), "diff exceeded deadline guard: {elapsed:?}");
+        assert!(!lines.is_empty());
+        assert_eq!(added, 4_000);
+        assert_eq!(removed, 4_000);
     }
 }

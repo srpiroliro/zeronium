@@ -67,10 +67,28 @@ struct Inbox {
 struct Frames(Arc<Mutex<Inbox>>);
 
 impl Frames {
+    #[cfg(test)]
     fn push(&self, frame: Option<Value>, closed: Option<String>) {
         let waker = {
             let mut inbox = self.0.lock().unwrap();
             inbox.frames.extend(frame);
+            if closed.is_some() {
+                inbox.closed = closed;
+            }
+            inbox.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    fn push_batch(&self, batch: &mut Vec<Value>, closed: Option<String>) {
+        if batch.is_empty() && closed.is_none() {
+            return;
+        }
+        let waker = {
+            let mut inbox = self.0.lock().unwrap();
+            inbox.frames.extend(batch.drain(..));
             if closed.is_some() {
                 inbox.closed = closed;
             }
@@ -239,7 +257,11 @@ fn serve(mut socket: Socket, rx: mpsc::Receiver<String>, frames: Frames, #[cfg(u
     let _ = socket.get_ref().set_nonblocking(true);
     #[cfg(not(unix))]
     let _ = socket.get_ref().set_read_timeout(Some(Duration::from_millis(15)));
-    let fail = |error: tungstenite::Error| frames.push(None, Some(error.to_string()));
+    const READ_BATCH_FLUSH: usize = 256;
+    let mut batch: Vec<Value> = Vec::new();
+    let mut fail = |error: tungstenite::Error, batch: &mut Vec<Value>| {
+        frames.push_batch(batch, Some(error.to_string()));
+    };
     #[cfg(unix)]
     let mut read_some = false;
     loop {
@@ -248,7 +270,7 @@ fn serve(mut socket: Socket, rx: mpsc::Receiver<String>, frames: Frames, #[cfg(u
                 Ok(text) => match socket.write(tungstenite::Message::text(text)) {
                     Ok(()) => {}
                     Err(error) if would_block(&error) => {}
-                    Err(error) => return fail(error),
+                    Err(error) => return fail(error, &mut batch),
                 },
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -261,7 +283,7 @@ fn serve(mut socket: Socket, rx: mpsc::Receiver<String>, frames: Frames, #[cfg(u
         let unsent = match socket.flush() {
             Ok(()) => false,
             Err(error) if would_block(&error) => true,
-            Err(error) => return fail(error),
+            Err(error) => return fail(error, &mut batch),
         };
         loop {
             match socket.read() {
@@ -272,17 +294,28 @@ fn serve(mut socket: Socket, rx: mpsc::Receiver<String>, frames: Frames, #[cfg(u
                     }
                     for line in text.as_str().lines().filter(|l| !l.trim().is_empty()) {
                         if let Ok(frame) = serde_json::from_str(line) {
-                            frames.push(Some(frame), None);
+                            batch.push(frame);
                         }
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        frames.push_batch(&mut batch, None);
+                    }
+                    #[cfg(unix)]
+                    if batch.len() >= READ_BATCH_FLUSH {
+                        frames.push_batch(&mut batch, None);
                     }
                 }
                 Ok(tungstenite::Message::Close(_)) => {
-                    frames.push(None, Some("closed".into()));
+                    frames.push_batch(&mut batch, Some("closed".into()));
                     return;
                 }
                 Ok(_) => {}
-                Err(error) if would_block(&error) => break,
-                Err(error) => return fail(error),
+                Err(error) if would_block(&error) => {
+                    frames.push_batch(&mut batch, None);
+                    break;
+                }
+                Err(error) => return fail(error, &mut batch),
             }
         }
         #[cfg(unix)]
@@ -829,5 +862,35 @@ mod tests {
         };
         assert_eq!(outcome, Err("timed out".into()));
         assert!(rpc.0.pending.borrow().is_empty(), "timed-out call must unregister pending id");
+    }
+
+    #[test]
+    fn push_batch_delivers_multiple_frames_with_single_wakeup() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct CountWake(AtomicUsize);
+        impl std::task::Wake for CountWake {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let frames = Frames(Arc::default());
+        let counter = Arc::new(CountWake(AtomicUsize::new(0)));
+        let waker = Waker::from(counter.clone());
+        let mut cx = std::task::Context::from_waker(&waker);
+        let mut next = std::pin::pin!(frames.next());
+        assert!(matches!(next.as_mut().poll(&mut cx), Poll::Pending));
+
+        let mut batch = vec![json!({"n": 1}), json!({"n": 2}), json!({"n": 3}), json!({"n": 4})];
+        frames.push_batch(&mut batch, None);
+        assert!(batch.is_empty());
+        assert_eq!(counter.0.load(Ordering::SeqCst), 1, "batch push must wake the consumer once");
+        match next.as_mut().poll(&mut cx) {
+            Poll::Ready(Ok(got)) => {
+                assert_eq!(got.len(), 4);
+                assert_eq!(got[0]["n"], 1);
+                assert_eq!(got[3]["n"], 4);
+            }
+            other => panic!("expected 4 batched frames, got {other:?}"),
+        }
     }
 }
