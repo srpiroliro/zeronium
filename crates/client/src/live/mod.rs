@@ -19,6 +19,15 @@ use crate::{lock, now_ms};
 
 const REGISTRY_SAVE_DEBOUNCE: Duration = Duration::from_secs(1);
 const OFFLINE_PARK: Duration = Duration::from_secs(30);
+const REGISTRY_DELTA_MIN_BUDGET: usize = 512 * 1024;
+const REGISTRY_DELTA_ROWS: usize = 64;
+
+struct RegistryBase {
+    token: u64,
+    base_bytes: usize,
+    delta_bytes: usize,
+    delta_rows: usize,
+}
 
 pub(crate) async fn wait_backoff(cancel: &CancellationToken, wait: Duration) -> bool {
     let mut wake = zeronium_sync::wake::subscribe();
@@ -54,6 +63,7 @@ pub(crate) struct LiveBackend {
     pub(crate) store: Arc<DocsStore>,
     registry_save: Arc<Notify>,
     registry_save_gate: Mutex<()>,
+    registry_base: Mutex<Option<RegistryBase>>,
     registry_dirty: Arc<AtomicBool>,
     pub(crate) relay: relay::Relay,
     pub(crate) peer_mesh: Arc<peer::ClientPeerMesh>,
@@ -68,11 +78,16 @@ impl LiveBackend {
     ) -> Result<(DocsStore, RegistryDoc)> {
         std::fs::create_dir_all(data_dir).map_err(|e| ClientError::Storage(e.to_string()))?;
         let store = DocsStore::open(data_dir).map_err(|e| ClientError::Storage(e.to_string()))?;
-        let registry = match store.load_snapshot(REGISTRY_DOC_ID) {
-            Ok(Some(bytes)) => RegistryDoc::from_bytes(&bytes, device_id).unwrap_or_else(|err| {
-                tracing::warn!(error = %err, "registry snapshot unreadable; starting fresh");
-                RegistryDoc::new(device_id.to_owned())
-            }),
+        let registry = match store.load_row_deltas(REGISTRY_DOC_ID) {
+            Ok(Some((base, chain, tail))) => {
+                match RegistryDoc::from_saved(&base, &chain, &tail, device_id) {
+                    Ok((doc, _clean)) => doc,
+                    Err(err) => {
+                        tracing::warn!(error = %err, "registry snapshot unreadable; starting fresh");
+                        RegistryDoc::new(device_id.to_owned())
+                    }
+                }
+            }
             _ => RegistryDoc::new(device_id.to_owned()),
         };
         Ok((store, registry))
@@ -91,6 +106,7 @@ impl LiveBackend {
             store,
             registry_save: Arc::new(Notify::new()),
             registry_save_gate: Mutex::new(()),
+            registry_base: Mutex::new(None),
             registry_dirty: Arc::new(AtomicBool::new(false)),
             cancel: inner.cancel.child_token(),
         })
@@ -140,22 +156,57 @@ impl LiveBackend {
     }
 
     fn flush_registry_now_with(&self, inner: Option<&ClientInner>) {
-        if !self.registry_dirty.swap(false, Ordering::AcqRel) {
-            return;
-        }
         let Some(inner) = inner else { return };
-        if let Err(err) = self.persist_registry(inner) {
-            self.registry_dirty.store(true, Ordering::Release);
+        if let Err(err) = self.persist_registry_if_dirty(inner) {
             tracing::warn!(error = %err, "registry snapshot save failed");
         }
     }
 
+    pub(crate) fn persist_registry_if_dirty(&self, inner: &ClientInner) -> Result<()> {
+        if !self.registry_dirty.swap(false, Ordering::AcqRel) {
+            return Ok(());
+        }
+        if let Err(err) = self.persist_registry(inner) {
+            self.registry_dirty.store(true, Ordering::Release);
+            return Err(err);
+        }
+        Ok(())
+    }
+
     pub(crate) fn persist_registry(&self, inner: &ClientInner) -> Result<()> {
         let _gate = lock(&self.registry_save_gate);
-        let bytes = inner.workspace.mutate(|doc| doc.to_bytes())?;
-        self.store
-            .save_snapshot(REGISTRY_DOC_ID, &bytes)
-            .map_err(|err| ClientError::Storage(err.to_string()))
+        let mut base = lock(&self.registry_base);
+        inner.workspace.mutate(|doc| {
+            if let Some(state) = base.as_mut()
+                && state.delta_bytes < state.base_bytes.max(REGISTRY_DELTA_MIN_BUDGET)
+                && state.delta_rows < REGISTRY_DELTA_ROWS
+                && let Some(delta) = doc.delta_bytes()?
+            {
+                if self
+                    .store
+                    .append_row_delta(REGISTRY_DOC_ID, state.token, &delta)
+                    .map_err(|err| ClientError::Storage(err.to_string()))?
+                {
+                    state.delta_bytes += delta.len();
+                    state.delta_rows += 1;
+                    doc.mark_saved();
+                    return Ok(());
+                }
+            }
+            let bytes = doc.to_bytes()?;
+            let token = self
+                .store
+                .save_snapshot_base(REGISTRY_DOC_ID, &bytes)
+                .map_err(|err| ClientError::Storage(err.to_string()))?;
+            *base = Some(RegistryBase {
+                token,
+                base_bytes: bytes.len(),
+                delta_bytes: 0,
+                delta_rows: 0,
+            });
+            doc.mark_saved();
+            Ok(())
+        })
     }
 
     pub(crate) fn flush_registry(&self, inner: &ClientInner) {

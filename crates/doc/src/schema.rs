@@ -379,22 +379,43 @@ pub struct ProviderSessionMark {
     pub seen: Option<String>,
 }
 
+struct CachedItem<T> {
+    value: Option<T>,
+    bytes: usize,
+    epoch: u64,
+}
+
 pub struct ListCache<T> {
-    items: std::collections::HashMap<loro::ContainerID, (Option<T>, usize)>,
+    items: std::collections::HashMap<loro::ContainerID, CachedItem<T>>,
+    entry_parts: std::collections::HashMap<
+        loro::ContainerID,
+        std::collections::HashMap<loro::ContainerID, (MessagePart, usize)>,
+    >,
     bytes: usize,
     read_at: Option<loro::Frontiers>,
+    epoch: u64,
     pub reads: usize,
+    pub part_reads: usize,
 }
 
 impl<T> Default for ListCache<T> {
     fn default() -> Self {
-        Self { items: Default::default(), bytes: 0, read_at: None, reads: 0 }
+        Self {
+            items: Default::default(),
+            entry_parts: Default::default(),
+            bytes: 0,
+            read_at: None,
+            epoch: 0,
+            reads: 0,
+            part_reads: 0,
+        }
     }
 }
 
 impl<T> ListCache<T> {
     fn clear(&mut self) {
         self.items.clear();
+        self.entry_parts.clear();
         self.bytes = 0;
         self.read_at = None;
     }
@@ -410,18 +431,112 @@ fn json_bytes(value: &serde_json::Value) -> usize {
     }
 }
 
+fn estimate_part_bytes(part: &MessagePart) -> usize {
+    match part {
+        MessagePart::Text { id, text } | MessagePart::Reasoning { id, text } => {
+            96 + id.len() + text.len()
+        }
+        MessagePart::Image {
+            id,
+            path,
+            name,
+            mime_type,
+        } => 128 + id.len() + path.len() + name.len() + mime_type.len(),
+        MessagePart::Visual { id, path, title } => 112 + id.len() + path.len() + title.len(),
+        MessagePart::Error { id, message } => 96 + id.len() + message.len(),
+        MessagePart::Fork {
+            id,
+            source_chat_id,
+            source_title,
+        } => 112 + id.len() + source_chat_id.len() + source_title.len(),
+        MessagePart::Switch {
+            id,
+            from,
+            to,
+            from_harness,
+            to_harness,
+        } => {
+            128 + id.len()
+                + from.len()
+                + to.len()
+                + from_harness.as_ref().map_or(0, String::len)
+                + to_harness.as_ref().map_or(0, String::len)
+        }
+        MessagePart::Input {
+            id,
+            request_id,
+            questions,
+            answers,
+            ..
+        } => {
+            128 + id.len()
+                + request_id.len()
+                + questions.len() * 128
+                + answers.as_ref().map_or(0, |a| a.len() * 64)
+        }
+        MessagePart::Tool {
+            id,
+            output,
+            diff,
+            output_ref,
+            diff_ref,
+            diff_stats,
+            subagent_ref,
+            subagent_tail,
+            preview_paths,
+            review,
+            chats,
+            execution_key,
+            ..
+        } => {
+            256 + id.len()
+                + output.as_ref().map_or(0, String::len)
+                + diff.as_ref().map_or(0, |d| {
+                    96 + d.path.len()
+                        + d.old_text.as_ref().map_or(0, String::len)
+                        + d.new_text.len()
+                })
+                + output_ref.as_ref().map_or(0, String::len)
+                + diff_ref.as_ref().map_or(0, String::len)
+                + diff_stats.as_ref().map_or(0, |s| s.len() * 64)
+                + subagent_ref.as_ref().map_or(0, String::len)
+                + subagent_tail.as_ref().map_or(0, String::len)
+                + preview_paths.iter().map(|p| 24 + p.len()).sum::<usize>()
+                + review.as_ref().map_or(0, |r| {
+                    64 + r.risk.as_ref().map_or(0, String::len)
+                        + r.reason.as_ref().map_or(0, String::len)
+                })
+                + chats.iter().map(|c| 24 + c.len()).sum::<usize>()
+                + execution_key.as_ref().map_or(0, String::len)
+        }
+    }
+}
+
 pub type EntryCache = ListCache<std::sync::Arc<SessionMessageEntry>>;
 
 #[derive(Default, Debug)]
 pub struct EntryChanges {
     pub ids: std::collections::HashSet<loro::ContainerID>,
+    part_ids: std::collections::HashMap<
+        loro::ContainerID,
+        std::collections::HashSet<loro::ContainerID>,
+    >,
+    full_part_entries: std::collections::HashSet<loro::ContainerID>,
+    observed_entries: std::collections::HashSet<loro::ContainerID>,
     pub all: bool,
     pub at: Option<loro::Frontiers>,
 }
 
 impl EntryChanges {
     pub fn all() -> Self {
-        Self { ids: Default::default(), all: true, at: None }
+        Self {
+            ids: Default::default(),
+            part_ids: Default::default(),
+            full_part_entries: Default::default(),
+            observed_entries: Default::default(),
+            all: true,
+            at: None,
+        }
     }
 
     pub fn observe(&mut self, event: &loro::event::DiffEvent<'_>) {
@@ -438,8 +553,36 @@ impl EntryChanges {
             {
                 continue;
             }
-            if let Some((entry, _)) = path.get(1) {
-                self.ids.insert(entry.clone());
+            let Some((entry, _)) = path.get(1) else {
+                continue;
+            };
+            self.ids.insert(entry.clone());
+            if root == "messages" {
+                self.observed_entries.insert(entry.clone());
+                match path.get(2) {
+                    None => {
+                        let parts_key_touched = match &change.diff {
+                            loro::event::Diff::Map(map_delta) => {
+                                map_delta.updated.contains_key("parts")
+                            }
+                            _ => true,
+                        };
+                        if parts_key_touched {
+                            self.full_part_entries.insert(entry.clone());
+                        }
+                    }
+                    Some((_, loro::Index::Key(key))) if key.as_str() == "parts" => {
+                        if let Some((part_cid, _)) = path.get(3) {
+                            self.part_ids
+                                .entry(entry.clone())
+                                .or_default()
+                                .insert(part_cid.clone());
+                        }
+                    }
+                    Some(_) => {
+                        self.full_part_entries.insert(entry.clone());
+                    }
+                }
             }
         }
     }
@@ -524,6 +667,11 @@ pub struct SessionDoc {
     command_bytes: std::sync::atomic::AtomicUsize,
     change: ChangeLock,
     _entry_events: loro::Subscription,
+}
+
+pub enum ImportPeerOutcome {
+    Applied(loro::ImportStatus),
+    Rebased(SessionDoc),
 }
 
 impl SessionDoc {
@@ -756,9 +904,7 @@ impl SessionDoc {
     ) -> Result<Vec<std::sync::Arc<SessionMessageEntry>>, DocError> {
         let mut cache = self.entry_cache.lock().unwrap_or_else(|e| e.into_inner());
         let keep = self.keep_entries.load(std::sync::atomic::Ordering::Acquire);
-        let read = self.read_list_cached("messages", &mut cache, &self.entry_changes, keep, |value| {
-            self.parse_entry(value).map(std::sync::Arc::new)
-        });
+        let read = self.read_messages_list_cached(&mut cache, &self.entry_changes, keep);
         self.entry_bytes.store(cache.bytes, std::sync::atomic::Ordering::Relaxed);
         Ok(read)
     }
@@ -784,6 +930,10 @@ impl SessionDoc {
 
     pub fn entries_read(&self) -> usize {
         self.entry_cache.lock().unwrap_or_else(|e| e.into_inner()).reads
+    }
+
+    pub fn parts_read(&self) -> usize {
+        self.entry_cache.lock().unwrap_or_else(|e| e.into_inner()).part_reads
     }
 
     pub fn drop_read_cache(&self) {
@@ -823,9 +973,47 @@ impl SessionDoc {
         changed: EntryChanges,
     ) -> Vec<std::sync::Arc<SessionMessageEntry>> {
         let changed = std::sync::Mutex::new(changed);
-        self.read_list_cached("messages", cache, &changed, true, |value| {
-            self.parse_entry(value).map(std::sync::Arc::new)
-        })
+        self.read_messages_list_cached(cache, &changed, true)
+    }
+
+    fn read_messages_list_cached(
+        &self,
+        cache: &mut EntryCache,
+        changes: &std::sync::Mutex<EntryChanges>,
+        keep: bool,
+    ) -> Vec<std::sync::Arc<SessionMessageEntry>> {
+        self.read_list_cached_with(
+            "messages",
+            cache,
+            changes,
+            keep,
+            |entry_cid, map, cache, keep| {
+                let direct = if keep {
+                    let parts_cache = cache.entry_parts.entry(entry_cid.clone()).or_default();
+                    decode_entry_map_cached(
+                        &self.doc,
+                        map,
+                        Some(parts_cache),
+                        None,
+                        &mut cache.part_reads,
+                    )
+                } else {
+                    decode_entry_map_cached(&self.doc, map, None, None, &mut cache.part_reads)
+                };
+                match direct {
+                    Some((entry, size)) => (Some(std::sync::Arc::new(entry)), size),
+                    None => {
+                        if keep {
+                            cache.entry_parts.remove(entry_cid);
+                        }
+                        let value = map.get_deep_value().to_json_value();
+                        let size = json_bytes(&value);
+                        (self.parse_entry(value).map(std::sync::Arc::new), size)
+                    }
+                }
+            },
+            |value| self.parse_entry(value).map(std::sync::Arc::new),
+        )
     }
 
     fn read_list_cached<T: Clone>(
@@ -834,6 +1022,29 @@ impl SessionDoc {
         cache: &mut ListCache<T>,
         changes: &std::sync::Mutex<EntryChanges>,
         keep: bool,
+        parse: impl Fn(serde_json::Value) -> Option<T>,
+    ) -> Vec<T> {
+        self.read_list_cached_with(
+            root,
+            cache,
+            changes,
+            keep,
+            |_id, map, _cache, _keep| {
+                let value = map.get_deep_value().to_json_value();
+                let size = json_bytes(&value);
+                (parse(value), size)
+            },
+            &parse,
+        )
+    }
+
+    fn read_list_cached_with<T: Clone>(
+        &self,
+        root: &str,
+        cache: &mut ListCache<T>,
+        changes: &std::sync::Mutex<EntryChanges>,
+        keep: bool,
+        decode_map: impl Fn(&loro::ContainerID, &LoroMap, &mut ListCache<T>, bool) -> (Option<T>, usize),
         parse: impl Fn(serde_json::Value) -> Option<T>,
     ) -> Vec<T> {
         for _ in 0..3 {
@@ -850,14 +1061,25 @@ impl SessionDoc {
                 && (cache.read_at.as_ref() == Some(&now) || changed.at.as_ref() == Some(&now));
             if trusted {
                 for id in &changed.ids {
-                    if let Some((_, bytes)) = cache.items.remove(id) {
-                        cache.bytes -= bytes;
+                    if let Some(removed) = cache.items.remove(id) {
+                        cache.bytes -= removed.bytes;
+                    }
+                    if !changed.observed_entries.contains(id)
+                        || changed.full_part_entries.contains(id)
+                    {
+                        cache.entry_parts.remove(id);
+                    } else if let Some(dirty_parts) = changed.part_ids.get(id)
+                        && let Some(parts_cache) = cache.entry_parts.get_mut(id)
+                    {
+                        for part_cid in dirty_parts {
+                            parts_cache.remove(part_cid);
+                        }
                     }
                 }
             } else {
                 cache.clear();
             }
-            let out = self.read_items(root, cache, &parse, keep);
+            let out = self.read_items(root, cache, &decode_map, &parse, keep);
             if self.pending_changes() == 0 && self.doc.state_frontiers() == now {
                 cache.read_at = keep.then_some(now);
                 return out;
@@ -877,45 +1099,79 @@ impl SessionDoc {
         &self,
         root: &str,
         cache: &mut ListCache<T>,
+        decode_map: &impl Fn(&loro::ContainerID, &LoroMap, &mut ListCache<T>, bool) -> (Option<T>, usize),
         parse: &impl Fn(serde_json::Value) -> Option<T>,
         keep: bool,
     ) -> Vec<T> {
         let LoroValue::List(items) = self.doc.get_list(root).get_value() else {
             return Vec::new();
         };
-        let mut kept = std::collections::HashMap::with_capacity(if keep { items.len() } else { 0 });
-        let mut bytes = 0;
+        cache.epoch = cache.epoch.wrapping_add(1);
+        if cache.epoch == 0 {
+            cache.items.clear();
+            cache.entry_parts.clear();
+            cache.epoch = 1;
+        }
+        let epoch = cache.epoch;
+        let mut bytes = 0usize;
+        let mut live_containers = 0usize;
         let mut out = Vec::with_capacity(items.len());
         for item in items.iter() {
-            let parsed = match item {
+            match item {
                 LoroValue::Container(id) => {
-                    let (parsed, size) = match cache.items.remove(id) {
-                        Some(held) => held,
-                        None => {
-                            cache.reads += 1;
-                            match self.doc.get_container(id.clone()) {
-                                Some(loro::Container::Map(map)) => {
-                                    let value = map.get_deep_value().to_json_value();
-                                    let size = json_bytes(&value);
-                                    (parse(value), size)
-                                }
-                                _ => (None, 0),
-                            }
+                    live_containers += 1;
+                    if keep && let Some(held) = cache.items.get_mut(id) {
+                        held.epoch = epoch;
+                        bytes += held.bytes;
+                        if let Some(value) = &held.value {
+                            out.push(value.clone());
                         }
+                        continue;
+                    }
+                    cache.reads += 1;
+                    let (parsed, size) = match self.doc.get_container(id.clone()) {
+                        Some(loro::Container::Map(map)) => decode_map(id, &map, cache, keep),
+                        _ => (None, 0),
                     };
-                    let copy = parsed.clone();
+                    if let Some(value) = &parsed {
+                        out.push(value.clone());
+                    }
                     if keep {
                         bytes += size;
-                        kept.insert(id.clone(), (parsed, size));
+                        cache.items.insert(
+                            id.clone(),
+                            CachedItem {
+                                value: parsed,
+                                bytes: size,
+                                epoch,
+                            },
+                        );
                     }
-                    copy
                 }
-                other => parse(other.to_json_value()),
-            };
-            out.extend(parsed);
+                other => {
+                    if let Some(value) = parse(other.to_json_value()) {
+                        out.push(value);
+                    }
+                }
+            }
         }
-        cache.items = kept;
-        cache.bytes = bytes;
+        if !keep {
+            cache.items.clear();
+            cache.entry_parts.clear();
+            cache.bytes = 0;
+        } else {
+            if cache.items.len() > live_containers {
+                let entry_parts = &mut cache.entry_parts;
+                cache.items.retain(|id, item| {
+                    let alive = item.epoch == epoch;
+                    if !alive {
+                        entry_parts.remove(id);
+                    }
+                    alive
+                });
+            }
+            cache.bytes = bytes;
+        }
         out
     }
 
@@ -1391,6 +1647,223 @@ impl SessionDoc {
             .map_err(|e| DocError::Schema(e.to_string()))
     }
 
+    pub fn version_and_frontiers(&self) -> (loro::VersionVector, loro::Frontiers) {
+        let _change = self.change.lock();
+        (self.doc.oplog_vv(), self.doc.oplog_frontiers())
+    }
+
+    pub fn export_compacted_snapshot(&self) -> Result<Vec<u8>, DocError> {
+        let _change = self.change.lock();
+        let frontiers = self.doc.oplog_frontiers();
+        self.export_compacted_snapshot_at_locked(&frontiers)
+    }
+
+    pub fn export_compacted_snapshot_at(
+        &self,
+        frontiers: &loro::Frontiers,
+    ) -> Result<Vec<u8>, DocError> {
+        let _change = self.change.lock();
+        self.export_compacted_snapshot_at_locked(frontiers)
+    }
+
+    fn export_compacted_snapshot_at_locked(
+        &self,
+        frontiers: &loro::Frontiers,
+    ) -> Result<Vec<u8>, DocError> {
+        let mode = if frontiers.is_empty() {
+            ExportMode::Snapshot
+        } else {
+            ExportMode::shallow_snapshot(frontiers)
+        };
+        self.doc
+            .export(mode)
+            .map_err(|e| DocError::Schema(e.to_string()))
+    }
+
+    pub fn export_for_peer(
+        &self,
+        peer_vv: &loro::VersionVector,
+    ) -> Result<Vec<u8>, loro::LoroEncodeError> {
+        let _change = self.change.lock();
+        if peer_vv.is_empty() {
+            return self.export_snapshot_for_peer_locked();
+        }
+        let shallow_vv = self.doc.shallow_since_vv();
+        if !shallow_vv.is_empty()
+            && !shallow_vv
+                .iter()
+                .all(|(peer, cnt)| peer_vv.get(peer).copied().unwrap_or(0) >= *cnt)
+        {
+            return self.export_snapshot_for_peer_locked();
+        }
+        match self.doc.export(ExportMode::updates(peer_vv)) {
+            Ok(bytes) => Ok(bytes),
+            Err(_) => self.export_snapshot_for_peer_locked(),
+        }
+    }
+
+    fn export_snapshot_for_peer_locked(&self) -> Result<Vec<u8>, loro::LoroEncodeError> {
+        match self.doc.export(ExportMode::Snapshot) {
+            Ok(bytes) => Ok(bytes),
+            Err(_) => {
+                let frontiers = self.doc.oplog_frontiers();
+                self.doc.export(ExportMode::shallow_snapshot(&frontiers))
+            }
+        }
+    }
+
+    pub fn needs_shallow_rebase(&self, bytes: &[u8]) -> bool {
+        let local_vv = self.doc.oplog_vv();
+        if local_vv.is_empty() {
+            return false;
+        }
+        let Ok(meta) = LoroDoc::decode_import_blob_meta(bytes, false) else {
+            return false;
+        };
+        if !meta.mode.is_snapshot() {
+            return false;
+        }
+        (!meta.start_frontiers.is_empty()
+            && self.doc.frontiers_to_vv(&meta.start_frontiers).is_none())
+            || (!meta.partial_start_vv.is_empty()
+                && !local_vv.includes_vv(&meta.partial_start_vv))
+    }
+
+    pub fn rebase_onto_shallow(&self, bytes: &[u8]) -> Result<SessionDoc, DocError> {
+        let raw = LoroDoc::new();
+        raw.import(bytes)?;
+        let rebased = SessionDoc::from_doc(raw);
+
+        let local_entries = self.read_entries()?;
+        let remote_entries = rebased.read_entries()?;
+        let mut remote_by_id: std::collections::HashMap<String, (std::collections::HashSet<String>, Option<MessageStatus>)> =
+            remote_entries
+                .iter()
+                .map(|e| {
+                    let parts = e.parts.iter().map(|p| p.id().to_owned()).collect();
+                    (e.id.clone(), (parts, e.status))
+                })
+                .collect();
+
+        for entry in local_entries {
+            match remote_by_id.get_mut(&entry.id) {
+                None => {
+                    rebased.push_message(&entry)?;
+                }
+                Some((remote_parts, remote_status)) => {
+                    let missing: Vec<&MessagePart> = entry
+                        .parts
+                        .iter()
+                        .filter(|p| !remote_parts.contains(p.id()))
+                        .collect();
+                    if !missing.is_empty() {
+                        let messages = rebased.doc.get_list("messages");
+                        for i in 0..messages.len() {
+                            let Some(loro::ValueOrContainer::Container(loro::Container::Map(map))) =
+                                messages.get(i)
+                            else {
+                                continue;
+                            };
+                            let matches_id = matches!(
+                                map.get("id"),
+                                Some(loro::ValueOrContainer::Value(LoroValue::String(s)))
+                                    if s.as_str() == entry.id
+                            );
+                            if !matches_id {
+                                continue;
+                            }
+                            let parts_list = match map.get("parts") {
+                                Some(loro::ValueOrContainer::Container(loro::Container::List(
+                                    list,
+                                ))) => list,
+                                _ => map.insert_container("parts", LoroList::new())?,
+                            };
+                            for part in missing {
+                                push_part(&parts_list, part)?;
+                                remote_parts.insert(part.id().to_owned());
+                            }
+                            break;
+                        }
+                    }
+                    if *remote_status == Some(MessageStatus::Streaming)
+                        && matches!(
+                            entry.status,
+                            Some(MessageStatus::Complete | MessageStatus::Aborted)
+                        )
+                        && let Some(status) = entry.status
+                    {
+                        rebased.set_message_status(&entry.id, status)?;
+                        *remote_status = Some(status);
+                    }
+                }
+            }
+        }
+
+        let local_queue = self.read_queue()?;
+        let remote_queue_ids: std::collections::HashSet<String> = rebased
+            .read_queue()?
+            .into_iter()
+            .map(|q| q.id)
+            .collect();
+        for item in local_queue {
+            if !remote_queue_ids.contains(&item.id) {
+                rebased.push_queued(&item)?;
+            }
+        }
+
+        let local_commands = self.read_commands()?;
+        let remote_command_ids: std::collections::HashSet<String> = rebased
+            .read_commands()?
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        for cmd in local_commands {
+            if !remote_command_ids.contains(&cmd.id) {
+                rebased.queue_command(&cmd)?;
+                if let Some(resolution) = cmd.resolution.as_deref() {
+                    rebased.set_command_status(&cmd.id, cmd.status, Some(resolution))?;
+                }
+            }
+        }
+
+        if rebased.context_usage().is_none()
+            && let Some(usage) = self.context_usage()
+        {
+            rebased.update_context_usage(usage.tokens, usage.window)?;
+        }
+        if self.provider_switched() && !rebased.provider_switched() {
+            rebased.mark_provider_switched()?;
+        }
+        if rebased.fork_history_session().is_none()
+            && let Some(fork_session) = self.fork_history_session()
+        {
+            rebased.set_fork_history_session(&fork_session)?;
+        }
+        let remote_sessions = rebased.provider_sessions();
+        for (harness, mark) in self.provider_sessions() {
+            if !remote_sessions.contains_key(&harness) {
+                rebased.set_provider_session(&harness, &mark)?;
+            }
+        }
+        let remote_sent = rebased.sent_by();
+        for (id, by) in self.sent_by() {
+            if !remote_sent.contains_key(&id) {
+                rebased.mark_sent_by(&id, by)?;
+            }
+        }
+
+        rebased.commit();
+        Ok(rebased)
+    }
+
+    pub fn import_peer_bytes(&self, bytes: &[u8]) -> Result<ImportPeerOutcome, DocError> {
+        if self.needs_shallow_rebase(bytes) {
+            return Ok(ImportPeerOutcome::Rebased(self.rebase_onto_shallow(bytes)?));
+        }
+        let status = self.import(bytes)?;
+        Ok(ImportPeerOutcome::Applied(status))
+    }
+
     pub fn export(&self, mode: ExportMode<'_>) -> Result<Vec<u8>, loro::LoroEncodeError> {
         let _change = self.change.lock();
         self.doc.export(mode)
@@ -1558,6 +2031,295 @@ pub fn decode_entry_json(v: serde_json::Value) -> Result<SessionMessageEntry, Do
     entry_from_json(v)
 }
 
+fn loro_opt_string(v: &LoroValue) -> Option<Option<String>> {
+    match v {
+        LoroValue::Null => Some(None),
+        LoroValue::String(s) => Some(Some(s.to_string())),
+        _ => None,
+    }
+}
+
+fn loro_opt_text(doc: &LoroDoc, v: &LoroValue) -> Option<Option<String>> {
+    match v {
+        LoroValue::Null => Some(None),
+        LoroValue::String(s) => Some(Some(s.to_string())),
+        LoroValue::Container(cid) => match doc.get_container(cid.clone())? {
+            loro::Container::Text(t) => Some(Some(t.to_string())),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn loro_opt_bool(v: &LoroValue) -> Option<Option<bool>> {
+    match v {
+        LoroValue::Null => Some(None),
+        LoroValue::Bool(b) => Some(Some(*b)),
+        _ => None,
+    }
+}
+
+fn loro_opt_u64(v: &LoroValue) -> Option<Option<u64>> {
+    match v {
+        LoroValue::Null => Some(None),
+        LoroValue::I64(n) => Some(Some(u64::try_from(*n).ok()?)),
+        _ => None,
+    }
+}
+
+fn loro_opt_i32(v: &LoroValue) -> Option<Option<i32>> {
+    match v {
+        LoroValue::Null => Some(None),
+        LoroValue::I64(n) => Some(Some(i32::try_from(*n).ok()?)),
+        _ => None,
+    }
+}
+
+fn loro_opt_string_vec(v: &LoroValue) -> Option<Option<Vec<String>>> {
+    match v {
+        LoroValue::Null => Some(None),
+        LoroValue::List(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items.iter() {
+                match item {
+                    LoroValue::String(s) => out.push(s.to_string()),
+                    _ => return None,
+                }
+            }
+            Some(Some(out))
+        }
+        _ => None,
+    }
+}
+
+fn loro_has_container(v: &LoroValue) -> bool {
+    match v {
+        LoroValue::Container(_) => true,
+        LoroValue::List(items) => items.iter().any(loro_has_container),
+        LoroValue::Map(map) => map.values().any(loro_has_container),
+        _ => false,
+    }
+}
+
+fn loro_opt_json(v: &LoroValue) -> Option<Option<serde_json::Value>> {
+    match v {
+        LoroValue::Null => Some(None),
+        other if loro_has_container(other) => None,
+        other => Some(Some(other.to_json_value())),
+    }
+}
+
+pub fn decode_part_map(doc: &LoroDoc, map: &LoroMap) -> Option<MessagePart> {
+    let LoroValue::Map(fields) = map.get_value() else {
+        return None;
+    };
+    let mut id: Option<String> = None;
+    let mut kind: Option<String> = None;
+    let mut doc_part = DocPartJson::default();
+    for (k, v) in fields.iter() {
+        match k.as_str() {
+            "id" => match v {
+                LoroValue::String(s) => id = Some(s.to_string()),
+                _ => return None,
+            },
+            "kind" => match v {
+                LoroValue::String(s) => kind = Some(s.to_string()),
+                _ => return None,
+            },
+            "path" => doc_part.path = loro_opt_string(v)?,
+            "name" => doc_part.name = loro_opt_string(v)?,
+            "mimeType" => doc_part.mime_type = loro_opt_string(v)?,
+            "text" => doc_part.text = loro_opt_text(doc, v)?,
+            "reasoning" => doc_part.reasoning = loro_opt_text(doc, v)?,
+            "call" => doc_part.call = loro_opt_json(v)?,
+            "isError" => doc_part.is_error = loro_opt_bool(v)?,
+            "questions" => doc_part.questions = loro_opt_json(v)?,
+            "resolved" => doc_part.resolved = loro_opt_bool(v)?,
+            "answers" => doc_part.answers = loro_opt_json(v)?,
+            "message" => doc_part.message = loro_opt_string(v)?,
+            "sourceChatId" => doc_part.source_chat_id = loro_opt_string(v)?,
+            "sourceTitle" => doc_part.source_title = loro_opt_string(v)?,
+            "fromProvider" => doc_part.from_provider = loro_opt_string(v)?,
+            "toProvider" => doc_part.to_provider = loro_opt_string(v)?,
+            "fromHarness" => doc_part.from_harness = loro_opt_string(v)?,
+            "toHarness" => doc_part.to_harness = loro_opt_string(v)?,
+            "output" => doc_part.output = loro_opt_string(v)?,
+            "diff" => doc_part.diff = loro_opt_json(v)?,
+            "outputRef" => doc_part.output_ref = loro_opt_string(v)?,
+            "outputBytes" => doc_part.output_bytes = loro_opt_u64(v)?,
+            "diffRef" => doc_part.diff_ref = loro_opt_string(v)?,
+            "diffStats" => doc_part.diff_stats = loro_opt_json(v)?,
+            "subagentRef" => doc_part.subagent_ref = loro_opt_string(v)?,
+            "subagentStatus" => doc_part.subagent_status = loro_opt_string(v)?,
+            "subagentTail" => doc_part.subagent_tail = loro_opt_string(v)?,
+            "previewPaths" => doc_part.preview_paths = loro_opt_string_vec(v)?,
+            "exitCode" => doc_part.exit_code = loro_opt_i32(v)?,
+            "outputTruncated" => doc_part.output_truncated = loro_opt_bool(v)?,
+            "outputLines" => doc_part.output_lines = loro_opt_u64(v)?,
+            "review" => doc_part.review = loro_opt_json(v)?,
+            "chats" => doc_part.chats = loro_opt_string_vec(v)?,
+            "privacySuppressed" => doc_part.privacy_suppressed = loro_opt_bool(v)?,
+            "executionKey" => doc_part.execution_key = loro_opt_string(v)?,
+            _ => {}
+        }
+    }
+    doc_part.id = id?;
+    doc_part.kind = kind?;
+    Some(from_doc_part(doc_part))
+}
+
+pub fn decode_entry_map_cached(
+    doc: &LoroDoc,
+    map: &LoroMap,
+    mut part_cache: Option<&mut std::collections::HashMap<loro::ContainerID, (MessagePart, usize)>>,
+    mut part_order: Option<&mut Vec<loro::ContainerID>>,
+    part_reads: &mut usize,
+) -> Option<(SessionMessageEntry, usize)> {
+    let LoroValue::Map(fields) = map.get_value() else {
+        return None;
+    };
+    let mut id: Option<String> = None;
+    let mut role: Option<MessageRole> = None;
+    let mut created_at: Option<i64> = None;
+    let mut device_id: Option<String> = None;
+    let mut status: Option<MessageStatus> = None;
+    let mut continuation_of: Option<String> = None;
+    let mut duration_ms: Option<i64> = None;
+    let mut parts_cid: Option<loro::ContainerID> = None;
+
+    for (k, v) in fields.iter() {
+        match k.as_str() {
+            "id" => match v {
+                LoroValue::String(s) => id = Some(s.to_string()),
+                _ => return None,
+            },
+            "role" => match v {
+                LoroValue::String(s) => {
+                    role = Some(match s.as_str() {
+                        "user" => MessageRole::User,
+                        "assistant" => MessageRole::Assistant,
+                        "system" => MessageRole::System,
+                        _ => return None,
+                    });
+                }
+                _ => return None,
+            },
+            "createdAt" => match v {
+                LoroValue::I64(n) => created_at = Some(*n),
+                _ => return None,
+            },
+            "deviceId" => match v {
+                LoroValue::String(s) => device_id = Some(s.to_string()),
+                _ => return None,
+            },
+            "status" => match v {
+                LoroValue::Null => status = None,
+                LoroValue::String(s) => {
+                    status = Some(match s.as_str() {
+                        "streaming" => MessageStatus::Streaming,
+                        "complete" => MessageStatus::Complete,
+                        "aborted" => MessageStatus::Aborted,
+                        _ => return None,
+                    });
+                }
+                _ => return None,
+            },
+            "continuationOf" => continuation_of = loro_opt_string(v)?,
+            "durationMs" => match v {
+                LoroValue::Null => duration_ms = None,
+                LoroValue::I64(n) => duration_ms = Some(*n),
+                _ => return None,
+            },
+            "parts" => match v {
+                LoroValue::Null => parts_cid = None,
+                LoroValue::Container(cid) => parts_cid = Some(cid.clone()),
+                _ => return None,
+            },
+            _ => {}
+        }
+    }
+
+    let id = id?;
+    let role = role?;
+    let created_at = created_at?;
+    let device_id = device_id?;
+    let mut parts = Vec::new();
+    let mut parts_bytes = 0usize;
+    if let Some(order) = part_order.as_deref_mut() {
+        order.clear();
+    }
+
+    if let Some(cid) = parts_cid {
+        let Some(loro::Container::List(parts_list)) = doc.get_container(cid) else {
+            return None;
+        };
+        let LoroValue::List(part_items) = parts_list.get_value() else {
+            return None;
+        };
+        parts.reserve(part_items.len());
+        if let Some(order) = part_order.as_deref_mut() {
+            order.reserve(part_items.len());
+        }
+        for item in part_items.iter() {
+            let LoroValue::Container(part_cid) = item else {
+                return None;
+            };
+            if let Some(order) = part_order.as_deref_mut() {
+                order.push(part_cid.clone());
+            }
+            if let Some((cached, bytes)) = part_cache.as_deref().and_then(|c| c.get(part_cid)) {
+                parts.push(cached.clone());
+                parts_bytes += *bytes;
+                continue;
+            }
+            let Some(loro::Container::Map(part_map)) = doc.get_container(part_cid.clone()) else {
+                return None;
+            };
+            let part = decode_part_map(doc, &part_map)?;
+            *part_reads += 1;
+            let bytes = estimate_part_bytes(&part);
+            parts_bytes += bytes;
+            if let Some(cache) = part_cache.as_deref_mut() {
+                cache.insert(part_cid.clone(), (part.clone(), bytes));
+            }
+            parts.push(part);
+        }
+        if let Some(cache) = part_cache.as_deref_mut()
+            && cache.len() > part_items.len()
+        {
+            let live: std::collections::HashSet<&loro::ContainerID> = part_items
+                .iter()
+                .filter_map(|item| match item {
+                    LoroValue::Container(cid) => Some(cid),
+                    _ => None,
+                })
+                .collect();
+            cache.retain(|cid, _| live.contains(cid));
+        }
+    } else if let Some(cache) = part_cache.as_deref_mut() {
+        cache.clear();
+    }
+
+    let size = 128
+        + id.len()
+        + device_id.len()
+        + continuation_of.as_ref().map_or(0, String::len)
+        + parts_bytes;
+    Some((
+        SessionMessageEntry {
+            id,
+            role,
+            parts,
+            created_at,
+            device_id,
+            status,
+            continuation_of,
+            duration_ms,
+        },
+        size,
+    ))
+}
+
 fn entry_from_json(v: serde_json::Value) -> Result<SessionMessageEntry, DocError> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -1575,7 +2337,7 @@ fn entry_from_json(v: serde_json::Value) -> Result<SessionMessageEntry, DocError
         #[serde(default)]
         duration_ms: Option<i64>,
     }
-    match serde_json::from_value::<RawEntry>(v.clone()) {
+    match RawEntry::deserialize(&v) {
         Ok(raw) => Ok(SessionMessageEntry {
             id: raw.id,
             role: raw.role,
@@ -1888,54 +2650,69 @@ impl<'a> SegmentWriter<'a> {
         let mut dirty = false;
 
         for (i, part) in folded.iter().enumerate() {
-            match self.written.get(i) {
+            match self.written.get_mut(i) {
                 None => {
                     push_part(&parts, part)?;
                     self.written.push(part.clone());
                     dirty = true;
                 }
-                Some(prev) if prev == part => {}
-                Some(prev) => {
-                    let grown = match (prev, part) {
-                        (
-                            MessagePart::Text { text: old, .. },
-                            MessagePart::Text { text: new, .. },
-                        ) if new.starts_with(old.as_str()) => Some(("text", old, new)),
-                        (
-                            MessagePart::Reasoning { text: old, .. },
-                            MessagePart::Reasoning { text: new, .. },
-                        ) if new.starts_with(old.as_str()) => Some(("reasoning", old, new)),
-                        _ => None,
-                    };
-                    match grown {
-                        Some((field, old, new)) => {
-                            let delta = &new[old.len()..];
-                            if !delta.is_empty() {
-                                let part_map = part_map_at(&parts, i)?;
-                                match part_map.get(field) {
-                                    Some(loro::ValueOrContainer::Container(
-                                        loro::Container::Text(t),
-                                    )) => {
-                                        let len = t.len_unicode();
-                                        t.insert(len, delta)?;
-                                    }
-                                    _ => {
-                                        return Err(DocError::Schema(format!(
-                                            "{field} part missing LoroText"
-                                        )));
-                                    }
-                                }
-                                dirty = true;
-                            }
-                        }
-                        None => {
+                Some(prev) if *prev == *part => {}
+                Some(prev) => match (prev, part) {
+                    (
+                        MessagePart::Text { id: old_id, text: old },
+                        MessagePart::Text { id: new_id, text: new },
+                    ) if old_id == new_id && new.starts_with(old.as_str()) => {
+                        let delta = &new[old.len()..];
+                        if !delta.is_empty() {
                             let part_map = part_map_at(&parts, i)?;
-                            update_part_fields(&part_map, part)?;
+                            match part_map.get("text") {
+                                Some(loro::ValueOrContainer::Container(loro::Container::Text(
+                                    t,
+                                ))) => {
+                                    let len = t.len_unicode();
+                                    t.insert(len, delta)?;
+                                }
+                                _ => {
+                                    return Err(DocError::Schema(
+                                        "text part missing LoroText".into(),
+                                    ));
+                                }
+                            }
+                            old.push_str(delta);
                             dirty = true;
                         }
                     }
-                    self.written[i] = part.clone();
-                }
+                    (
+                        MessagePart::Reasoning { id: old_id, text: old },
+                        MessagePart::Reasoning { id: new_id, text: new },
+                    ) if old_id == new_id && new.starts_with(old.as_str()) => {
+                        let delta = &new[old.len()..];
+                        if !delta.is_empty() {
+                            let part_map = part_map_at(&parts, i)?;
+                            match part_map.get("reasoning") {
+                                Some(loro::ValueOrContainer::Container(loro::Container::Text(
+                                    t,
+                                ))) => {
+                                    let len = t.len_unicode();
+                                    t.insert(len, delta)?;
+                                }
+                                _ => {
+                                    return Err(DocError::Schema(
+                                        "reasoning part missing LoroText".into(),
+                                    ));
+                                }
+                            }
+                            old.push_str(delta);
+                            dirty = true;
+                        }
+                    }
+                    (prev, part) => {
+                        let part_map = part_map_at(&parts, i)?;
+                        update_part_fields(&part_map, Some(prev), part)?;
+                        *prev = part.clone();
+                        dirty = true;
+                    }
+                },
             }
         }
 
@@ -1976,7 +2753,297 @@ fn part_map_at(parts: &LoroList, index: usize) -> Result<LoroMap, DocError> {
     }
 }
 
-fn update_part_fields(map: &LoroMap, part: &MessagePart) -> Result<(), DocError> {
+fn string_list_loro_value(items: &[String]) -> LoroValue {
+    LoroValue::List(
+        items
+            .iter()
+            .map(|s| LoroValue::String(s.clone().into()))
+            .collect::<Vec<_>>()
+            .into(),
+    )
+}
+
+fn subagent_status_str(status: SubagentStatus) -> &'static str {
+    match status {
+        SubagentStatus::Running => "running",
+        SubagentStatus::Done => "done",
+        SubagentStatus::Failed => "failed",
+    }
+}
+
+fn delete_suppressed_tool_fields(map: &LoroMap) {
+    for key in [
+        "output",
+        "outputRef",
+        "outputBytes",
+        "exitCode",
+        "outputTruncated",
+        "outputLines",
+        "diff",
+        "diffRef",
+        "diffStats",
+    ] {
+        if map.get(key).is_some() {
+            let _ = map.delete(key);
+        }
+    }
+}
+
+fn update_part_fields(
+    map: &LoroMap,
+    prev: Option<&MessagePart>,
+    part: &MessagePart,
+) -> Result<(), DocError> {
+    match (prev, part) {
+        (
+            Some(MessagePart::Tool {
+                call: p_call,
+                is_error: p_is_error,
+                resolved: p_resolved,
+                output: p_output,
+                diff: p_diff,
+                output_ref: p_output_ref,
+                output_bytes: p_output_bytes,
+                diff_ref: p_diff_ref,
+                diff_stats: p_diff_stats,
+                subagent_ref: p_subagent_ref,
+                subagent_status: p_subagent_status,
+                subagent_tail: p_subagent_tail,
+                preview_paths: p_preview_paths,
+                exit_code: p_exit_code,
+                output_truncated: p_output_truncated,
+                output_lines: p_output_lines,
+                review: p_review,
+                chats: p_chats,
+                privacy_suppressed: p_privacy_suppressed,
+                execution_key: p_execution_key,
+                ..
+            }),
+            MessagePart::Tool {
+                call,
+                is_error,
+                resolved,
+                output,
+                diff,
+                output_ref,
+                output_bytes,
+                diff_ref,
+                diff_stats,
+                subagent_ref,
+                subagent_status,
+                subagent_tail,
+                preview_paths,
+                exit_code,
+                output_truncated,
+                output_lines,
+                review,
+                chats,
+                privacy_suppressed,
+                execution_key,
+                ..
+            },
+        ) => {
+            if p_call != call {
+                map.insert("call", loro_value_from_json(&serde_json::to_value(call)?))?;
+            }
+            if *resolved && (*p_resolved != *resolved || *p_is_error != *is_error) {
+                map.insert("isError", *is_error)?;
+            }
+            if p_output != output
+                && let Some(output) = output
+            {
+                map.insert("output", output.as_str())?;
+            }
+            if p_diff != diff
+                && let Some(diff) = diff
+            {
+                map.insert("diff", loro_value_from_json(&serde_json::to_value(diff)?))?;
+            }
+            if p_output_ref != output_ref
+                && let Some(output_ref) = output_ref
+            {
+                map.insert("outputRef", output_ref.as_str())?;
+            }
+            if p_output_bytes != output_bytes
+                && let Some(output_bytes) = output_bytes
+            {
+                map.insert("outputBytes", *output_bytes as i64)?;
+            }
+            if p_diff_ref != diff_ref
+                && let Some(diff_ref) = diff_ref
+            {
+                map.insert("diffRef", diff_ref.as_str())?;
+            }
+            if p_diff_stats != diff_stats
+                && let Some(diff_stats) = diff_stats
+            {
+                map.insert(
+                    "diffStats",
+                    loro_value_from_json(&serde_json::to_value(diff_stats)?),
+                )?;
+            }
+            if p_subagent_ref != subagent_ref
+                && let Some(subagent_ref) = subagent_ref
+            {
+                map.insert("subagentRef", subagent_ref.as_str())?;
+            }
+            if p_subagent_status != subagent_status
+                && let Some(subagent_status) = subagent_status
+            {
+                map.insert("subagentStatus", subagent_status_str(*subagent_status))?;
+            }
+            if p_subagent_tail != subagent_tail
+                && let Some(subagent_tail) = subagent_tail
+            {
+                map.insert("subagentTail", subagent_tail.as_str())?;
+            }
+            if p_preview_paths != preview_paths && !preview_paths.is_empty() {
+                map.insert("previewPaths", string_list_loro_value(preview_paths))?;
+            }
+            if p_exit_code != exit_code
+                && let Some(exit_code) = exit_code
+            {
+                map.insert("exitCode", *exit_code as i64)?;
+            }
+            if *p_output_truncated != *output_truncated && *output_truncated {
+                map.insert("outputTruncated", true)?;
+            }
+            if p_output_lines != output_lines
+                && let Some(lines) = output_lines
+            {
+                map.insert("outputLines", *lines as i64)?;
+            }
+            if p_review != review
+                && let Some(review) = review
+            {
+                map.insert("review", loro_value_from_json(&serde_json::to_value(review)?))?;
+            }
+            if p_chats != chats && !chats.is_empty() {
+                map.insert("chats", string_list_loro_value(chats))?;
+            }
+            if *p_privacy_suppressed != *privacy_suppressed && *privacy_suppressed {
+                map.insert("privacySuppressed", true)?;
+                delete_suppressed_tool_fields(map);
+            }
+            if p_execution_key != execution_key
+                && let Some(execution_key) = execution_key
+            {
+                map.insert("executionKey", execution_key.as_str())?;
+            }
+            return Ok(());
+        }
+        (
+            Some(MessagePart::Input {
+                questions: p_questions,
+                resolved: p_resolved,
+                answers: p_answers,
+                ..
+            }),
+            MessagePart::Input {
+                questions,
+                resolved,
+                answers,
+                ..
+            },
+        ) => {
+            if p_questions != questions {
+                map.insert(
+                    "questions",
+                    loro_value_from_json(&serde_json::to_value(questions)?),
+                )?;
+            }
+            if p_resolved != resolved {
+                map.insert("resolved", *resolved)?;
+            }
+            if p_answers != answers
+                && let Some(answers) = answers
+            {
+                map.insert(
+                    "answers",
+                    loro_value_from_json(&serde_json::to_value(answers)?),
+                )?;
+            }
+            return Ok(());
+        }
+        (
+            Some(MessagePart::Image {
+                path: p_path,
+                name: p_name,
+                mime_type: p_mime,
+                ..
+            }),
+            MessagePart::Image {
+                path,
+                name,
+                mime_type,
+                ..
+            },
+        ) => {
+            if p_path != path {
+                map.insert("path", path.as_str())?;
+            }
+            if p_name != name {
+                map.insert("name", name.as_str())?;
+            }
+            if p_mime != mime_type {
+                map.insert("mimeType", mime_type.as_str())?;
+            }
+            return Ok(());
+        }
+        (
+            Some(MessagePart::Visual {
+                path: p_path,
+                title: p_title,
+                ..
+            }),
+            MessagePart::Visual { path, title, .. },
+        ) => {
+            if p_path != path {
+                map.insert("path", path.as_str())?;
+            }
+            if p_title != title {
+                map.insert("name", title.as_str())?;
+            }
+            return Ok(());
+        }
+        (
+            Some(MessagePart::Error { message: p_msg, .. }),
+            MessagePart::Error { message, .. },
+        ) => {
+            if p_msg != message {
+                map.insert("message", message.as_str())?;
+            }
+            return Ok(());
+        }
+        (
+            Some(MessagePart::Text { text: p_text, .. }),
+            MessagePart::Text { text, .. },
+        ) => {
+            if p_text != text
+                && let Some(loro::ValueOrContainer::Container(loro::Container::Text(t))) =
+                    map.get("text")
+            {
+                t.update(text, Default::default())
+                    .map_err(|e| DocError::Schema(e.to_string()))?;
+            }
+            return Ok(());
+        }
+        (
+            Some(MessagePart::Reasoning { text: p_text, .. }),
+            MessagePart::Reasoning { text, .. },
+        ) => {
+            if p_text != text
+                && let Some(loro::ValueOrContainer::Container(loro::Container::Text(t))) =
+                    map.get("reasoning")
+            {
+                t.update(text, Default::default())
+                    .map_err(|e| DocError::Schema(e.to_string()))?;
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
+
     let doc_part = to_doc_part(part)?;
     for (key, value) in [
         ("path", &doc_part.path),
@@ -2033,16 +3100,7 @@ fn update_part_fields(map: &LoroMap, part: &MessagePart) -> Result<(), DocError>
         map.insert("subagentTail", subagent_tail.as_str())?;
     }
     if let Some(preview_paths) = &doc_part.preview_paths {
-        map.insert(
-            "previewPaths",
-            loro_value_from_json(&serde_json::Value::Array(
-                preview_paths
-                    .iter()
-                    .cloned()
-                    .map(serde_json::Value::String)
-                    .collect(),
-            )),
-        )?;
+        map.insert("previewPaths", string_list_loro_value(preview_paths))?;
     }
     if let Some(exit_code) = doc_part.exit_code {
         map.insert("exitCode", exit_code as i64)?;
@@ -2057,26 +3115,12 @@ fn update_part_fields(map: &LoroMap, part: &MessagePart) -> Result<(), DocError>
         map.insert("review", loro_value_from_json(review))?;
     }
     if let Some(chats) = &doc_part.chats {
-        map.insert("chats", loro_value_from_json(&serde_json::json!(chats)))?;
+        map.insert("chats", string_list_loro_value(chats))?;
     }
     if let Some(suppressed) = doc_part.privacy_suppressed {
         map.insert("privacySuppressed", suppressed)?;
         if suppressed {
-            for key in [
-                "output",
-                "outputRef",
-                "outputBytes",
-                "exitCode",
-                "outputTruncated",
-                "outputLines",
-                "diff",
-                "diffRef",
-                "diffStats",
-            ] {
-                if map.get(key).is_some() {
-                    let _ = map.delete(key);
-                }
-            }
+            delete_suppressed_tool_fields(map);
         }
     }
     if let Some(execution_key) = &doc_part.execution_key {
@@ -3635,5 +4679,216 @@ mod context_usage_tests {
         assert_eq!(rebuilt.context_usage(), host.context_usage());
         rebuilt.clear_context_usage().unwrap();
         assert_eq!(rebuilt.context_usage(), None);
+    }
+
+    #[test]
+    fn part_level_cache_reuses_unchanged_parts_during_streaming() {
+        let doc = SessionDoc::init("part-cache").unwrap();
+        let mut writer = SegmentWriter::begin(&doc, "a1", "dev", 1).unwrap();
+        let mut folded: Vec<MessagePart> = (0..100)
+            .map(|i| MessagePart::Text {
+                id: format!("p{i}"),
+                text: format!("stable part {i}"),
+            })
+            .collect();
+        writer.sync(&folded).unwrap();
+        assert_eq!(doc.read_entries().unwrap()[0].parts.len(), 100);
+        let initial_part_reads = doc.parts_read();
+        assert_eq!(initial_part_reads, 100);
+
+        for n in 1..=10 {
+            if let MessagePart::Text { text, .. } = folded.last_mut().unwrap() {
+                text.push_str(&format!(" chunk-{n}"));
+            }
+            writer.sync(&folded).unwrap();
+            let entries = doc.read_entries().unwrap();
+            assert_eq!(entries, doc.read_entries_whole().unwrap());
+        }
+        // Only the 1 streaming part should be re-decoded per tick (10 total), not 10 * 100.
+        assert_eq!(doc.parts_read() - initial_part_reads, 10);
+
+        // Changing only scalar status should do 0 part decodes.
+        let before_status = doc.parts_read();
+        doc.set_message_status("a1", MessageStatus::Complete).unwrap();
+        let entries = doc.read_entries().unwrap();
+        assert_eq!(entries, doc.read_entries_whole().unwrap());
+        assert_eq!(entries[0].status, Some(MessageStatus::Complete));
+        assert_eq!(doc.parts_read() - before_status, 0);
+    }
+
+    #[test]
+    fn segment_writer_selective_update_avoids_redundant_oplog_writes() {
+        let doc = SessionDoc::init("selective-update").unwrap();
+        let mut writer = SegmentWriter::begin(&doc, "a1", "dev", 1).unwrap();
+        let big_command = "echo ".to_owned() + &"a".repeat(8 * 1024);
+        let mut folded = vec![MessagePart::Tool {
+            id: "t1".into(),
+            call: zeronium_proto::ToolCall::Exec {
+                command: big_command.clone(),
+            },
+            is_error: false,
+            resolved: false,
+            output: None,
+            diff: None,
+            output_ref: None,
+            output_bytes: None,
+            diff_ref: None,
+            diff_stats: None,
+            subagent_ref: None,
+            subagent_status: None,
+            subagent_tail: None,
+            preview_paths: Vec::new(),
+            exit_code: None,
+            output_truncated: false,
+            output_lines: None,
+            review: None,
+            chats: Vec::new(),
+            privacy_suppressed: false,
+            execution_key: None,
+        }];
+        writer.sync(&folded).unwrap();
+        let vv_after_call = doc.doc().oplog_vv();
+
+        // Update only resolved + exit_code + small output (big `call` unchanged).
+        if let MessagePart::Tool {
+            resolved,
+            output,
+            exit_code,
+            ..
+        } = &mut folded[0]
+        {
+            *resolved = true;
+            *output = Some("ok".into());
+            *exit_code = Some(0);
+        }
+        writer.sync(&folded).unwrap();
+        let delta = doc
+            .export(ExportMode::updates(&vv_after_call))
+            .unwrap();
+        // If `call` (8 KiB) had been re-inserted, the delta would be > 8 KiB.
+        assert!(
+            delta.len() < 1024,
+            "selective update should not re-write unchanged 8 KiB call (delta was {} bytes)",
+            delta.len()
+        );
+        let entries = doc.read_entries().unwrap();
+        assert_eq!(entries[0].parts, folded);
+    }
+
+    #[test]
+    fn shallow_snapshot_compaction_converges_across_two_and_three_peers() {
+        let msg = |id: &str, text: &str| SessionMessageEntry {
+            id: id.into(),
+            role: MessageRole::User,
+            parts: vec![MessagePart::Text {
+                id: format!("{id}-t"),
+                text: text.into(),
+            }],
+            created_at: 1,
+            device_id: "dev".into(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        };
+
+        // Peer A builds history; Peer B syncs early (will become lagging); Peer C starts empty.
+        let a_full = SessionDoc::init("compact-chat").unwrap();
+        a_full.doc().set_peer_id(1).unwrap();
+        a_full.push_message(&msg("m0", "initial")).unwrap();
+
+        let peer_b = SessionDoc::from_doc(LoroDoc::new());
+        peer_b.doc().set_peer_id(2).unwrap();
+        peer_b.import(&a_full.export_snapshot().unwrap()).unwrap();
+
+        // Peer A makes many more edits and compacts via ShallowSnapshot, then reopens shallow.
+        let mut writer = SegmentWriter::begin(&a_full, "a1", "dev-a", 2).unwrap();
+        let mut text = String::new();
+        for i in 0..50 {
+            text.push_str(&format!("word-{i} "));
+            writer
+                .sync(&[MessagePart::Text {
+                    id: "p0".into(),
+                    text: text.clone(),
+                }])
+                .unwrap();
+        }
+        writer
+            .finish(
+                &[MessagePart::Text {
+                    id: "p0".into(),
+                    text: text.clone(),
+                }],
+                MessageStatus::Complete,
+            )
+            .unwrap();
+
+        let full_bytes = a_full.export_snapshot().unwrap();
+        let compacted = a_full.export_compacted_snapshot().unwrap();
+        assert!(
+            compacted.len() < full_bytes.len(),
+            "compacted shallow snapshot ({}) should be smaller than full ({})",
+            compacted.len(),
+            full_bytes.len()
+        );
+
+        // Reload Peer A from compacted ShallowSnapshot (now is_shallow() == true).
+        let peer_a = SessionDoc::from_doc(LoroDoc::new());
+        peer_a.doc().set_peer_id(1).unwrap();
+        peer_a.import(&compacted).unwrap();
+        assert!(peer_a.doc().is_shallow());
+
+        // Peer A makes a post-compaction edit; lagging Peer B makes a concurrent offline edit!
+        peer_a.push_message(&msg("m-after-compact", "from-a")).unwrap();
+        peer_b.push_message(&msg("m-offline-b", "from-b")).unwrap();
+
+        // 2-peer: empty Peer C imports from shallow Peer A.
+        let peer_c = SessionDoc::from_doc(LoroDoc::new());
+        peer_c.doc().set_peer_id(3).unwrap();
+        let a_to_c = peer_a.export_for_peer(&peer_c.doc().oplog_vv()).unwrap();
+        peer_c.import(&a_to_c).unwrap();
+        assert_eq!(peer_c.read_entries().unwrap(), peer_a.read_entries().unwrap());
+
+        // 2-peer: lagging Peer B with concurrent edit syncs bidirectionally with shallow Peer A.
+        let a_to_b = peer_a.export_for_peer(&peer_b.doc().oplog_vv()).unwrap();
+        let peer_b = match peer_b.import_peer_bytes(&a_to_b).unwrap() {
+            ImportPeerOutcome::Rebased(rebased) => rebased,
+            ImportPeerOutcome::Applied(_) => peer_b,
+        };
+        let b_to_a = peer_b.export_for_peer(&peer_a.doc().oplog_vv()).unwrap();
+        let peer_a = match peer_a.import_peer_bytes(&b_to_a).unwrap() {
+            ImportPeerOutcome::Rebased(rebased) => rebased,
+            ImportPeerOutcome::Applied(_) => peer_a,
+        };
+
+        let a_entries = peer_a.read_entries().unwrap();
+        let b_entries = peer_b.read_entries().unwrap();
+        assert_eq!(a_entries, b_entries, "shallow peer A and lagging peer B must converge");
+        assert!(a_entries.iter().any(|e| e.id == "m0"));
+        assert!(a_entries.iter().any(|e| e.id == "a1"));
+        assert!(a_entries.iter().any(|e| e.id == "m-after-compact"));
+        assert!(a_entries.iter().any(|e| e.id == "m-offline-b"));
+
+        // 3-peer: Peer C also makes an edit and syncs with both A and B.
+        peer_c.push_message(&msg("m-from-c", "from-c")).unwrap();
+        let a_to_c2 = peer_a.export_for_peer(&peer_c.doc().oplog_vv()).unwrap();
+        let c_to_a = peer_c.export_for_peer(&peer_a.doc().oplog_vv()).unwrap();
+        assert!(matches!(
+            peer_c.import_peer_bytes(&a_to_c2).unwrap(),
+            ImportPeerOutcome::Applied(_)
+        ));
+        assert!(matches!(
+            peer_a.import_peer_bytes(&c_to_a).unwrap(),
+            ImportPeerOutcome::Applied(_)
+        ));
+        let a_to_b2 = peer_a.export_for_peer(&peer_b.doc().oplog_vv()).unwrap();
+        assert!(matches!(
+            peer_b.import_peer_bytes(&a_to_b2).unwrap(),
+            ImportPeerOutcome::Applied(_)
+        ));
+
+        assert_eq!(peer_a.read_entries().unwrap(), peer_b.read_entries().unwrap());
+        assert_eq!(peer_a.read_entries().unwrap(), peer_c.read_entries().unwrap());
+        assert!(peer_c.read_entries().unwrap().iter().any(|e| e.id == "m-offline-b"));
+        assert!(peer_b.read_entries().unwrap().iter().any(|e| e.id == "m-from-c"));
     }
 }

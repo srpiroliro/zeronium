@@ -1,6 +1,8 @@
 use std::any::{Any, TypeId};
 use std::collections::{HashMap, HashSet};
 
+use zeronium_proto::Space;
+
 struct Entry {
     kind: String,
     rows: Box<dyn Any + Send>,
@@ -13,6 +15,8 @@ pub(super) struct RowCache {
     entries: HashMap<(String, TypeId), Entry>,
     versions: HashMap<String, u64>,
     epoch: u64,
+    spaces_with_looks: Option<(u64, u64, Vec<Space>)>,
+    pub(super) spaces_rebuilds: u64,
 }
 
 impl RowCache {
@@ -30,11 +34,50 @@ impl RowCache {
             entry.all = true;
             entry.dirty.clear();
         }
+        self.spaces_with_looks = None;
         self.epoch += 1;
     }
 
     pub(super) fn version(&self, kind: &str) -> u64 {
         self.epoch + self.versions.get(kind).copied().unwrap_or(0)
+    }
+
+    pub(super) fn read_spaces_with_looks(
+        &mut self,
+        spaces_kind: &str,
+        looks_kind: &str,
+        rebuild: impl FnOnce() -> Vec<Space>,
+    ) -> Vec<Space> {
+        let ver = (self.version(spaces_kind), self.version(looks_kind));
+        if let Some((sv, lv, cached)) = &self.spaces_with_looks
+            && (*sv, *lv) == ver
+        {
+            return cached.clone();
+        }
+        self.spaces_rebuilds += 1;
+        let fresh = rebuild();
+        self.spaces_with_looks = Some((ver.0, ver.1, fresh.clone()));
+        fresh
+    }
+
+    pub(super) fn read_space_with_look(
+        &mut self,
+        spaces_kind: &str,
+        looks_kind: &str,
+        space_id: &str,
+        rebuild: impl FnOnce() -> Vec<Space>,
+    ) -> Option<Space> {
+        let ver = (self.version(spaces_kind), self.version(looks_kind));
+        let cached = match &self.spaces_with_looks {
+            Some((sv, lv, cached)) if (*sv, *lv) == ver => cached,
+            _ => {
+                self.spaces_rebuilds += 1;
+                let fresh = rebuild();
+                self.spaces_with_looks = Some((ver.0, ver.1, fresh));
+                &self.spaces_with_looks.as_ref().expect("just inserted").2
+            }
+        };
+        cached.iter().find(|s| s.id == space_id).cloned()
     }
 
     pub(super) fn read<T: Clone + Send + 'static>(

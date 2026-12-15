@@ -7,6 +7,51 @@ use zeronium_proto::{
 const SECTIONS: &str = "sidebarSections";
 const LOCATIONS: &str = "sidebarLocations";
 
+pub(super) fn resolve_sidebar_location(
+    location: Option<&RegistryRow>,
+    pin: Option<&RegistryRow>,
+) -> String {
+    let location_clock = location.and_then(|r| r.clocks.get("location"));
+    let pin_clock = pin.and_then(|r| r.clocks.get("pinned"));
+    if location_clock.is_some() && location_clock >= pin_clock {
+        return location
+            .and_then(|r| {
+                r.fields
+                    .get("location")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default();
+    }
+    if pin
+        .and_then(|r| r.fields.get("pinned"))
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        "pinned".into()
+    } else {
+        String::new()
+    }
+}
+
+fn location_order_key(row: &RegistryRow) -> Option<String> {
+    row.fields
+        .get("orderKey")
+        .and_then(Value::as_str)
+        .filter(|key| valid_pin_order_key(key))
+        .filter(|_| row.clocks.get("orderKey") >= row.clocks.get("location"))
+        .map(str::to_owned)
+}
+
+fn sort_section_members(members: &mut [(String, Option<String>)]) {
+    members.sort_by(|a, b| match (&a.1, &b.1) {
+        (Some(x), Some(y)) => x.cmp(y).then(a.0.cmp(&b.0)),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => a.0.cmp(&b.0),
+    });
+}
+
 impl RegistryDoc {
     pub(super) fn observe_sidebar_row(&mut self, kind: &str, id: &str) {
         if let Some(clock) = self
@@ -26,33 +71,11 @@ impl RegistryDoc {
         }
     }
 
-    fn sidebar_location(&self, id: &str, pin: Option<&RegistryRow>) -> String {
-        let location = self.overlay_row(LOCATIONS, id);
-        let location_clock = location.as_ref().and_then(|r| r.clocks.get("location"));
-        let pin_clock = pin.and_then(|r| r.clocks.get("pinned"));
-        if location_clock.is_some() && location_clock >= pin_clock {
-            return location
-                .and_then(|r| {
-                    r.fields
-                        .get("location")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                })
-                .unwrap_or_default();
-        }
-        if pin
-            .and_then(|r| r.fields.get("pinned"))
-            .and_then(Value::as_bool)
-            == Some(true)
-        {
-            "pinned".into()
-        } else {
-            String::new()
-        }
-    }
-
-    pub(super) fn sidebar_location_is_pinned(&self, id: &str, pin: &RegistryRow) -> bool {
-        self.sidebar_location(id, Some(pin)) == "pinned"
+    pub(super) fn sidebar_location_is_pinned_with(
+        location: Option<&RegistryRow>,
+        pin: &RegistryRow,
+    ) -> bool {
+        resolve_sidebar_location(location, Some(pin)) == "pinned"
     }
 
     pub(super) fn write_sidebar_location(&mut self, id: &str, location: &str) {
@@ -94,21 +117,39 @@ impl RegistryDoc {
     }
 
     pub(super) fn sidebar_sections(&self) -> Vec<SidebarSection> {
-        self.ordered_sidebar_sections()
+        let sections = self.ordered_sidebar_sections();
+        if sections.is_empty() {
+            return Vec::new();
+        }
+        let pins: HashMap<String, RegistryRow> = self
+            .overlay_rows(KIND_SIDEBAR_PINS)
+            .into_iter()
+            .map(|r| (r.id.clone(), r))
+            .collect();
+        let mut by_section: HashMap<String, Vec<(String, Option<String>)>> = HashMap::new();
+        for row in self.overlay_rows(LOCATIONS) {
+            let location = resolve_sidebar_location(Some(&row), pins.get(&row.id));
+            if location.is_empty() {
+                continue;
+            }
+            let key = location_order_key(&row);
+            by_section.entry(location).or_default().push((row.id, key));
+        }
+        sections
             .into_iter()
             .filter_map(|(row, _)| {
-                let session_ids = self
-                    .sidebar_section_members(&row.id)
-                    .into_iter()
-                    .map(|(id, _)| id)
-                    .collect();
+                let name = row.fields.get("name")?.as_str()?.into();
+                let collapsed = row
+                    .fields
+                    .get("collapsed")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let mut members = by_section.remove(&row.id).unwrap_or_default();
+                sort_section_members(&mut members);
+                let session_ids = members.into_iter().map(|(id, _)| id).collect();
                 Some(SidebarSection {
-                    name: row.fields.get("name")?.as_str()?.into(),
-                    collapsed: row
-                        .fields
-                        .get("collapsed")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
+                    name,
+                    collapsed,
                     id: row.id,
                     session_ids,
                 })
@@ -117,30 +158,21 @@ impl RegistryDoc {
     }
 
     fn sidebar_section_members(&self, section: &str) -> Vec<(String, Option<String>)> {
+        let pins: HashMap<String, RegistryRow> = self
+            .overlay_rows(KIND_SIDEBAR_PINS)
+            .into_iter()
+            .map(|r| (r.id.clone(), r))
+            .collect();
         let mut members: Vec<_> = self
             .overlay_rows(LOCATIONS)
             .into_iter()
-            .filter(|r| {
-                self.sidebar_location(&r.id, self.overlay_row(KIND_SIDEBAR_PINS, &r.id).as_ref())
-                    == section
-            })
+            .filter(|r| resolve_sidebar_location(Some(r), pins.get(&r.id)) == section)
             .map(|r| {
-                let key = r
-                    .fields
-                    .get("orderKey")
-                    .and_then(Value::as_str)
-                    .filter(|key| valid_pin_order_key(key))
-                    .filter(|_| r.clocks.get("orderKey") >= r.clocks.get("location"))
-                    .map(str::to_owned);
+                let key = location_order_key(&r);
                 (r.id, key)
             })
             .collect();
-        members.sort_by(|a, b| match (&a.1, &b.1) {
-            (Some(x), Some(y)) => x.cmp(y).then(a.0.cmp(&b.0)),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => a.0.cmp(&b.0),
-        });
+        sort_section_members(&mut members);
         members
     }
 
@@ -413,5 +445,70 @@ impl RegistryDoc {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zeronium_proto::{SidebarPinChange, SidebarSectionChange};
+
+    #[test]
+    fn single_pass_sidebar_sections_matches_membership_ordering_and_pins() {
+        let mut doc = RegistryDoc::new("dev-a");
+        let now = chrono::Utc::now();
+        for i in 0..8 {
+            doc.claim_chat(&format!("c{i}"), None, None, now);
+        }
+        doc.change_sidebar_pin(&SidebarPinChange::Section {
+            change: SidebarSectionChange::Create {
+                id: "sec-1".into(),
+                name: "Work".into(),
+            },
+        })
+        .unwrap();
+        doc.change_sidebar_pin(&SidebarPinChange::Section {
+            change: SidebarSectionChange::Create {
+                id: "sec-2".into(),
+                name: "Personal".into(),
+            },
+        })
+        .unwrap();
+        for (chat, sec) in [("c0", "sec-1"), ("c1", "sec-1"), ("c2", "sec-2"), ("c3", "sec-1")] {
+            doc.change_sidebar_pin(&SidebarPinChange::Section {
+                change: SidebarSectionChange::Assign {
+                    session_id: chat.into(),
+                    section_id: Some(sec.into()),
+                    after: None,
+                    before: None,
+                },
+            })
+            .unwrap();
+        }
+        // Pin c1 after assigning it to sec-1 -> c1 moves to pinned, out of sec-1.
+        doc.change_sidebar_pin(&SidebarPinChange::Pin {
+            session_id: "c1".into(),
+            after: None,
+            before: None,
+        })
+        .unwrap();
+        // Move c3 before c0 inside sec-1.
+        doc.change_sidebar_pin(&SidebarPinChange::Section {
+            change: SidebarSectionChange::Assign {
+                session_id: "c3".into(),
+                section_id: Some("sec-1".into()),
+                after: None,
+                before: Some("c0".into()),
+            },
+        })
+        .unwrap();
+
+        let prefs = doc.sidebar_preferences().unwrap();
+        assert_eq!(prefs.pinned_session_ids, vec!["c1"]);
+        assert_eq!(prefs.sections.len(), 2);
+        assert_eq!(prefs.sections[0].id, "sec-1");
+        assert_eq!(prefs.sections[0].session_ids, vec!["c3", "c0"]);
+        assert_eq!(prefs.sections[1].id, "sec-2");
+        assert_eq!(prefs.sections[1].session_ids, vec!["c2"]);
     }
 }

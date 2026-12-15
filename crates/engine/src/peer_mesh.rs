@@ -650,7 +650,7 @@ async fn run_doc_sync_stream(
 ) {
     let doc_host_open = doc_host.clone();
     let chat_open = chat_id.clone();
-    let handle = match tokio::task::spawn_blocking(move || doc_host_open.open_for_peer_sync(&chat_open)).await {
+    let mut handle = match tokio::task::spawn_blocking(move || doc_host_open.open_for_peer_sync(&chat_open)).await {
         Ok(Ok(h)) => h,
         Ok(Err(err)) => {
             tracing::warn!(peer = %peer_id, chat = %chat_id, error = %err, "doc sync: open failed");
@@ -693,16 +693,11 @@ async fn run_doc_sync_stream(
         let doc = handle.doc_ref().clone();
         let pvv_snapshot = pvv.clone();
         let exported = tokio::task::spawn_blocking(move || {
-            let loro = doc.doc();
-            let current = loro.oplog_vv();
+            let current = doc.doc().oplog_vv();
             if pvv_snapshot.includes_vv(&current) {
-                return Ok::<_, loro::LoroError>(None);
+                return Ok::<_, loro::LoroEncodeError>(None);
             }
-            let delta = if pvv_snapshot.is_empty() {
-                loro.export(loro::ExportMode::Snapshot)?
-            } else {
-                loro.export(loro::ExportMode::updates(&pvv_snapshot))?
-            };
+            let delta = doc.export_for_peer(&pvv_snapshot)?;
             let current_bytes = current.encode();
             let mut frame = Vec::with_capacity(5 + current_bytes.len() + delta.len());
             frame.push(DOC_FRAME_DELTA);
@@ -778,11 +773,37 @@ async fn run_doc_sync_stream(
                                 if delta_start < bytes.len() {
                                     let doc = handle.doc_ref().clone();
                                     let import_res = tokio::task::spawn_blocking(move || {
-                                        doc.import(&bytes[delta_start..])
+                                        doc.import_peer_bytes(&bytes[delta_start..])
                                     })
                                     .await;
                                     match import_res {
-                                        Ok(Ok(_)) => handle.touch_access(),
+                                        Ok(Ok(zeronium_doc::ImportPeerOutcome::Applied(_))) => {
+                                            handle.touch_access();
+                                        }
+                                        Ok(Ok(zeronium_doc::ImportPeerOutcome::Rebased(rebased))) => {
+                                            let doc_host_swap = doc_host.clone();
+                                            let chat_swap = chat_id.clone();
+                                            match tokio::task::spawn_blocking(move || {
+                                                doc_host_swap.replace_rebased_doc(&chat_swap, rebased)
+                                            })
+                                            .await
+                                            {
+                                                Ok(Ok(next)) => {
+                                                    handle = next;
+                                                    changes = handle.subscribe_changes();
+                                                    let _ = *changes.borrow_and_update();
+                                                    handle.touch_access();
+                                                }
+                                                Ok(Err(err)) => {
+                                                    tracing::warn!(peer = %peer_id, chat = %chat_id, error = %err, "doc sync: rebased doc swap failed");
+                                                    break;
+                                                }
+                                                Err(err) => {
+                                                    tracing::warn!(peer = %peer_id, chat = %chat_id, error = %err, "doc sync: rebased doc swap task failed");
+                                                    break;
+                                                }
+                                            }
+                                        }
                                         Ok(Err(err)) => {
                                             tracing::warn!(peer = %peer_id, chat = %chat_id, error = ?err, "doc sync: loro import failed");
                                         }

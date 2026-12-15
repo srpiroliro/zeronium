@@ -107,7 +107,7 @@ impl RepositoryLook {
 }
 
 impl RegistryDoc {
-    pub(super) fn spaces_with_looks(&self) -> Vec<Space> {
+    fn compute_spaces_with_looks(&self) -> Vec<Space> {
         let rows = self.overlay_rows(KIND_SPACES);
         let mut spaces: Vec<(Space, &RegistryRow)> = rows
             .iter()
@@ -143,15 +143,37 @@ impl RegistryDoc {
             .collect()
     }
 
+    pub(super) fn spaces_with_looks(&self) -> Vec<Space> {
+        let values = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .read_spaces_with_looks(KIND_SPACES, KIND_REPOSITORY_LOOKS, || {
+                self.compute_spaces_with_looks()
+            });
+        #[cfg(test)]
+        {
+            let fresh = self.compute_spaces_with_looks();
+            assert_eq!(
+                fresh, values,
+                "registry spaces_with_looks cache is stale: a mutation didn't invalidate spaces/looks"
+            );
+        }
+        values
+    }
+
     pub(super) fn space_with_look(&self, space_id: &str) -> Option<Space> {
         let row = self.overlay_row(KIND_SPACES, space_id)?;
         let space = Space::from(row_to::<crate::workspace::RawSpace>(&row)?);
         if shared_identity(space.repository_id.as_deref()).is_none() {
             return Some(space);
         }
-        self.spaces_with_looks()
-            .into_iter()
-            .find(|s| s.id == space_id)
+        self.cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .read_space_with_look(KIND_SPACES, KIND_REPOSITORY_LOOKS, space_id, || {
+                self.compute_spaces_with_looks()
+            })
     }
 
     pub(super) fn write_look_field(&mut self, space_id: &str, field: &str, value: Value) -> bool {
@@ -211,5 +233,52 @@ mod tests {
         assert_eq!(shared_identity(Some("local:abc")), None);
         assert_eq!(shared_identity(Some("")), None);
         assert_eq!(shared_identity(None), None);
+    }
+
+    #[test]
+    fn read_spaces_caches_until_spaces_or_looks_change() {
+        let mut doc = RegistryDoc::new("dev-a");
+        doc.set_local_only(true);
+        let now = chrono::Utc::now();
+        let make_space = |id: &str, repo: &str| Space {
+            id: id.into(),
+            device_id: "dev-a".into(),
+            path: format!("/repo/{id}"),
+            name: Some(format!("Space {id}")),
+            icon: None,
+            git_detected: true,
+            git_checked_at: Some(now),
+            checkout_id: Some(format!("co-{id}")),
+            repository_id: Some(repo.into()),
+            github_repo: None,
+            created_at: now,
+        };
+        doc.upsert_space(&make_space("s1", "github.com/o/r")).unwrap();
+        doc.upsert_space(&make_space("s2", "github.com/o/r")).unwrap();
+
+        let first = doc.read_spaces().unwrap();
+        assert_eq!(first.len(), 2);
+        let rebuilds_after_first = doc.cache.lock().unwrap().spaces_rebuilds;
+        assert_eq!(rebuilds_after_first, 1);
+
+        // Repeated reads hit cache without rebuilding.
+        assert_eq!(doc.read_spaces().unwrap(), first);
+        assert_eq!(doc.space("s1").unwrap(), Some(first[0].clone()));
+        assert_eq!(doc.cache.lock().unwrap().spaces_rebuilds, 1);
+
+        // Unrelated kind mutation (chats) must NOT invalidate spaces cache.
+        doc.claim_chat("c1", Some("/repo/s1"), Some("s1"), now);
+        assert_eq!(doc.read_spaces().unwrap(), first);
+        assert_eq!(doc.cache.lock().unwrap().spaces_rebuilds, 1);
+
+        // Mutating a shared look invalidates and reflects new name across both spaces.
+        assert!(doc.rename_space("s1", Some("Renamed")).unwrap());
+        let renamed = doc.read_spaces().unwrap();
+        assert_eq!(doc.cache.lock().unwrap().spaces_rebuilds, 2);
+        assert!(renamed.iter().all(|s| s.name.as_deref() == Some("Renamed")));
+
+        // Subsequent read hits cache again.
+        assert_eq!(doc.read_spaces().unwrap(), renamed);
+        assert_eq!(doc.cache.lock().unwrap().spaces_rebuilds, 2);
     }
 }
