@@ -176,7 +176,30 @@ impl LayoutFrame {
         self.rows.get(index as usize).map(|r| self.placement_of(index as usize, r))
     }
 
+    pub fn all_placements(&self) -> Vec<RowPlacement> {
+        self.rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| self.placement_of(i, r))
+            .collect()
+    }
+
     pub fn index_of(&self, key: u64) -> Option<u32> {
+        if let Some(map) = self.index.get() {
+            return map.get(&key).copied();
+        }
+        // Streaming updates query near the bottom of the transcript; avoid allocating a
+        // full HashMap on the main thread when the key sits in the tail or a short list.
+        let tail_start = self.rows.len().saturating_sub(64);
+        if let Some(rel) = self.rows[tail_start..].iter().rposition(|r| r.core.key == key) {
+            return Some((tail_start + rel) as u32);
+        }
+        if self.rows.len() <= 256 {
+            return self.rows[..tail_start]
+                .iter()
+                .rposition(|r| r.core.key == key)
+                .map(|i| i as u32);
+        }
         self.index
             .get_or_init(|| self.rows.iter().enumerate().map(|(i, r)| (r.core.key, i as u32)).collect())
             .get(&key)
@@ -272,7 +295,8 @@ pub fn layout_fixture_markdown() -> String {
     FIXTURE.to_owned()
 }
 
-const WIDTH_CACHE_BUDGET: usize = 4 << 20;
+const WIDTH_CACHE_BUDGET: usize = 12 << 20;
+const WIDTH_CACHE_HARD_BUDGET: usize = 24 << 20;
 
 pub(crate) const FIXTURE: &str = include_str!("fixture.md");
 
@@ -620,7 +644,10 @@ impl Worker {
             }
             if dirty && self.width > 0.0 && self.typo.has_faces() {
                 self.pass();
-                if self.cache.stats().bytes > WIDTH_CACHE_BUDGET {
+                let bytes = self.cache.stats().bytes;
+                if bytes > WIDTH_CACHE_HARD_BUDGET
+                    || (!self.input.streaming && !self.input.working && bytes > WIDTH_CACHE_BUDGET)
+                {
                     self.cache = WidthCache::new();
                 }
             }

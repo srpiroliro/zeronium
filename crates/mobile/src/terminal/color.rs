@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use zeronium_term::emulator::CellColor;
 
 pub const MIN_CONTRAST: f32 = 3.0;
@@ -50,16 +52,26 @@ fn channels(rgb: u32) -> [f32; 3] {
     [(rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff].map(|c| c as f32 / 255.0)
 }
 
+fn srgb_lut() -> &'static [f32; 256] {
+    static LUT: OnceLock<[f32; 256]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let c = i as f32 / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        })
+    })
+}
+
 fn luminance(rgb: u32) -> f32 {
-    let lin = |c: f32| {
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    let [r, g, b] = channels(rgb);
-    0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+    let lut = srgb_lut();
+    let r = lut[((rgb >> 16) & 0xff) as usize];
+    let g = lut[((rgb >> 8) & 0xff) as usize];
+    let b = lut[(rgb & 0xff) as usize];
+    0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
 pub fn contrast(a: u32, b: u32) -> f32 {

@@ -4,7 +4,7 @@ local BACKTICK, TILDE, DOLLAR, SLASH, NEWLINE, SPACE, TAB, BRACKET = 96, 126, 36
 local ZERONIUM_LINK = "^%[[^%]\n]*%]%(zeronium%-[%a]+:[^%)%s]*%)"
 local SPECIAL = "[\n\\%[`%$]"
 local DEFINITION = "^[ \t>%-%+%*%d%.%)]*%[[^%]\n]+%]:"
-local HTML = "^[ \t>%-%+%*%d%.%)]*<[%a!%?/]"
+local HTML_OPEN = "^[ \t>%-%+%*%d%.%)]*<"
 
 local function blank(b: number?): boolean
 	return b == nil or b == SPACE or b == TAB or b == NEWLINE
@@ -84,8 +84,77 @@ function M.scan(): Scan
 	}
 end
 
-local function distant(src: string, at: number): boolean
-	return string.find(src, DEFINITION, at) ~= nil or string.find(src, HTML, at) ~= nil
+-- Only link reference definitions and CommonMark §4.6 HTML block types 1-5 can
+-- cross a blank line (\n\n) and affect blocks outside the current chunk.
+-- Ordinary inline tags, generics (<T>), autolinks (<https://...>), closing tags,
+-- and Type 6/7 HTML blocks (<div>, <table>, etc.) end at the next blank line.
+local function html_multiline(src: string, at: number, eol: number?): boolean
+	local _, after = string.find(src, HTML_OPEN, at)
+	if not after then
+		return false
+	end
+	local b = string.byte(src, after + 1)
+	if b == 33 then -- '!'
+		local b2 = string.byte(src, after + 2)
+		if b2 == 45 and string.byte(src, after + 3) == 45 then -- <!--
+			if eol then
+				local close = string.find(src, "-->", after + 4, true)
+				if close and close < eol then
+					return false
+				end
+			end
+			return true
+		end
+		if b2 == 91 and string.sub(src, after + 2, after + 8) == "[CDATA[" then -- <![CDATA[
+			if eol then
+				local close = string.find(src, "]]>", after + 9, true)
+				if close and close < eol then
+					return false
+				end
+			end
+			return true
+		end
+		if b2 ~= nil and ((b2 >= 65 and b2 <= 90) or (b2 >= 97 and b2 <= 122)) then -- <!A..Z
+			if eol then
+				local close = string.find(src, ">", after + 3, true)
+				if close and close < eol then
+					return false
+				end
+			end
+			return true
+		end
+		return false
+	elseif b == 63 then -- '?' (<?)
+		if eol then
+			local close = string.find(src, "?>", after + 2, true)
+			if close and close < eol then
+				return false
+			end
+		end
+		return true
+	elseif b ~= nil and ((b >= 65 and b <= 90) or (b >= 97 and b <= 122)) then
+		local tag = string.match(src, "^(%a+)", after + 1)
+		if tag then
+			local l = string.lower(tag)
+			if l == "pre" or l == "script" or l == "style" or l == "textarea" then
+				local next_b = string.byte(src, after + 1 + #tag)
+				if next_b == nil or next_b == SPACE or next_b == TAB or next_b == NEWLINE or next_b == 13 or next_b == 62 then
+					if eol then
+						local line = string.lower(string.sub(src, after + 1 + #tag, eol - 1))
+						if string.find(line, `</{l}>`, 1, true) ~= nil then
+							return false
+						end
+					end
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+local function distant(src: string, at: number, eol: number?): boolean
+	return string.find(src, DEFINITION, at) ~= nil or (eol ~= nil and html_multiline(src, at, eol))
 end
 
 local function read(st: Scan)
@@ -304,7 +373,7 @@ local function look_at_lines(st: Scan, src: string)
 			if run and #run >= 3 and eol and not (string.byte(run, 1) == BACKTICK and string.find(info, "`", string.find(info, run, 1, true) :: number + #run, true)) then
 				st.line_fence = { mark = string.byte(run, 1), run = #run }
 				table.insert(st.fences, { from = at, to = math.huge })
-			elseif distant(src, at) then
+			elseif distant(src, at, eol) then
 				st.whole = true
 			end
 			if not eol then
@@ -338,7 +407,15 @@ local function still_unclosed(st: Scan, src: string): boolean
 end
 
 function M.feed(st: Scan, src: string): boolean
-	local goes_on = #src >= #st.src and (st.src == "" or string.find(src, st.src, 1, true) == 1)
+	if src == st.src then
+		return false
+	end
+	local prev_len = #st.src
+	local goes_on = #src > prev_len
+		and (prev_len == 0
+			or (string.byte(src, 1) == string.byte(st.src, 1)
+				and string.byte(src, prev_len) == string.byte(st.src, prev_len)
+				and string.sub(src, 1, prev_len) == st.src))
 	local over = not goes_on or not still_unclosed(st, src)
 	if over then
 		table.clear(st :: any)

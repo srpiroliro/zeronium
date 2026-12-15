@@ -234,6 +234,63 @@ end
 
 local CALLS_OPEN = ui.state("activity_calls_open", {} :: { [string]: boolean })
 local GROUPS_CHOSEN = ui.state("activity_groups_chosen", {} :: { [string]: boolean })
+local call_open_subs: { [string]: { State<boolean> } } = {}
+local group_chosen_subs: { [string]: { State<boolean?> } } = {}
+
+local function subscribe_key<T>(subs: { [string]: { State<T> } }, key: string, initial: T): State<T>
+	local sig = ui.use_state(initial)
+	local list = subs[key]
+	if not list then
+		list = { sig }
+		subs[key] = list
+	else
+		table.insert(list, sig)
+	end
+	ui.on_cleanup(function()
+		local cur = subs[key]
+		if not cur then
+			return
+		end
+		for i = #cur, 1, -1 do
+			if cur[i] == sig then
+				table.remove(cur, i)
+				break
+			end
+		end
+		if #cur == 0 then
+			subs[key] = nil
+		end
+	end)
+	return sig
+end
+
+local function use_call_open(id: string): State<boolean>
+	return subscribe_key(call_open_subs, id, CALLS_OPEN:peek()[id] == true)
+end
+
+local function set_call_open(id: string, on: boolean)
+	CALLS_OPEN:set_key(id, if on then true else nil)
+	local list = call_open_subs[id]
+	if list then
+		for _, sig in list do
+			sig:set(on)
+		end
+	end
+end
+
+local function use_group_chosen(key: string): State<boolean?>
+	return subscribe_key(group_chosen_subs, key, GROUPS_CHOSEN:peek()[key])
+end
+
+local function set_group_chosen(key: string, on: boolean)
+	GROUPS_CHOSEN:set_key(key, on)
+	local list = group_chosen_subs[key]
+	if list then
+		for _, sig in list do
+			sig:set(on)
+		end
+	end
+end
 local anon_gen = 0
 
 local THOUGHT_LINES = 4
@@ -349,13 +406,12 @@ local function thought_row(
 	local line = ui.theme.get("zeronium.prose.small.line") :: number
 	local folded_h = THOUGHT_LINES * line
 	local body = ui.ref()
+	local open_sig = use_call_open(id)
 	local function is_open(): boolean
-		return CALLS_OPEN:get()[id] == true
+		return open_sig:get()
 	end
 	local function set_open(on: boolean)
-		local all = table.clone(CALLS_OPEN:peek())
-		all[id] = on
-		CALLS_OPEN:set(all)
+		set_call_open(id, on)
 	end
 	local function live(): boolean
 		return now().live == true
@@ -546,11 +602,12 @@ local function row(
 	local function has_expandable(): boolean
 		return has_call() or has_detail() or has_pictures()
 	end
+	local open_sig = use_call_open(id)
 	local function showing(): boolean
 		if not has_expandable() then
 			return false
 		end
-		return CALLS_OPEN:get()[id] == true
+		return open_sig:get()
 	end
 	local function lane(): any
 		return if open_subagent then (now() :: any).subagent else nil
@@ -583,7 +640,7 @@ local function row(
 			return
 		end
 		if has_expandable() then
-			CALLS_OPEN:set_key(id, if showing() then nil else true)
+			set_call_open(id, not showing())
 		end
 	end
 	local function glyph_node(): Node
@@ -905,14 +962,13 @@ return ui.component(function(props: Props): Node
 	end
 	local own = ui.use_state(nil :: boolean?)
 	local key = props.key
+	local chosen_sig = if key then use_group_chosen(key) else nil
 	local function choice(): boolean?
-		return if key then GROUPS_CHOSEN:get()[key] else own:get()
+		return if chosen_sig then chosen_sig:get() else own:get()
 	end
 	local function choose(on: boolean)
 		if key then
-			local all = table.clone(GROUPS_CHOSEN:peek())
-			all[key] = on
-			GROUPS_CHOSEN:set(all)
+			set_group_chosen(key, on)
 		else
 			own:set(on)
 		end

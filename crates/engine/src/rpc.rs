@@ -5014,37 +5014,56 @@ impl RpcService for EngineRpc {
             }
             methods::UPLOAD_CHUNK => {
                 let p: UploadChunkParams = parse_params(params)?;
-                self.uploads
-                    .append(&p.upload_id, &p.data, p.seq)
+                let uploads = self.uploads.clone();
+                tokio::task::spawn_blocking(move || uploads.append(&p.upload_id, &p.data, p.seq))
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "ok": true }))
             }
             methods::UPLOAD_COMMIT => {
                 let p: UploadCommitParams = parse_params(params)?;
-                let path = self
-                    .uploads
-                    .commit(&p.upload_id, &p.file_name)
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let uploads = self.uploads.clone();
+                let path = tokio::task::spawn_blocking(move || {
+                    uploads.commit(&p.upload_id, &p.file_name)
+                })
+                .await
+                .map_err(|e| RpcError::Failed(e.to_string()))?
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
                 self.doc_host.kick_drains();
                 RpcReply::value(&serde_json::json!({ "path": path }))
             }
             methods::READ_ATTACHMENT_CHUNK => {
                 let p: ReadAttachmentChunkParams = parse_params(params)?;
-                let roots: Vec<std::path::PathBuf> = self
-                    .workspace
-                    .read_chats()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(|chat| chat.cwd)
-                    .map(std::path::PathBuf::from)
-                    .collect();
                 let uploads = self.uploads.clone();
-                let chunk = tokio::task::spawn_blocking(move || {
-                    uploads.read_chunk(&p.path, p.offset, &roots)
-                })
-                .await
-                .map_err(|e| RpcError::Failed(e.to_string()))?
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let path = p.path.clone();
+                let offset = p.offset;
+                let fast = tokio::task::spawn_blocking(move || uploads.read_chunk(&path, offset, &[]))
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let chunk = match fast {
+                    Ok(chunk) => chunk,
+                    Err(err) if err.to_string().contains("outside the upload cache") => {
+                        let mut seen = std::collections::HashSet::new();
+                        let roots: Vec<std::path::PathBuf> = self
+                            .workspace
+                            .read_chats()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter_map(|chat| chat.cwd)
+                            .filter(|cwd| seen.insert(cwd.clone()))
+                            .map(std::path::PathBuf::from)
+                            .collect();
+                        let uploads = self.uploads.clone();
+                        tokio::task::spawn_blocking(move || {
+                            uploads.read_chunk(&p.path, p.offset, &roots)
+                        })
+                        .await
+                        .map_err(|e| RpcError::Failed(e.to_string()))?
+                        .map_err(|e| RpcError::Failed(e.to_string()))?
+                    }
+                    Err(err) => return Err(RpcError::Failed(err.to_string())),
+                };
                 RpcReply::value(&chunk)
             }
             methods::READ_CHAT_IMAGE_CHUNK => {

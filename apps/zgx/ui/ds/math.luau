@@ -24,12 +24,52 @@ M.SIZES = { 90, 100, 110, 120, 135, 150 }
 
 export type Layout = { w: number, ascent: number, descent: number, left: number, path: { number } }
 
+local LAID_MOST = 512
+local laid_now: { [string]: any } = {}
+local laid_old: { [string]: any } = {}
+local laid_count = 0
+
 function M.lay_out(tex: string, display: boolean?): any
-	local ok, laid = pcall(ui.call_sync, "math.layout", { tex = tex, display = display == true, face = M.face:get() })
-	return if ok then laid else nil
+	local is_display = display == true
+	local face_name = M.face:get()
+	local key = `{face_name}\0{if is_display then "1" else "0"}\0{tex}`
+	local hit = laid_now[key]
+	if hit ~= nil then
+		return hit
+	end
+	local old = laid_old[key]
+	if old ~= nil then
+		if laid_count >= LAID_MOST then
+			laid_now, laid_old, laid_count = {}, laid_now, 0
+		end
+		laid_now[key] = old
+		laid_count += 1
+		return old
+	end
+	local ok, laid = pcall(ui.call_sync, "math.layout", { tex = tex, display = is_display, face = face_name })
+	if not ok or laid == nil then
+		return nil
+	end
+	if laid_count >= LAID_MOST then
+		laid_now, laid_old, laid_count = {}, laid_now, 0
+	end
+	laid_now[key] = laid
+	laid_count += 1
+	return laid
 end
 
+-- Memoize built ui.path objects per laid table reference & scale so re-renders
+-- and re-mounts reuse the geometry without replaying per-segment FFI calls.
+local PATHS: { [any]: { [number]: any } } = setmetatable({}, { __mode = "k" }) :: any
+
 local function path_of(laid: Layout, scale: number): any
+	local by_scale = PATHS[laid]
+	if by_scale then
+		local cached = by_scale[scale]
+		if cached ~= nil then
+			return cached
+		end
+	end
 	local p = ui.path()
 	local n = laid.path
 	local i = 1
@@ -52,6 +92,11 @@ local function path_of(laid: Layout, scale: number): any
 			i += 1
 		end
 	end
+	if not by_scale then
+		by_scale = {}
+		PATHS[laid] = by_scale
+	end
+	(by_scale :: { [number]: any })[scale] = p
 	return p
 end
 
@@ -65,12 +110,20 @@ export type Props = {
 }
 
 function M.Math(props: Props): Node?
+	local first_face = M.face:peek()
 	local first = props.laid or M.lay_out(props.tex, props.display)
 	if first == nil or first.error ~= nil then
 		return nil
 	end
 	local tex, display = props.tex, props.display
+	local used_first = false
 	local laid = ui.computed(function(): any
+		local face_now = M.face:get()
+		if not used_first and face_now == first_face then
+			used_first = true
+			return first
+		end
+		used_first = true
 		local now = M.lay_out(tex, display)
 		return if now and now.error == nil then now else first
 	end)

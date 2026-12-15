@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -205,6 +206,9 @@ struct StoreState {
 pub struct PeerStore {
     path: PathBuf,
     state: Mutex<StoreState>,
+    persist_gen: Arc<AtomicU64>,
+    written_gen: Arc<AtomicU64>,
+    io_lock: Arc<Mutex<()>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -249,6 +253,9 @@ impl PeerStore {
                 unpaired_pubkeys,
                 grants: HashMap::new(),
             }),
+            persist_gen: Arc::new(AtomicU64::new(0)),
+            written_gen: Arc::new(AtomicU64::new(0)),
+            io_lock: Arc::new(Mutex::new(())),
         })
     }
 
@@ -274,16 +281,19 @@ impl PeerStore {
 
     pub fn upsert_peer(&self, peer: TrustedPeer) -> anyhow::Result<TrustedPeer> {
         let pk = peer.public_key()?;
-        let mut state = lock(&self.state);
-        if let Some(old) = state.peers.get(&peer.device_id)
-            && let Ok(old_pk) = old.public_key()
-        {
-            state.by_pubkey.remove(&old_pk);
-        }
-        state.unpaired_pubkeys.remove(&pk);
-        state.by_pubkey.insert(pk, peer.device_id.clone());
-        state.peers.insert(peer.device_id.clone(), peer.clone());
-        self.persist_locked(&state)?;
+        let (rev, snapshot) = {
+            let mut state = lock(&self.state);
+            if let Some(old) = state.peers.get(&peer.device_id)
+                && let Ok(old_pk) = old.public_key()
+            {
+                state.by_pubkey.remove(&old_pk);
+            }
+            state.unpaired_pubkeys.remove(&pk);
+            state.by_pubkey.insert(pk, peer.device_id.clone());
+            state.peers.insert(peer.device_id.clone(), peer.clone());
+            self.snapshot_locked(&state)
+        };
+        self.persist_snapshot(rev, snapshot)?;
         Ok(peer)
     }
 
@@ -296,93 +306,111 @@ impl PeerStore {
         device_id: &str,
         record_unpaired: bool,
     ) -> anyhow::Result<bool> {
-        let mut state = lock(&self.state);
-        let Some(removed) = state.peers.remove(device_id) else {
-            return Ok(false);
-        };
-        if let Ok(pk) = removed.public_key() {
-            state.by_pubkey.remove(&pk);
-            if record_unpaired {
-                state.unpaired_pubkeys.insert(pk);
-            } else {
-                state.unpaired_pubkeys.remove(&pk);
+        let (rev, snapshot) = {
+            let mut state = lock(&self.state);
+            let Some(removed) = state.peers.remove(device_id) else {
+                return Ok(false);
+            };
+            if let Ok(pk) = removed.public_key() {
+                state.by_pubkey.remove(&pk);
+                if record_unpaired {
+                    state.unpaired_pubkeys.insert(pk);
+                } else {
+                    state.unpaired_pubkeys.remove(&pk);
+                }
             }
-        }
-        self.persist_locked(&state)?;
+            self.snapshot_locked(&state)
+        };
+        self.persist_snapshot(rev, snapshot)?;
         Ok(true)
     }
 
     pub fn add_route(&self, device_id: &str, route: PeerRoute) -> anyhow::Result<Option<TrustedPeer>> {
-        let mut state = lock(&self.state);
-        let Some(peer) = state.peers.get_mut(device_id) else {
-            return Ok(None);
-        };
-        peer.suppressed_routes.retain(|id| id != &route.id);
-        if let Some(existing) = peer.routes.iter_mut().find(|r| r.id == route.id) {
-            existing.kind = route.kind;
-            if !route.learned {
-                existing.learned = false;
+        let (updated, rev, snapshot) = {
+            let mut state = lock(&self.state);
+            let Some(peer) = state.peers.get_mut(device_id) else {
+                return Ok(None);
+            };
+            peer.suppressed_routes.retain(|id| id != &route.id);
+            if let Some(existing) = peer.routes.iter_mut().find(|r| r.id == route.id) {
+                existing.kind = route.kind;
+                if !route.learned {
+                    existing.learned = false;
+                }
+            } else {
+                peer.routes.push(route);
+                sort_routes(&mut peer.routes);
             }
-        } else {
-            peer.routes.push(route);
-            sort_routes(&mut peer.routes);
-        }
-        let updated = peer.clone();
-        self.persist_locked(&state)?;
+            let updated = peer.clone();
+            let (rev, snapshot) = self.snapshot_locked(&state);
+            (updated, rev, snapshot)
+        };
+        self.persist_snapshot(rev, snapshot)?;
         Ok(Some(updated))
     }
 
     pub fn remove_route(&self, device_id: &str, route_id: &str) -> anyhow::Result<Option<TrustedPeer>> {
-        let mut state = lock(&self.state);
-        let Some(peer) = state.peers.get_mut(device_id) else {
-            return Ok(None);
+        let (updated, persist) = {
+            let mut state = lock(&self.state);
+            let Some(peer) = state.peers.get_mut(device_id) else {
+                return Ok(None);
+            };
+            let before = peer.routes.len();
+            peer.routes.retain(|r| r.id != route_id);
+            if peer.routes.len() == before {
+                return Ok(Some(peer.clone()));
+            }
+            if !peer.suppressed_routes.iter().any(|id| id == route_id) {
+                peer.suppressed_routes.push(route_id.to_string());
+            }
+            let updated = peer.clone();
+            let snap = self.snapshot_locked(&state);
+            (updated, snap)
         };
-        let before = peer.routes.len();
-        peer.routes.retain(|r| r.id != route_id);
-        if peer.routes.len() == before {
-            return Ok(Some(peer.clone()));
-        }
-        if !peer.suppressed_routes.iter().any(|id| id == route_id) {
-            peer.suppressed_routes.push(route_id.to_string());
-        }
-        let updated = peer.clone();
-        self.persist_locked(&state)?;
+        self.persist_snapshot(persist.0, persist.1)?;
         Ok(Some(updated))
     }
 
     /// Clear all suppressed auto-discovered route IDs for a peer so auto-discovered routes
     /// can be restored.
     pub fn clear_suppressed_routes(&self, device_id: &str) -> anyhow::Result<Option<TrustedPeer>> {
-        let mut state = lock(&self.state);
-        let Some(peer) = state.peers.get_mut(device_id) else {
-            return Ok(None);
+        let (updated, persist) = {
+            let mut state = lock(&self.state);
+            let Some(peer) = state.peers.get_mut(device_id) else {
+                return Ok(None);
+            };
+            if peer.suppressed_routes.is_empty() {
+                return Ok(Some(peer.clone()));
+            }
+            peer.suppressed_routes.clear();
+            let updated = peer.clone();
+            let snap = self.snapshot_locked(&state);
+            (updated, snap)
         };
-        if peer.suppressed_routes.is_empty() {
-            return Ok(Some(peer.clone()));
-        }
-        peer.suppressed_routes.clear();
-        let updated = peer.clone();
-        self.persist_locked(&state)?;
+        self.persist_snapshot(persist.0, persist.1)?;
         Ok(Some(updated))
     }
 
     /// Incrementally record a newly discovered route (e.g. from mDNS) without wiping
     /// previously learned routes (such as Tailscale MagicDNS). Returns `true` if added.
     pub fn add_learned_route(&self, device_id: &str, mut route: PeerRoute) -> anyhow::Result<bool> {
-        let mut state = lock(&self.state);
-        let Some(peer) = state.peers.get_mut(device_id) else {
-            return Ok(false);
+        let persist = {
+            let mut state = lock(&self.state);
+            let Some(peer) = state.peers.get_mut(device_id) else {
+                return Ok(false);
+            };
+            if peer.suppressed_routes.iter().any(|id| id == &route.id) {
+                return Ok(false);
+            }
+            if peer.routes.iter().any(|r| r.id == route.id) {
+                return Ok(false);
+            }
+            route.learned = true;
+            peer.routes.push(route);
+            sort_routes(&mut peer.routes);
+            self.snapshot_locked(&state)
         };
-        if peer.suppressed_routes.iter().any(|id| id == &route.id) {
-            return Ok(false);
-        }
-        if peer.routes.iter().any(|r| r.id == route.id) {
-            return Ok(false);
-        }
-        route.learned = true;
-        peer.routes.push(route);
-        sort_routes(&mut peer.routes);
-        self.persist_locked(&state)?;
+        self.persist_snapshot(persist.0, persist.1)?;
         Ok(true)
     }
 
@@ -396,71 +424,95 @@ impl PeerStore {
         name: Option<&str>,
         platform: Option<&str>,
     ) -> anyhow::Result<Option<TrustedPeer>> {
-        let mut state = lock(&self.state);
-        let Some(peer) = state.peers.get_mut(device_id) else {
-            return Ok(None);
-        };
-        let mut changed = false;
-        if let Some(n) = name.filter(|s| !s.is_empty())
-            && peer.name != n
-        {
-            peer.name = n.to_string();
-            changed = true;
-        }
-        if let Some(p) = platform.filter(|s| !s.is_empty())
-            && peer.platform != p
-        {
-            peer.platform = p.to_string();
-            changed = true;
-        }
+        let (updated, persist) = {
+            let mut state = lock(&self.state);
+            let Some(peer) = state.peers.get_mut(device_id) else {
+                return Ok(None);
+            };
+            let mut changed = false;
+            if let Some(n) = name.filter(|s| !s.is_empty())
+                && peer.name != n
+            {
+                peer.name = n.to_string();
+                changed = true;
+            }
+            if let Some(p) = platform.filter(|s| !s.is_empty())
+                && peer.platform != p
+            {
+                peer.platform = p.to_string();
+                changed = true;
+            }
 
-        let mut next: Vec<PeerRoute> = peer
-            .routes
-            .iter()
-            .filter(|r| !r.learned)
-            .cloned()
-            .collect();
-        for adv in advertised {
-            if peer.suppressed_routes.iter().any(|id| id == &adv.id) {
-                continue;
-            }
-            if let Some(existing) = next.iter_mut().find(|r| r.id == adv.id) {
-                if existing.kind != adv.kind {
-                    existing.kind = adv.kind;
+            let mut next: Vec<PeerRoute> = peer
+                .routes
+                .iter()
+                .filter(|r| !r.learned)
+                .cloned()
+                .collect();
+            for adv in advertised {
+                if peer.suppressed_routes.iter().any(|id| id == &adv.id) {
+                    continue;
                 }
-            } else {
-                let mut r = adv.clone();
-                r.learned = true;
-                next.push(r);
+                if let Some(existing) = next.iter_mut().find(|r| r.id == adv.id) {
+                    if existing.kind != adv.kind {
+                        existing.kind = adv.kind;
+                    }
+                } else {
+                    let mut r = adv.clone();
+                    r.learned = true;
+                    next.push(r);
+                }
             }
-        }
-        sort_routes(&mut next);
-        if next != peer.routes {
-            peer.routes = next;
-            changed = true;
-        }
-        let updated = peer.clone();
-        if changed {
-            self.persist_locked(&state)?;
+            sort_routes(&mut next);
+            if next != peer.routes {
+                peer.routes = next;
+                changed = true;
+            }
+            let updated = peer.clone();
+            let persist = changed.then(|| self.snapshot_locked(&state));
+            (updated, persist)
+        };
+        if let Some((rev, snapshot)) = persist {
+            self.persist_snapshot(rev, snapshot)?;
         }
         Ok(Some(updated))
     }
 
     pub fn note_seen(&self, device_id: &str, route_id: &str, rtt_ms: Option<u32>) {
-        let mut state = lock(&self.state);
-        let Some(peer) = state.peers.get_mut(device_id) else {
-            return;
+        let persist = {
+            let mut state = lock(&self.state);
+            let Some(peer) = state.peers.get_mut(device_id) else {
+                return;
+            };
+            let ts = now_ms();
+            let should_persist = peer.last_seen_ms.is_none_or(|prev| ts - prev > 30_000);
+            peer.last_seen_ms = Some(ts);
+            if let Some(rtt) = rtt_ms
+                && let Some(route) = peer.routes.iter_mut().find(|r| r.id == route_id)
+            {
+                route.last_rtt_ms = Some(rtt);
+            }
+            should_persist.then(|| self.snapshot_locked(&state))
         };
-        let ts = now_ms();
-        let should_persist = peer.last_seen_ms.is_none_or(|prev| ts - prev > 30_000);
-        peer.last_seen_ms = Some(ts);
-        if let Some(rtt) = rtt_ms
-            && let Some(route) = peer.routes.iter_mut().find(|r| r.id == route_id)
-        {
-            route.last_rtt_ms = Some(rtt);
-        }
-        if should_persist {
-            let _ = self.persist_locked(&state);
+        if let Some((rev, snapshot)) = persist {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let path = self.path.clone();
+                let io_lock = self.io_lock.clone();
+                let persist_gen = self.persist_gen.clone();
+                let written_gen = self.written_gen.clone();
+                handle.spawn_blocking(move || {
+                    let _ = write_snapshot_if_needed(
+                        &path,
+                        &io_lock,
+                        Some(&persist_gen),
+                        &written_gen,
+                        rev,
+                        snapshot,
+                    );
+                });
+            } else {
+                let _ = self.persist_snapshot(rev, snapshot);
+            }
         }
     }
 
@@ -501,7 +553,8 @@ impl PeerStore {
         state.grants.remove(&found_id)
     }
 
-    fn persist_locked(&self, state: &StoreState) -> anyhow::Result<()> {
+    fn snapshot_locked(&self, state: &StoreState) -> (u64, PersistedPeers) {
+        let rev = self.persist_gen.fetch_add(1, Ordering::AcqRel) + 1;
         let mut peers: Vec<_> = state.peers.values().cloned().collect();
         peers.sort_by(|a, b| a.device_id.cmp(&b.device_id));
         let mut unpaired_pubkeys: Vec<String> = state
@@ -510,22 +563,62 @@ impl PeerStore {
             .map(crate::identity::encode_public_key)
             .collect();
         unpaired_pubkeys.sort();
-        let bytes = serde_json::to_vec_pretty(&PersistedPeers {
-            version: 1,
-            peers,
-            unpaired_pubkeys,
-        })?;
-        let tmp = self.path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&tmp, &self.path)?;
-        Ok(())
+        (
+            rev,
+            PersistedPeers {
+                version: 1,
+                peers,
+                unpaired_pubkeys,
+            },
+        )
     }
+
+    fn persist_snapshot(&self, rev: u64, snapshot: PersistedPeers) -> anyhow::Result<()> {
+        write_snapshot_if_needed(
+            &self.path,
+            &self.io_lock,
+            None,
+            &self.written_gen,
+            rev,
+            snapshot,
+        )
+    }
+}
+
+fn write_snapshot_if_needed(
+    path: &Path,
+    io_lock: &Mutex<()>,
+    skip_if_superseded: Option<&AtomicU64>,
+    written_gen: &AtomicU64,
+    rev: u64,
+    snapshot: PersistedPeers,
+) -> anyhow::Result<()> {
+    if let Some(latest) = skip_if_superseded
+        && latest.load(Ordering::Acquire) != rev
+    {
+        return Ok(());
+    }
+    let bytes = serde_json::to_vec_pretty(&snapshot)?;
+    let _io = lock(io_lock);
+    if written_gen.load(Ordering::Acquire) >= rev {
+        return Ok(());
+    }
+    if let Some(latest) = skip_if_superseded
+        && latest.load(Ordering::Acquire) != rev
+    {
+        return Ok(());
+    }
+    let tmp = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&tmp, path)?;
+    written_gen.store(rev, Ordering::Release);
+    Ok(())
 }
 
 fn sort_routes(routes: &mut [PeerRoute]) {

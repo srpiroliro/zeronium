@@ -7,12 +7,13 @@ mod raster;
 mod scene;
 pub mod shader;
 mod style;
+pub mod watchdog;
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value, VmState};
+use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value};
 
 pub use assets::Assets;
 pub use draw::{DrawCmd, DrawText, Pointer};
@@ -31,6 +32,8 @@ pub const MAX_SCRIPT_BYTES: usize = 256 * 1024;
 const MEMORY_LIMIT: usize = 64 * 1024 * 1024;
 const CALL_BUDGET: Duration = Duration::from_millis(250);
 const DRAW_BUDGET: Duration = Duration::from_millis(60);
+const TIMEOUT_MESSAGE: &str = "the script ran past its time budget (an endless loop, or too much work \
+     per render; precompute data at the top level)";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]
@@ -92,12 +95,13 @@ pub struct CanvasDrawing {
 }
 
 pub struct Visual {
+    // Declared before `lua` so `watchdog` is always dropped before `lua`.
+    watchdog: watchdog::LuaWatchdog,
     lua: Lua,
     view: Function,
     handlers: Vec<Function>,
     randomseed: Function,
     seed: i64,
-    deadline: Rc<Cell<Option<Instant>>>,
     logs: Rc<RefCell<Vec<String>>>,
     assets: Assets,
 }
@@ -116,26 +120,9 @@ impl Visual {
             StdLib::TABLE | StdLib::STRING | StdLib::MATH | StdLib::UTF8 | StdLib::BIT,
             LuaOptions::default(),
         )?;
+        lua.set_compiler(mlua::chunk::Compiler::new().set_optimization_level(2));
         lua.set_memory_limit(MEMORY_LIMIT)?;
-
-        let deadline: Rc<Cell<Option<Instant>>> = Rc::default();
-        let ticks = Cell::new(0u32);
-        let watched = deadline.clone();
-        lua.set_interrupt(move |_| {
-            let tick = ticks.get().wrapping_add(1);
-            ticks.set(tick);
-            if tick.is_multiple_of(256)
-                && let Some(deadline) = watched.get()
-                && Instant::now() > deadline
-            {
-                return Err(mlua::Error::RuntimeError(
-                    "the script ran past its time budget (an endless loop, or too much work \
-                     per render; precompute data at the top level)"
-                        .into(),
-                ));
-            }
-            Ok(VmState::Continue)
-        });
+        let watchdog = watchdog::LuaWatchdog::install(&lua, TIMEOUT_MESSAGE);
 
         let globals = lua.globals();
         let logs: Rc<RefCell<Vec<String>>> = Rc::default();
@@ -182,15 +169,14 @@ impl Visual {
         lua.sandbox(true)?;
 
         let seed = (seed & 0x7fff_ffff) as i64;
-        let visual_deadline = deadline.clone();
-        let call = |f: &dyn Fn() -> mlua::Result<Value>| {
-            visual_deadline.set(Some(Instant::now() + CALL_BUDGET));
-            let result = f();
-            visual_deadline.set(None);
-            result
-        };
         randomseed.call::<()>(seed)?;
-        let returned = call(&|| lua.load(source).set_name("=visual").set_mode(mlua::chunk::ChunkMode::Text).eval::<Value>())?;
+        let returned = {
+            let _guard = watchdog.guard(CALL_BUDGET);
+            lua.load(source)
+                .set_name("=visual")
+                .set_mode(mlua::chunk::ChunkMode::Text)
+                .eval::<Value>()?
+        };
         let view = match returned {
             Value::Function(view) => view,
             Value::Table(tree) => lua.create_function(move |_, ()| Ok(tree.clone()))?,
@@ -208,12 +194,12 @@ impl Visual {
             }
         };
         Ok(Self {
+            watchdog,
             lua,
             view,
             handlers: Vec::new(),
             randomseed,
             seed,
-            deadline,
             logs,
             assets: Assets::default(),
         })
@@ -234,20 +220,17 @@ impl Visual {
         f: impl FnOnce() -> mlua::Result<R>,
     ) -> Result<R, VisualError> {
         self.randomseed.call::<()>(self.seed)?;
-        self.deadline.set(Some(Instant::now() + budget));
-        let result = f();
-        self.deadline.set(None);
-        Ok(result?)
+        let _guard = self.watchdog.guard(budget);
+        Ok(f()?)
     }
 
     pub fn render(&mut self) -> Result<Node, VisualError> {
         let value = self.budgeted(CALL_BUDGET, || self.view.call::<Value>(()))?;
         let mut parser = node::Parser::new();
-        let deadline = Instant::now() + CALL_BUDGET;
-        self.deadline.set(Some(deadline));
-        let tree = parser.root(value);
-        self.deadline.set(None);
-        let tree = tree?;
+        let tree = {
+            let _guard = self.watchdog.guard(CALL_BUDGET);
+            parser.root(value)?
+        };
         self.handlers = parser.handlers;
         Ok(tree)
     }

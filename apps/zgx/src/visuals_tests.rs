@@ -451,18 +451,18 @@ fn gpu_frame_bench() {
     .unwrap();
     let tree = visual.render().unwrap();
     let zv::NodeKind::Scene(node) = tree.kind else { panic!() };
-    let scene = visual.draw_scene(node.draw, 0.).unwrap();
+    let scene = std::sync::Arc::new(visual.draw_scene(node.draw, 0.).unwrap());
     let rgba = |_: zv::Color| [0.5f32, 0.5, 0.5, 1.];
     for (w, h, scale) in [(800f32, 340f32, 1f32), (800., 340., 2.)] {
         let mut state = None;
         let camera = zv::Camera { yaw: 0.5, pitch: 0.4, zoom: 1. };
         for _ in 0..3 {
-            zeronium_visual_gpu::render_scene(&scene, camera, w, h, scale, &rgba, &mut state).expect("GPU scene");
+            zeronium_visual_gpu::render_scene_format(&scene, camera, w, h, scale, &rgba, zeronium_visual_gpu::PixelFormat::Rgba, &mut state).expect("GPU scene");
         }
         let start = Instant::now();
         for i in 0..20 {
             let camera = zv::Camera { yaw: 0.5 + i as f32 * 0.02, pitch: 0.4, zoom: 1. };
-            zeronium_visual_gpu::render_scene(&scene, camera, w, h, scale, &rgba, &mut state).expect("GPU scene");
+            zeronium_visual_gpu::render_scene_format(&scene, camera, w, h, scale, &rgba, zeronium_visual_gpu::PixelFormat::Rgba, &mut state).expect("GPU scene");
         }
         println!("scene {w}x{h} @{scale}x: {:.2} ms/frame", start.elapsed().as_secs_f64() * 50.);
     }

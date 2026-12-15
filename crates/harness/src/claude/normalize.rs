@@ -45,47 +45,42 @@ fn is_internal_diagnostic(message: &str) -> bool {
 
 const CONTEXT_FULL: &str = "This doesn't fit the model's context window. Shorten your message or attach long text as a file; if the chat is long, run /compact or start a new chat.";
 
-/// The CLI answers a refused request with a synthetic assistant message whose text says why
-/// ("Prompt is too long", "API Error: 400 {…}"); the bare error code alone says nothing useful.
-fn assistant_error(code: &str, text: &str) -> String {
+/// The CLI answers a refused request with a synthetic assistant message whose text names the cause
+/// ("Prompt is too long", "API Error: 400 {…}", a failing apiKeyHelper); its words, made readable,
+/// say more than the code's generic line. A prompt too long gets what to do about it, and a raw
+/// API error body gives up its message.
+fn synthetic_error(code: &str, text: &str) -> String {
     let text = text.trim();
     if text.to_ascii_lowercase().contains("prompt is too long") {
         return CONTEXT_FULL.to_owned();
     }
+    let Some(detail) = json_error_message(text) else {
+        return clip_detail(text.to_owned());
+    };
     let canned = assistant_error_text(code);
-    let explains_itself = matches!(
-        code,
-        "authentication_failed"
-            | "oauth_org_not_allowed"
-            | "billing_error"
-            | "overloaded"
-            | "max_output_tokens"
-    );
-    match api_error_detail(text) {
-        Some(detail) if !explains_itself && detail != canned => format!("{canned} {detail}"),
-        _ => canned,
+    if canned
+        .to_ascii_lowercase()
+        .contains(&detail.to_ascii_lowercase())
+    {
+        canned
+    } else {
+        format!("{canned} {}", clip_detail(detail))
     }
 }
 
-fn api_error_detail(text: &str) -> Option<String> {
-    let text = text.trim();
-    if text.is_empty() {
-        return None;
-    }
-    let from_json = text.find('{').and_then(|at| {
-        let value = serde_json::Deserializer::from_str(&text[at..])
-            .into_iter::<Value>()
-            .next()?
-            .ok()?;
-        value
-            .pointer("/error/message")
-            .or_else(|| value.get("message"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-            .map(str::to_owned)
-    });
-    Some(clip_detail(from_json.unwrap_or_else(|| text.to_owned())))
+fn json_error_message(text: &str) -> Option<String> {
+    let at = text.find('{')?;
+    let value = serde_json::Deserializer::from_str(&text[at..])
+        .into_iter::<Value>()
+        .next()?
+        .ok()?;
+    value
+        .pointer("/error/message")
+        .or_else(|| value.get("message"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_owned)
 }
 
 fn clip_detail(mut text: String) -> String {
@@ -1188,8 +1183,14 @@ impl Normalizer {
                         } else {
                             pending.unwrap_or_else(|| assistant_error_text(code))
                         }
+                    } else if !text.is_empty() && f.message.model.as_deref() == Some("<synthetic>")
+                    {
+                        // The CLI's own words name the actual cause (e.g. a failing
+                        // apiKeyHelper behind an `invalid_request` 401); the code alone
+                        // maps to a generic line.
+                        synthetic_error(code, &text)
                     } else {
-                        assistant_error(code, &text)
+                        assistant_error_text(code)
                     };
                     out.push(AgentEvent::Error { message });
                 }
@@ -2855,6 +2856,40 @@ mod tests {
     }
 
     #[test]
+    fn a_synthetic_api_error_shows_the_clis_words() {
+        let errors_of = |line: &str| -> Vec<String> {
+            Normalizer::new()
+                .normalize(crate::claude::wire::parse_frame(line).unwrap(), false)
+                .into_iter()
+                .filter_map(|e| match e {
+                    AgentEvent::Error { message } => Some(message),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            errors_of(
+                r#"{"type":"assistant","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"Your apiKeyHelper script is failing · This usually means you need to re-authenticate with your provider · Run /status to see the script's error output"}]},"error":"invalid_request","isApiErrorMessage":true,"apiErrorStatus":401}"#
+            ),
+            vec![
+                "Your apiKeyHelper script is failing · This usually means you need to re-authenticate with your provider · Run /status to see the script's error output".to_owned()
+            ]
+        );
+        assert_eq!(
+            errors_of(
+                r#"{"type":"assistant","message":{"model":"<synthetic>","content":[]},"error":"invalid_request"}"#
+            ),
+            vec!["The request was rejected as invalid.".to_owned()]
+        );
+        assert_eq!(
+            errors_of(
+                r#"{"type":"assistant","message":{"model":"claude-opus-5-5","content":[{"type":"text","text":"a long real reply"}]},"error":"max_output_tokens"}"#
+            ),
+            vec!["The reply hit the maximum output length.".to_owned()]
+        );
+    }
+
+    #[test]
     fn api_failures_filed_as_success_end_errored() {
         let mut norm = Normalizer::new();
         let assistant = norm.normalize(
@@ -2954,9 +2989,8 @@ mod tests {
         ]);
         assert_eq!(
             errors,
-            [
-                "The request was rejected as invalid. API Error: 400 thinking effort xhigh isn't available for this model"
-            ]
+            ["API Error: 400 thinking effort xhigh isn't available for this model"],
+            "plain words are the CLI's own, as they are"
         );
 
         let (errors, _) = errors_of(&[
@@ -2971,7 +3005,7 @@ mod tests {
         let (errors, _) = errors_of(&[
             r#"{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"Invalid API key · Fix external API key"}]},"error":"authentication_failed","api_error_status":401}"#,
         ]);
-        assert_eq!(errors, ["Authentication failed — sign in to Claude again."]);
+        assert_eq!(errors, ["Invalid API key · Fix external API key"]);
     }
 
     #[test]

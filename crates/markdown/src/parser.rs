@@ -106,12 +106,35 @@ fn options() -> Options {
         | Options::ENABLE_MATH
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefDefStatus {
+    None,
+    Transient,
+    Committed,
+}
+
+fn ref_def_status(parser: &Parser<'_>, text: &str) -> RefDefStatus {
+    let mut status = RefDefStatus::None;
+    for (_, def) in parser.reference_definitions().iter() {
+        let committed = (def.span.end > 0
+            && matches!(text.as_bytes().get(def.span.end - 1), Some(b'\n' | b'\r')))
+            || text
+                .get(def.span.end..)
+                .is_some_and(|rest| rest.as_bytes().iter().any(|&b| b == b'\n' || b == b'\r'));
+        if committed {
+            return RefDefStatus::Committed;
+        }
+        status = RefDefStatus::Transient;
+    }
+    status
+}
+
 pub fn parse_full(source: &str) -> BlockTree {
     parse_at(source, 0)
 }
 
 pub fn parse_message(source: &str) -> BlockTree {
-    parse_breaking(source, 0, options(), true)
+    parse_breaking(source, 0, options(), true).0
 }
 
 fn parse_at(source: &str, offset: usize) -> BlockTree {
@@ -119,23 +142,37 @@ fn parse_at(source: &str, offset: usize) -> BlockTree {
 }
 
 fn parse_with(source: &str, offset: usize, options: Options) -> BlockTree {
-    parse_breaking(source, offset, options, false)
+    parse_breaking(source, offset, options, false).0
 }
 
-fn parse_breaking(source: &str, offset: usize, options: Options, breaks: bool) -> BlockTree {
+fn parse_at_checked(source: &str, offset: usize) -> (BlockTree, RefDefStatus) {
+    parse_breaking(source, offset, options(), false)
+}
+
+fn parse_breaking(
+    source: &str,
+    offset: usize,
+    options: Options,
+    breaks: bool,
+) -> (BlockTree, RefDefStatus) {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         parse_rewritten(source, offset, options, breaks)
     }))
-    .unwrap_or_else(|_| BlockTree {
-        blocks: vec![Arc::new(TopBlock {
-            range: offset..offset + source.len(),
-            block: Block::Paragraph {
-                runs: vec![InlineRun {
-                    text: source.to_owned(),
-                    style: InlineStyle::default(),
-                }],
+    .unwrap_or_else(|_| {
+        (
+            BlockTree {
+                blocks: vec![Arc::new(TopBlock {
+                    range: offset..offset + source.len(),
+                    block: Block::Paragraph {
+                        runs: vec![InlineRun {
+                            text: source.to_owned(),
+                            style: InlineStyle::default(),
+                        }],
+                    },
+                })],
             },
-        })],
+            RefDefStatus::None,
+        )
     })
 }
 
@@ -154,7 +191,12 @@ impl Skip {
 
 const MAX_NESTING: usize = 32;
 
-fn parse_rewritten(source: &str, offset: usize, options: Options, breaks: bool) -> BlockTree {
+fn parse_rewritten(
+    source: &str,
+    offset: usize,
+    options: Options,
+    breaks: bool,
+) -> (BlockTree, RefDefStatus) {
     let mut skip = Skip::default();
     for round in 0..3 {
         skip.all = round == 2;
@@ -199,7 +241,9 @@ fn parse_rewritten(source: &str, offset: usize, options: Options, breaks: bool) 
                 maps.push(map);
             }
         }
-        let events: Vec<(Event, Range<usize>)> = Parser::new_ext(&text, options)
+        let parser = Parser::new_ext(&text, options);
+        let ref_defs = ref_def_status(&parser, &text);
+        let events: Vec<(Event, Range<usize>)> = parser
             .into_offset_iter()
             .map(|(event, range)| match event {
                 Event::SoftBreak if breaks => (Event::HardBreak, to_source(&maps, range)),
@@ -212,7 +256,7 @@ fn parse_rewritten(source: &str, offset: usize, options: Options, breaks: bool) 
             failed_rewrites(&events, &formulas, &destinations, &links)
         };
         if failed.is_empty() {
-            return build_tree(events, source, offset);
+            return (build_tree(events, source, offset), ref_defs);
         }
         let mut leaves: Vec<Range<usize>> = events
             .iter()
@@ -1697,6 +1741,7 @@ pub struct IncrementalParser {
     display_tail: Option<Vec<Arc<TopBlock>>>,
     display_from: usize,
     full_only: bool,
+    had_transient_ref_def: bool,
     last_parse_bytes: usize,
     stable_prefix_blocks: usize,
 }
@@ -1749,8 +1794,10 @@ impl IncrementalParser {
 
     pub fn reset(&mut self, text: &str) {
         self.source = text.to_string();
-        self.full_only = has_link_defs(text);
-        self.tree = parse_full(text);
+        let (tree, ref_defs) = parse_at_checked(text, 0);
+        self.full_only = ref_defs == RefDefStatus::Committed;
+        self.had_transient_ref_def = ref_defs == RefDefStatus::Transient;
+        self.tree = tree;
         self.last_parse_bytes = text.len();
         self.stable_prefix_blocks = 0;
         self.remend();
@@ -1762,11 +1809,7 @@ impl IncrementalParser {
             self.stable_prefix_blocks = self.tree.blocks.len();
             return;
         }
-        let scan_from = self.source.rfind('\n').map(|i| i + 1).unwrap_or(0);
         self.source.push_str(delta);
-        if !self.full_only && has_link_defs(&self.source[scan_from..]) {
-            self.full_only = true;
-        }
         if self.full_only {
             self.tree = parse_full(&self.source);
             self.last_parse_bytes = self.source.len();
@@ -1807,7 +1850,22 @@ impl IncrementalParser {
             .map(|i| i + 1)
             .unwrap_or(0);
 
-        let tail = parse_at(&self.source[boundary..], boundary);
+        let (tail, tail_ref_defs) = parse_at_checked(&self.source[boundary..], boundary);
+        if tail_ref_defs != RefDefStatus::None || self.had_transient_ref_def {
+            let (tree, full_ref_defs) = if boundary == 0 {
+                (tail, tail_ref_defs)
+            } else {
+                parse_at_checked(&self.source, 0)
+            };
+            self.full_only = full_ref_defs == RefDefStatus::Committed;
+            self.had_transient_ref_def = full_ref_defs == RefDefStatus::Transient;
+            self.tree = tree;
+            self.last_parse_bytes = self.source.len();
+            self.stable_prefix_blocks = 0;
+            self.remend();
+            return;
+        }
+
         self.last_parse_bytes = self.source.len() - boundary;
         self.tree.blocks.retain(|b| b.range.start < boundary);
         self.stable_prefix_blocks = self.tree.blocks.len();
@@ -1897,36 +1955,9 @@ fn formulas(blocks: &[Arc<TopBlock>]) -> usize {
     blocks.iter().map(|top| in_block(&top.block)).sum()
 }
 
+#[cfg(test)]
 fn has_link_defs(text: &str) -> bool {
-    text.lines().any(|line| {
-        let line = strip_container_markers(line);
-        line.find("]:")
-            .is_some_and(|at| line.starts_with('[') || !line[..at].contains('['))
-    })
-}
-
-fn strip_container_markers(mut line: &str) -> &str {
-    loop {
-        line = line.trim_start_matches([' ', '\t']);
-        let bytes = line.as_bytes();
-        let digits = bytes
-            .iter()
-            .take_while(|byte| byte.is_ascii_digit())
-            .count();
-        let marker = match bytes.first() {
-            Some(b'>') => 1,
-            Some(b'-' | b'*' | b'+') if matches!(bytes.get(1), Some(b' ' | b'\t')) => 1,
-            Some(b'0'..=b'9')
-                if digits <= 9
-                    && matches!(bytes.get(digits), Some(b'.' | b')'))
-                    && matches!(bytes.get(digits + 1), Some(b' ' | b'\t')) =>
-            {
-                digits + 1
-            }
-            _ => return line,
-        };
-        line = &line[marker..];
-    }
+    parse_at_checked(text, 0).1 != RefDefStatus::None
 }
 
 #[cfg(test)]
@@ -2131,13 +2162,150 @@ mod tests {
         let corpus = "See [docs] for more.\n\nMore text.\n\n[docs]: https://example.com\n";
         let full = parse_full(corpus);
         for chunk in [1usize, 3, 9] {
-            assert_eq!(stream(chunk, corpus).tree(), &full, "chunk {chunk}");
+            let parser = stream(chunk, corpus);
+            assert!(parser.full_only, "chunk {chunk}");
+            assert_eq!(parser.tree(), &full, "chunk {chunk}");
         }
         let has_link = full.blocks.iter().any(|b| match &b.block {
             Block::Paragraph { runs } => runs.iter().any(|r| r.style.link.is_some()),
             _ => false,
         });
         assert!(has_link, "expected [docs] to resolve to a link");
+    }
+
+    #[test]
+    fn false_positive_link_def_lookalikes_stay_incremental() {
+        let mut doc = String::new();
+        for i in 0..25 {
+            doc.push_str(&format!(
+                "Paragraph {i} with regular prose and [INFO] mention.\n\n"
+            ));
+        }
+        doc.push_str(
+            "```rust\n\
+             // [ref]: https://example.com\n\
+             [ref]: https://example.com\n\
+             [INFO]: started\n\
+             let slice: &[u8] = &arr[0..2];\n\
+             match val { [a]: b => {} }\n\
+             ```\n\n\
+             ~~~json\n\
+             {\n\
+               \"key]\": \"value\",\n\
+               \"nested\": [1, 2],\n\
+               \"[ref]: https://example.com\": true\n\
+             }\n\
+             [ERROR]: inside tilde fence\n\
+             ~~~\n\n\
+             [INFO]: server started successfully on port 8080\n\n\
+             [ERROR]: failed to connect to upstream host\n\n\
+             plain line with trailing ]: colon\n\n",
+        );
+        for i in 25..50 {
+            doc.push_str(&format!(
+                "Trailing paragraph {i} continuing after fences and logs.\n\n"
+            ));
+        }
+
+        let full = parse_full(&doc);
+        assert!(!has_link_defs(&doc));
+
+        // Stream line by line and verify incremental parsing stays active throughout.
+        let mut parser = IncrementalParser::new();
+        let mut max_tail_parse_after_prefix = 0usize;
+        for line in doc.split_inclusive('\n') {
+            parser.append(line);
+            assert!(!parser.full_only, "unexpected full_only at line {line:?}");
+            assert_eq!(parser.tree(), &parse_full(parser.source()));
+            if parser.tree().blocks.len() > 40 {
+                max_tail_parse_after_prefix =
+                    max_tail_parse_after_prefix.max(parser.last_parse_bytes());
+            }
+        }
+        assert_eq!(parser.tree(), &full);
+        assert!(
+            parser.stable_prefix_blocks() >= 45,
+            "expected stable prefix to grow, got {}",
+            parser.stable_prefix_blocks()
+        );
+        assert!(
+            max_tail_parse_after_prefix < doc.len() / 10,
+            "expected O(tail) parse bytes, got {max_tail_parse_after_prefix} out of {}",
+            doc.len()
+        );
+
+        // Stream in small chunks (including 1-byte chunks across `[INFO]: server started`)
+        // to ensure transient link-def prefixes still match `parse_full` at every byte
+        // and recover back to incremental mode once non-title words arrive.
+        for chunk in [1usize, 7, 29] {
+            let streamed = stream(chunk, &doc);
+            assert!(!streamed.full_only, "chunk {chunk} flipped full_only");
+            assert!(
+                streamed.stable_prefix_blocks() >= 45,
+                "chunk {chunk} stable_prefix_blocks = {}",
+                streamed.stable_prefix_blocks()
+            );
+            assert!(
+                streamed.last_parse_bytes() < doc.len() / 10,
+                "chunk {chunk} last_parse_bytes = {} of {}",
+                streamed.last_parse_bytes(),
+                doc.len()
+            );
+            assert_eq!(streamed.tree(), &full, "chunk {chunk}");
+        }
+    }
+
+    #[test]
+    fn transient_link_def_prefix_matches_full_at_every_byte_and_recovers() {
+        let doc = "See [INFO] earlier.\n\nPara 1.\n\nPara 2.\n\nPara 3.\n\n\
+                   [INFO]: connected to database\n\nPara 4.\n\nPara 5.\n\nPara 6.\n";
+        let mut parser = IncrementalParser::new();
+        for ch in doc.chars() {
+            parser.append(&ch.to_string());
+            assert_eq!(
+                parser.tree(),
+                &parse_full(parser.source()),
+                "mismatch at prefix {:?}",
+                parser.source()
+            );
+        }
+        assert!(!parser.full_only);
+        assert!(parser.stable_prefix_blocks() >= 5);
+        assert!(parser.last_parse_bytes() < doc.len() / 3);
+    }
+
+    #[test]
+    fn real_link_defs_variants_fall_back_and_match_full() {
+        let cases = [
+            "See [docs].\n\nPara.\n\n[docs]:\nhttps://example.com\n",
+            "See [multi line].\n\nPara.\n\n[multi\nline]: https://example.com\n",
+            "See [titled].\n\nPara.\n\n[titled]: https://example.com \"line 1\nline 2\"\n",
+            "See [quoted].\n\n> [quoted]: https://example.com\n",
+            "See [listed].\n\n- [listed]: https://example.com\n",
+            "See [after].\n\n```\n[fake]: /nope\n```\n\n[after]: https://example.com\n",
+            "See [after-html].\n\n<!--\n```\n-->\n\n[after-html]: https://example.com\n",
+        ];
+        for source in cases {
+            assert!(has_link_defs(source), "{source:?}");
+            let full = parse_full(source);
+            for chunk in [1usize, 3, 11] {
+                let mut parser = IncrementalParser::new();
+                let mut start = 0;
+                while start < source.len() {
+                    let end = (start + chunk).min(source.len());
+                    parser.append(&source[start..end]);
+                    assert_eq!(
+                        parser.tree(),
+                        &parse_full(parser.source()),
+                        "chunk {chunk} at {:?} in {source:?}",
+                        parser.source()
+                    );
+                    start = end;
+                }
+                assert!(parser.full_only, "chunk {chunk}: {source:?}");
+                assert_eq!(parser.tree(), &full, "chunk {chunk}: {source:?}");
+            }
+        }
     }
 
     #[test]
@@ -3561,7 +3729,8 @@ mod math_tests {
 
     #[test]
     fn multi_line_reference_labels_reparse_in_full() {
-        assert!(has_link_defs("b]: /u"));
+        assert!(has_link_defs("[a\nb]: /u"));
+        assert!(!has_link_defs("b]: /u"));
         let source = "[a\nb]: /u\n\n[a b]\n";
         let full = parse_full(source);
         for chunk in 1..=6 {

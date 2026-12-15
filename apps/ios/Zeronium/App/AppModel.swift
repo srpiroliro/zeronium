@@ -353,6 +353,12 @@ final class AppModel {
     private func refreshWorkspace() {
         guard let client else { return }
         let ws = client.workspace()
+        let hosts = hostOptions
+        if ws.revision == workspaceRevision && workspaceRevision != 0 && hosts == lastHosts {
+            if !freshSideChats.isEmpty { sweepFreshSideChats() }
+            sweepIdle(pinsReady: ws.pinsReady)
+            return
+        }
         workspaceRevision = ws.revision
         var all: [String: SessionRow] = [:]
         func vm(_ r: SessionRow) -> SessionRowVM {
@@ -385,15 +391,16 @@ final class AppModel {
         }
         let rowsChanged = all.count != rows.count || all.contains { rows[$0.key]?.revision != $0.value.revision }
         rows = all
-        let hosts = hostOptions
         let changed = rowsChanged || page != frontPage || archivedVMs != archived || counts != live || hosts != lastHosts
         lastHosts = hosts
         live = counts
         if !freshSideChats.isEmpty { sweepFreshSideChats() }
         frontPage = page
         archived = archivedVMs
-        if changed { observers.values.forEach { $0() } }
-        workspaceObservers.values.forEach { $0() }
+        if changed {
+            observers.values.forEach { $0() }
+            workspaceObservers.values.forEach { $0() }
+        }
         sweepIdle(pinsReady: ws.pinsReady)
     }
 
@@ -466,6 +473,7 @@ final class AppModel {
     }
 
     private static let homeTile = projectTruchetTile(seed: "home", hue: "gray")
+    private static let homeColorIndex = Int(projectColorIndex(spacePath: "home"))
 
     static func vm(_ r: SessionRow) -> SessionRowVM {
         SessionRowVM(
@@ -473,7 +481,7 @@ final class AppModel {
             title: r.title,
             projectName: r.project?.name ?? r.deviceName ?? "No project",
             hasProject: r.project != nil,
-            colorIndex: Int(r.project?.colorIndex ?? projectColorIndex(spacePath: "home")),
+            colorIndex: r.project.map { Int($0.colorIndex) } ?? homeColorIndex,
             projectTile: r.project?.tile ?? homeTile,
             harness: r.harness,
             branch: r.branch,

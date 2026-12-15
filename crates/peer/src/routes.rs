@@ -211,6 +211,7 @@ pub fn classify_host(host: &str) -> RouteKind {
 pub struct RouteHealth {
     pub failures: u32,
     pub backoff_until: Option<Instant>,
+    pub probe_cooldown_until: Option<Instant>,
     pub last_rtt_ms: Option<u32>,
 }
 
@@ -227,13 +228,22 @@ impl RouteHealth {
         self.last_rtt_ms = Some(rtt_ms);
     }
 
+    pub fn record_probe_cooldown(&mut self, now: Instant, duration: Duration) {
+        self.probe_cooldown_until = Some(now + duration);
+    }
+
     pub fn is_cooled_down(&self, now: Instant) -> bool {
         self.backoff_until.is_some_and(|until| until > now)
+    }
+
+    pub fn is_probe_cooled_down(&self, now: Instant) -> bool {
+        self.probe_cooldown_until.is_some_and(|until| until > now)
     }
 
     pub fn reset_backoff(&mut self) {
         self.failures = 0;
         self.backoff_until = None;
+        self.probe_cooldown_until = None;
     }
 }
 

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 use zeronium_proto::TerminalEvent;
 
@@ -35,6 +35,7 @@ const PONG: u8 = 19;
 const ACK: u8 = 20;
 
 const MAX_FRAME: usize = 16 * 1024 * 1024;
+const READER_BUF_CAPACITY: usize = 64 * 1024;
 const PING_INTERVAL: Duration = Duration::from_secs(1);
 const SILENCE_LIMIT: Duration = Duration::from_millis(3500);
 const HOST_SILENCE_LIMIT: Duration = Duration::from_secs(8);
@@ -44,26 +45,103 @@ pub fn service_id(terminal_id: &str) -> String {
     format!("{SERVICE_PREFIX}{terminal_id}")
 }
 
+/// Zero-overhead decoded terminal stream event carrying raw PTY bytes without base64/JSON round-trips.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RawTerminalEvent {
+    Data {
+        seq: u64,
+        bytes: Vec<u8>,
+    },
+    Exit {
+        seq: u64,
+        exit_code: i32,
+        signal: Option<String>,
+    },
+}
+
+impl RawTerminalEvent {
+    pub fn seq(&self) -> u64 {
+        match self {
+            Self::Data { seq, .. } | Self::Exit { seq, .. } => *seq,
+        }
+    }
+
+    pub fn is_exit(&self) -> bool {
+        matches!(self, Self::Exit { .. })
+    }
+
+    pub fn into_terminal_event(self) -> TerminalEvent {
+        match self {
+            Self::Data { seq, bytes } => TerminalEvent::Data {
+                seq,
+                data: BASE64.encode(&bytes),
+            },
+            Self::Exit {
+                seq,
+                exit_code,
+                signal,
+            } => TerminalEvent::Exit {
+                seq,
+                exit_code,
+                signal,
+            },
+        }
+    }
+
+    pub fn from_terminal_event(event: TerminalEvent) -> Option<Self> {
+        match event {
+            TerminalEvent::Data { seq, data } => Some(Self::Data {
+                seq,
+                bytes: BASE64.decode(data.as_bytes()).ok()?,
+            }),
+            TerminalEvent::Exit {
+                seq,
+                exit_code,
+                signal,
+            } => Some(Self::Exit {
+                seq,
+                exit_code,
+                signal,
+            }),
+        }
+    }
+}
+
 async fn write_frame<W: AsyncWrite + Unpin>(
     writer: &mut W,
     kind: u8,
     payload: &[u8],
 ) -> std::io::Result<()> {
-    let mut frame = Vec::with_capacity(5 + payload.len());
-    frame.push(kind);
-    frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-    frame.extend_from_slice(payload);
-    writer.write_all(&frame).await
+    const STACK_MAX: usize = 128;
+    let total = 5 + payload.len();
+    if total <= STACK_MAX {
+        let mut frame = [0u8; STACK_MAX];
+        frame[0] = kind;
+        frame[1..5].copy_from_slice(&(payload.len() as u32).to_be_bytes());
+        frame[5..total].copy_from_slice(payload);
+        writer.write_all(&frame[..total]).await?;
+    } else {
+        let mut frame = Vec::with_capacity(total);
+        frame.push(kind);
+        frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        frame.extend_from_slice(payload);
+        writer.write_all(&frame).await?;
+    }
+    writer.flush().await
 }
 
 async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> std::io::Result<(u8, Vec<u8>)> {
-    let kind = reader.read_u8().await?;
-    let len = reader.read_u32().await? as usize;
+    let mut hdr = [0u8; 5];
+    reader.read_exact(&mut hdr).await?;
+    let kind = hdr[0];
+    let len = u32::from_be_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]) as usize;
     if len > MAX_FRAME {
         return Err(std::io::Error::other("oversized terminal frame"));
     }
     let mut payload = vec![0; len];
-    reader.read_exact(&mut payload).await?;
+    if len > 0 {
+        reader.read_exact(&mut payload).await?;
+    }
     Ok((kind, payload))
 }
 
@@ -105,14 +183,17 @@ fn encode_event(event: &TerminalEvent) -> (u8, Vec<u8>) {
     }
 }
 
-fn decode_event(kind: u8, payload: &[u8]) -> Option<TerminalEvent> {
-    let seq = u64_at(payload, 0)?;
+fn decode_raw_event(kind: u8, mut payload: Vec<u8>) -> Option<RawTerminalEvent> {
+    let seq = u64_at(&payload, 0)?;
     match kind {
-        DATA => Some(TerminalEvent::Data {
-            seq,
-            data: BASE64.encode(&payload[8..]),
-        }),
-        EXIT => Some(TerminalEvent::Exit {
+        DATA => {
+            payload.drain(..8);
+            Some(RawTerminalEvent::Data {
+                seq,
+                bytes: payload,
+            })
+        }
+        EXIT => Some(RawTerminalEvent::Exit {
             seq,
             exit_code: i32::from_be_bytes(payload.get(8..12)?.try_into().ok()?),
             signal: None,
@@ -133,7 +214,8 @@ where
     T: HostTerminals,
     S: AsyncRead + AsyncWrite + Send + 'static,
 {
-    let (mut reader, mut writer) = tokio::io::split(io);
+    let (reader, mut writer) = tokio::io::split(io);
+    let mut reader = BufReader::with_capacity(READER_BUF_CAPACITY, reader);
     let attach = match tokio::time::timeout(ATTACH_TIMEOUT, read_frame(&mut reader)).await {
         Ok(Ok((ATTACH, payload))) => u64_at(&payload, 0).map(|after| {
             (
@@ -224,17 +306,24 @@ pub enum Outgoing {
     },
 }
 
+pub struct RawLink {
+    pub outgoing: mpsc::UnboundedSender<Outgoing>,
+    pub events: mpsc::UnboundedReceiver<RawTerminalEvent>,
+    pub acks: mpsc::UnboundedReceiver<u64>,
+}
+
 pub struct Link {
     pub outgoing: mpsc::UnboundedSender<Outgoing>,
     pub events: mpsc::UnboundedReceiver<TerminalEvent>,
     pub acks: mpsc::UnboundedReceiver<u64>,
 }
 
-pub async fn attach<S>(io: S, after_seq: u64, client: &str) -> anyhow::Result<Link>
+pub async fn attach_raw<S>(io: S, after_seq: u64, client: &str) -> anyhow::Result<RawLink>
 where
     S: AsyncRead + AsyncWrite + Send + 'static,
 {
-    let (mut reader, mut writer) = tokio::io::split(io);
+    let (reader, mut writer) = tokio::io::split(io);
+    let mut reader = BufReader::with_capacity(READER_BUF_CAPACITY, reader);
     let mut attach = after_seq.to_be_bytes().to_vec();
     attach.extend_from_slice(client.as_bytes());
     write_frame(&mut writer, ATTACH, &attach).await?;
@@ -249,7 +338,7 @@ where
     let (outgoing, mut to_host) = mpsc::unbounded_channel::<Outgoing>();
     let (to_viewer, events) = mpsc::unbounded_channel();
     let (ack_tx, acks) = mpsc::unbounded_channel();
-    let first_event = decode_event(first.0, &first.1);
+    let first_event = decode_raw_event(first.0, first.1);
     let (mut frames, reader_task) = spawn_reader(reader);
     tokio::spawn(async move {
         let mut ping = tokio::time::interval(PING_INTERVAL);
@@ -258,7 +347,7 @@ where
         let mut heard = tokio::time::Instant::now();
         let mut nonce = 0u64;
         let done = first_event.is_some_and(|event| {
-            let exit = matches!(event, TerminalEvent::Exit { .. });
+            let exit = event.is_exit();
             to_viewer.send(event).is_err() || exit
         });
         if !done {
@@ -279,8 +368,8 @@ where
                                 break;
                             }
                             _ => {
-                                let Some(event) = decode_event(kind, &payload) else { break };
-                                let exit = matches!(event, TerminalEvent::Exit { .. });
+                                let Some(event) = decode_raw_event(kind, payload) else { break };
+                                let exit = event.is_exit();
                                 if to_viewer.send(event).is_err() || exit {
                                     break;
                                 }
@@ -323,9 +412,236 @@ where
         reader_task.abort();
         let _ = writer.shutdown().await;
     });
-    Ok(Link {
+    Ok(RawLink {
         outgoing,
         events,
         acks,
     })
+}
+
+pub async fn attach<S>(io: S, after_seq: u64, client: &str) -> anyhow::Result<Link>
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+{
+    let RawLink {
+        outgoing,
+        mut events,
+        acks,
+    } = attach_raw(io, after_seq, client).await?;
+    let (tx, encoded_events) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(event) = events.recv().await {
+            if tx.send(event.into_terminal_event()).is_err() {
+                break;
+            }
+        }
+    });
+    Ok(Link {
+        outgoing,
+        events: encoded_events,
+        acks,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::pin::Pin;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll};
+    use tokio::io::ReadBuf;
+
+    /// Custom AsyncRead/AsyncWrite wrapper that holds written bytes in an internal buffer
+    /// until `poll_flush` is explicitly invoked — verifying `write_frame` never leaves a frame
+    /// stranded unflushed (as happens on `TcpMuxStream` when `out_tx` is full).
+    struct FlushGatedIo<S> {
+        inner: S,
+        buffered: Vec<u8>,
+        flushed_pos: usize,
+        flushing: bool,
+    }
+
+    impl<S> FlushGatedIo<S> {
+        fn new(inner: S) -> Self {
+            Self {
+                inner,
+                buffered: Vec::new(),
+                flushed_pos: 0,
+                flushing: false,
+            }
+        }
+    }
+
+    impl<S: AsyncRead + Unpin> AsyncRead for FlushGatedIo<S> {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.inner).poll_read(cx, buf)
+        }
+    }
+
+    impl<S: AsyncWrite + Unpin> AsyncWrite for FlushGatedIo<S> {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            self.buffered.extend_from_slice(buf);
+            Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            let this = &mut *self;
+            this.flushing = true;
+            while this.flushed_pos < this.buffered.len() {
+                match Pin::new(&mut this.inner).poll_write(cx, &this.buffered[this.flushed_pos..]) {
+                    Poll::Pending => return Poll::Pending,
+                    Poll::Ready(Ok(0)) => {
+                        return Poll::Ready(Err(std::io::Error::new(
+                            std::io::ErrorKind::WriteZero,
+                            "write zero",
+                        )));
+                    }
+                    Poll::Ready(Ok(n)) => this.flushed_pos += n,
+                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                }
+            }
+            this.buffered.clear();
+            this.flushed_pos = 0;
+            this.flushing = false;
+            Pin::new(&mut this.inner).poll_flush(cx)
+        }
+
+        fn poll_shutdown(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            match self.as_mut().poll_flush(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                Poll::Ready(Ok(())) => {}
+            }
+            Pin::new(&mut self.inner).poll_shutdown(cx)
+        }
+    }
+
+    #[derive(Clone)]
+    struct MockHost {
+        events_tx: Arc<Mutex<Option<mpsc::UnboundedSender<TerminalEvent>>>>,
+        inputs: Arc<Mutex<Vec<(u64, Vec<u8>)>>>,
+        resizes: Arc<Mutex<Vec<(u16, u16)>>>,
+    }
+
+    impl HostTerminals for MockHost {
+        fn subscribe(
+            &self,
+            _terminal_id: &str,
+            _after_seq: u64,
+        ) -> Result<mpsc::UnboundedReceiver<TerminalEvent>, String> {
+            let (tx, rx) = mpsc::unbounded_channel();
+            *self.events_tx.lock().unwrap() = Some(tx);
+            Ok(rx)
+        }
+
+        fn write_sequenced(
+            &self,
+            _terminal_id: &str,
+            _client: &str,
+            seq: u64,
+            bytes: &[u8],
+        ) -> Result<bool, String> {
+            self.inputs.lock().unwrap().push((seq, bytes.to_vec()));
+            Ok(true)
+        }
+
+        fn resize(&self, _terminal_id: &str, cols: u16, rows: u16) -> Result<(), String> {
+            self.resizes.lock().unwrap().push((cols, rows));
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn raw_attach_round_trips_binary_output_and_flushes_last_frame() {
+        let host = MockHost {
+            events_tx: Arc::new(Mutex::new(None)),
+            inputs: Arc::new(Mutex::new(Vec::new())),
+            resizes: Arc::new(Mutex::new(Vec::new())),
+        };
+        let (viewer_raw, host_raw) = tokio::io::duplex(64 * 1024);
+        let viewer_io = FlushGatedIo::new(viewer_raw);
+        let host_io = FlushGatedIo::new(host_raw);
+
+        tokio::spawn(serve(host.clone(), "term-1".into(), host_io));
+        let mut link = tokio::time::timeout(
+            Duration::from_secs(5),
+            attach_raw(viewer_io, 0, "viewer-1"),
+        )
+        .await
+        .expect("attach_raw timed out — flush missing?")
+        .unwrap();
+
+        // Send arbitrary binary bytes (0x00..=0xFF) directly through the raw path.
+        let raw_bytes: Vec<u8> = (0u8..=255).collect();
+        let tx = host.events_tx.lock().unwrap().clone().unwrap();
+        tx.send(TerminalEvent::Data {
+            seq: 1,
+            data: BASE64.encode(&raw_bytes),
+        })
+        .unwrap();
+
+        let ev = tokio::time::timeout(Duration::from_secs(2), link.events.recv())
+            .await
+            .expect("raw output frame timed out — flush missing?")
+            .unwrap();
+        assert_eq!(
+            ev,
+            RawTerminalEvent::Data {
+                seq: 1,
+                bytes: raw_bytes
+            }
+        );
+
+        // Send input & resize and verify ACK arrives promptly (flushed on both sides).
+        link.outgoing
+            .send(Outgoing::Resize { cols: 120, rows: 40 })
+            .unwrap();
+        link.outgoing
+            .send(Outgoing::Input {
+                seq: 7,
+                bytes: b"ls\n".to_vec(),
+            })
+            .unwrap();
+        let ack = tokio::time::timeout(Duration::from_secs(2), link.acks.recv())
+            .await
+            .expect("input ack timed out — flush missing?")
+            .unwrap();
+        assert_eq!(ack, 7);
+        assert_eq!(*host.inputs.lock().unwrap(), vec![(7, b"ls\n".to_vec())]);
+        assert_eq!(*host.resizes.lock().unwrap(), vec![(120, 40)]);
+
+        // Send Exit and verify raw Exit event arrives cleanly.
+        tx.send(TerminalEvent::Exit {
+            seq: 2,
+            exit_code: 42,
+            signal: None,
+        })
+        .unwrap();
+        let exit_ev = tokio::time::timeout(Duration::from_secs(2), link.events.recv())
+            .await
+            .expect("exit frame timed out")
+            .unwrap();
+        assert_eq!(
+            exit_ev,
+            RawTerminalEvent::Exit {
+                seq: 2,
+                exit_code: 42,
+                signal: None
+            }
+        );
+    }
 }

@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum WallpaperEffect {
     None,
@@ -76,45 +78,89 @@ fn ascii(s: &Source, light: bool) -> Vec<u8> {
         [17, 2, 4, 4, 8, 16, 17],
         [14, 17, 23, 21, 23, 16, 14],
     ];
-    let mut out = Vec::with_capacity(s.rgba.len());
-    for y in 0..s.h {
-        for x in 0..s.w {
-            let sx = (x / 6 * 6 + 3).min(s.w - 1);
-            let sy = (y / 8 * 8 + 4).min(s.h - 1);
-            let l = s.luma(sx, sy);
-            let density = if light { 255 - l } else { l };
-            let index = ((density as f32 / 255.0).sqrt() * 9.0) as usize;
-            let ink = x % 6 < 5 && y % 8 < 7 && GLYPHS[index.min(9)][y as usize % 8] & (1 << (4 - x % 6)) != 0;
-            let [r, g, b, a] = s.color(x, y);
+    let mut out = vec![0u8; s.rgba.len()];
+    let paper40 = if light { 255.0f32 * 0.40 } else { 0.0f32 };
+    for cy in (0..s.h).step_by(8) {
+        let sy = (cy + 4).min(s.h - 1);
+        let h_end = (cy + 8).min(s.h);
+        for cx in (0..s.w).step_by(6) {
+            let sx = (cx + 3).min(s.w - 1);
+            let w_end = (cx + 6).min(s.w);
             let [cr, cg, cb, _] = s.color(sx, sy);
-            let paper = if light { 255.0 } else { 0.0 };
-            let mix = |base: u8, glyph: u8| (base as f32 * 0.60 + if ink { glyph as f32 * 0.40 } else { paper * 0.40 }) as u8;
-            out.extend_from_slice(&[mix(r, cr), mix(g, cg), mix(b, cb), a]);
+            let l = luma(cr, cg, cb);
+            let density = if light { 255 - l } else { l };
+            let index = (((density as f32 / 255.0).sqrt() * 9.0) as usize).min(9);
+            let glyph = &GLYPHS[index];
+            let gr = cr as f32 * 0.40;
+            let gg = cg as f32 * 0.40;
+            let gb = cb as f32 * 0.40;
+            for y in cy..h_end {
+                let dy = (y - cy) as usize;
+                let row_bits = if dy < 7 { glyph[dy] } else { 0 };
+                let row_base = (y * s.w) as usize;
+                for x in cx..w_end {
+                    let dx = x - cx;
+                    let ink = dx < 5 && (row_bits & (1 << (4 - dx))) != 0;
+                    let i = (row_base + x as usize) * 4;
+                    let r = s.rgba[i] as f32 * 0.60;
+                    let g = s.rgba[i + 1] as f32 * 0.60;
+                    let b = s.rgba[i + 2] as f32 * 0.60;
+                    let a = s.rgba[i + 3];
+                    if ink {
+                        out[i] = (r + gr) as u8;
+                        out[i + 1] = (g + gg) as u8;
+                        out[i + 2] = (b + gb) as u8;
+                    } else {
+                        out[i] = (r + paper40) as u8;
+                        out[i + 1] = (g + paper40) as u8;
+                        out[i + 2] = (b + paper40) as u8;
+                    }
+                    out[i + 3] = a;
+                }
+            }
         }
     }
     out
 }
 
 fn halftone(s: &Source, light: bool) -> Vec<u8> {
-    let paper = if light { 255u8 } else { 0 };
+    const D0: f32 = 2.121_320_3; // sqrt(1.5^2 + 1.5^2)
+    const D1: f32 = 1.581_138_8; // sqrt(0.5^2 + 1.5^2)
+    const D2: f32 = 0.707_106_77; // sqrt(0.5^2 + 0.5^2)
+    const DIST: [[f32; 4]; 4] = [
+        [D0, D1, D1, D0],
+        [D1, D2, D2, D1],
+        [D1, D2, D2, D1],
+        [D0, D1, D1, D0],
+    ];
+    let paper = if light { 255.0f32 } else { 0.0f32 };
     let mut out = vec![0u8; s.rgba.len()];
-    for px in out.chunks_exact_mut(4) {
-        px.copy_from_slice(&[paper, paper, paper, 255]);
-    }
     for y in (0..s.h).step_by(4) {
+        let h_lim = 4.min(s.h - y);
         for x in (0..s.w).step_by(4) {
+            let w_lim = 4.min(s.w - x);
             let l = s.luma(x, y);
             let l = if light { 255 - l } else { l };
-            let radius = 2.0 * (0.3 + 0.7 * (l as f32 / 255.0).sqrt());
+            let radius_plus = 2.0 * (0.3 + 0.7 * (l as f32 / 255.0).sqrt()) + 0.5;
             let [r, g, b, a] = s.color((x + 2).min(s.w - 1), (y + 2).min(s.h - 1));
-            for dy in 0..4.min(s.h - y) {
-                for dx in 0..4.min(s.w - x) {
-                    let distance = ((dx as f32 - 1.5).powi(2) + (dy as f32 - 1.5).powi(2)).sqrt();
-                    let coverage = (radius + 0.5 - distance).clamp(0.0, 1.0) * a as f32 / 255.0;
-                    let [sr, sg, sb, sa] = s.color(x + dx, y + dy);
-                    let blend = |source: u8, dot: u8| (source as f32 * 0.60 + (dot as f32 * coverage + paper as f32 * (1.0 - coverage)) * 0.40) as u8;
-                    let i = (((y + dy) * s.w + x + dx) * 4) as usize;
-                    out[i..i + 4].copy_from_slice(&[blend(sr, r), blend(sg, g), blend(sb, b), sa]);
+            let a_scale = a as f32 / 255.0;
+            let rf = r as f32;
+            let gf = g as f32;
+            let bf = b as f32;
+            for dy in 0..h_lim {
+                let dist_row = &DIST[dy as usize];
+                let row_base = ((y + dy) * s.w + x) as usize;
+                for dx in 0..w_lim {
+                    let coverage = (radius_plus - dist_row[dx as usize]).clamp(0.0, 1.0) * a_scale;
+                    let inv = 1.0 - coverage;
+                    let dr = (rf * coverage + paper * inv) * 0.40;
+                    let dg = (gf * coverage + paper * inv) * 0.40;
+                    let db = (bf * coverage + paper * inv) * 0.40;
+                    let i = (row_base + dx as usize) * 4;
+                    out[i] = (s.rgba[i] as f32 * 0.60 + dr) as u8;
+                    out[i + 1] = (s.rgba[i + 1] as f32 * 0.60 + dg) as u8;
+                    out[i + 2] = (s.rgba[i + 2] as f32 * 0.60 + db) as u8;
+                    out[i + 3] = s.rgba[i + 3];
                 }
             }
         }
@@ -144,14 +190,22 @@ fn dither(s: &Source) -> Vec<u8> {
     out
 }
 
-fn linear(c: u8) -> f32 {
-    let c = c as f32 / 255.0;
-    if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+fn srgb_lut() -> &'static [f32; 256] {
+    static LUT: OnceLock<[f32; 256]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let c = i as f32 / 255.0;
+            if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        })
+    })
 }
 
 fn rel_luminance(rgb: u32) -> f32 {
-    let (r, g, b) = ((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
-    0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    let lut = srgb_lut();
+    let r = lut[((rgb >> 16) & 0xFF) as usize];
+    let g = lut[((rgb >> 8) & 0xFF) as usize];
+    let b = lut[(rgb & 0xFF) as usize];
+    0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
 fn contrast(a: f32, b: f32) -> f32 {
@@ -174,22 +228,48 @@ pub fn wallpaper_safe_opacity(
         return 0.0;
     }
     let rows = ((height as f32 * region.clamp(0.05, 1.0)).ceil() as u32).min(height);
-    let mut samples: Vec<(f32, u32)> = Vec::with_capacity((width * rows) as usize / 4 + 1);
+    let lut = srgb_lut();
+    let mut counts = [0u32; 256];
+    let mut r_sum = [0u64; 256];
+    let mut g_sum = [0u64; 256];
+    let mut b_sum = [0u64; 256];
+    let mut total = 0u32;
     for y in (0..rows).step_by(2) {
+        let row_base = (y * width) as usize;
         for x in (0..width).step_by(2) {
-            let i = ((y * width + x) * 4) as usize;
-            let rgb = (rgba[i] as u32) << 16 | (rgba[i + 1] as u32) << 8 | rgba[i + 2] as u32;
-            samples.push((rel_luminance(rgb), rgb));
+            let i = (row_base + x as usize) * 4;
+            let (r, g, b) = (rgba[i], rgba[i + 1], rgba[i + 2]);
+            let lum = 0.2126 * lut[r as usize] + 0.7152 * lut[g as usize] + 0.0722 * lut[b as usize];
+            // Square-root luminance binning is strictly monotonic with relative luminance
+            // and allocates ~57 bins to dark values [0, 0.05] for high dark-end quantile accuracy.
+            let bin = ((lum.max(0.0).sqrt() * 255.0).round() as usize).min(255);
+            counts[bin] += 1;
+            r_sum[bin] += r as u64;
+            g_sum[bin] += g as u64;
+            b_sum[bin] += b as u64;
+            total += 1;
         }
     }
-    if samples.is_empty() {
+    if total == 0 {
         return 0.0;
     }
-    samples.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     let text = rel_luminance(text_rgb);
     let light_text = text > rel_luminance(background_rgb);
-    let pct = |p: f32| samples[((samples.len() - 1) as f32 * p).round() as usize].1;
-    let worst = if light_text { pct(0.95) } else { pct(0.05) };
+    let p = if light_text { 0.95 } else { 0.05 };
+    let target = ((total - 1) as f32 * p).round() as u32;
+    let mut acc = 0u32;
+    let mut quantile_bin = 0usize;
+    for (bin, &c) in counts.iter().enumerate() {
+        acc += c;
+        if acc > target {
+            quantile_bin = bin;
+            break;
+        }
+    }
+    let c = counts[quantile_bin].max(1) as u64;
+    let worst = (((r_sum[quantile_bin] + c / 2) / c) as u32) << 16
+        | (((g_sum[quantile_bin] + c / 2) / c) as u32) << 8
+        | ((b_sum[quantile_bin] + c / 2) / c) as u32;
     let over = |alpha: f32| {
         let ch = |shift: u32| {
             let a = (worst >> shift & 0xFF) as f32;
@@ -252,5 +332,88 @@ mod tests {
         let dark = wallpaper_safe_opacity(solid(8, 8, [20, 20, 40]), 8, 8, 0x303035, 0xF3F3F5, 1.0, 4.5, 1.0);
         assert!(dark < 0.75, "{dark}");
         assert!(dark > 0.2, "{dark}");
+    }
+
+    fn reference_safe_opacity(
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+        text_rgb: u32,
+        background_rgb: u32,
+        region: f32,
+        min_contrast: f32,
+        max_opacity: f32,
+    ) -> f32 {
+        let lin = |c: u8| {
+            let c = c as f32 / 255.0;
+            if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        };
+        let lum = |rgb: u32| {
+            0.2126 * lin((rgb >> 16) as u8)
+                + 0.7152 * lin((rgb >> 8) as u8)
+                + 0.0722 * lin(rgb as u8)
+        };
+        let rows = ((height as f32 * region.clamp(0.05, 1.0)).ceil() as u32).min(height);
+        let mut samples = Vec::new();
+        for y in (0..rows).step_by(2) {
+            for x in (0..width).step_by(2) {
+                let i = ((y * width + x) * 4) as usize;
+                let rgb = (rgba[i] as u32) << 16 | (rgba[i + 1] as u32) << 8 | rgba[i + 2] as u32;
+                samples.push((lum(rgb), rgb));
+            }
+        }
+        samples.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let text = lum(text_rgb);
+        let light_text = text > lum(background_rgb);
+        let p = if light_text { 0.95 } else { 0.05 };
+        let worst = samples[((samples.len() - 1) as f32 * p).round() as usize].1;
+        let over = |alpha: f32| {
+            let ch = |shift: u32| {
+                let a = (worst >> shift & 0xFF) as f32;
+                let b = (background_rgb >> shift & 0xFF) as f32;
+                (alpha * a + (1.0 - alpha) * b).round().clamp(0.0, 255.0) as u32
+            };
+            ch(16) << 16 | ch(8) << 8 | ch(0)
+        };
+        let ok = |alpha: f32| contrast(text, lum(over(alpha))) >= min_contrast;
+        if ok(max_opacity) {
+            return max_opacity;
+        }
+        let (mut lo, mut hi) = (0.0f32, max_opacity);
+        for _ in 0..24 {
+            let mid = (lo + hi) / 2.0;
+            if ok(mid) { lo = mid } else { hi = mid }
+        }
+        lo
+    }
+
+    #[test]
+    fn safe_opacity_lut_histogram_matches_reference_formula() {
+        // Gradient image covering full luminance range.
+        let (w, h) = (64, 64);
+        let gradient: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let x = (i % w) as u8 * 4;
+                let y = (i / w) as u8 * 4;
+                [x, y, x.wrapping_add(y) / 2, 255]
+            })
+            .collect();
+        // High-contrast checkerboard.
+        let checker: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let dark = ((i % w) / 4 + (i / w) / 4) % 2 == 0;
+                if dark { [18, 22, 30, 255] } else { [230, 225, 240, 255] }
+            })
+            .collect();
+        for img in [gradient, checker, solid(w, h, [140, 90, 210])] {
+            for (text, bg) in [(0xE8E8EA, 0x060606), (0x27272C, 0xF3F3F5)] {
+                let expected = reference_safe_opacity(&img, w, h, text, bg, 0.6, 4.5, 1.0);
+                let actual = wallpaper_safe_opacity(img.clone(), w, h, text, bg, 0.6, 4.5, 1.0);
+                assert!(
+                    (actual - expected).abs() < 0.015,
+                    "text={text:#x} bg={bg:#x}: actual={actual} vs expected={expected}"
+                );
+            }
+        }
     }
 }

@@ -68,28 +68,30 @@ pub fn lay_out(tex: &str, display: bool, face: Face) -> Laid {
 
 #[derive(Default)]
 struct Kept {
-    by: HashMap<(String, bool, Face), Laid>,
+    by: HashMap<(String, bool, Face), (Value, usize)>,
     order: VecDeque<(String, bool, Face)>,
     numbers: usize,
 }
 
 impl Kept {
-    fn get(&mut self, tex: &str, display: bool, face: Face) -> Laid {
+    fn get(&mut self, tex: &str, display: bool, face: Face) -> Value {
         let key = (tex.to_string(), display, face);
-        if let Some(laid) = self.by.get(&key) {
-            return laid.clone();
+        if let Some((value, _)) = self.by.get(&key) {
+            return value.clone();
         }
         let laid = lay_out(tex, display, face);
-        self.numbers += laid.numbers();
-        self.by.insert(key.clone(), laid.clone());
+        let weight = laid.numbers();
+        let value = to_value(&laid);
+        self.numbers += weight;
+        self.by.insert(key.clone(), (value.clone(), weight));
         self.order.push_back(key);
         while self.order.len() > KEEP || self.numbers > KEEP_NUMBERS {
             let Some(old) = self.order.pop_front() else { break };
-            if let Some(gone) = self.by.remove(&old) {
-                self.numbers -= gone.numbers();
+            if let Some((_, gone)) = self.by.remove(&old) {
+                self.numbers -= gone;
             }
         }
-        laid
+        value
     }
 }
 
@@ -118,7 +120,7 @@ pub fn install(host: &ScriptHost) {
         let tex = text(arg.field("tex"));
         let display = arg.field("display").is_some_and(Value::truthy);
         let face = face(&text(arg.field("face")));
-        KEPT.with(|kept| to_value(&kept.borrow_mut().get(&tex, display, face)))
+        KEPT.with(|kept| kept.borrow_mut().get(&tex, display, face))
     });
 }
 
@@ -167,7 +169,18 @@ mod tests {
     fn layouts_are_kept_and_bounded() {
         let mut kept = Kept::default();
         let first = kept.get("x^2", false, Face::Fira);
-        assert_eq!(kept.get("x^2", false, Face::Fira), first);
+        let second = kept.get("x^2", false, Face::Fira);
+        assert_eq!(second, first);
+        match (&first, &second) {
+            (Value::Map(a), Value::Map(b)) => assert!(std::rc::Rc::ptr_eq(a, b), "cache hit must reuse Value Rc"),
+            _ => panic!("expected Value::Map for formula layout"),
+        }
+        match (first.field("path"), second.field("path")) {
+            (Some(Value::List(a)), Some(Value::List(b))) => {
+                assert!(std::rc::Rc::ptr_eq(a, b), "cache hit must reuse path List Rc");
+            }
+            _ => panic!("expected Value::List for path"),
+        }
         assert_ne!(kept.get("x^2", false, Face::Euler), first, "another face, another layout");
         for n in 0..KEEP + 10 {
             kept.get(&format!("x_{{{n}}}"), false, Face::Fira);

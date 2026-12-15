@@ -6,7 +6,6 @@ local CardRow = require("./card_row")
 local pulls = require("./pulls")(zeronium)
 local watch = require("./watch")(zeronium, pulls)
 local Viewer = require("./viewer")(zeronium, pulls)
-local Board = require("./board")(zeronium, pulls, Viewer)
 require("./notices")(zeronium, watch)
 
 zeronium.place {
@@ -62,12 +61,3 @@ zeronium.place {
 zeronium.tab("github-pr", function(tab: any): Node
 	return Viewer { tab = tab }
 end)
-
-zeronium.page {
-	id = "pulls",
-	title = zeronium.t("page.pulls"),
-	icon = "pull-request",
-	build = function(page: any): Node
-		return Board { page = page, panel = zeronium.context("panel") }
-	end,
-}

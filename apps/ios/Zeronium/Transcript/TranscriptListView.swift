@@ -113,11 +113,19 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
 
     private struct OwnTurn {
         var key: UInt64?
+        var indexHint: UInt32?
         var before: Set<UInt64>
     }
     private var ownTurn: OwnTurn?
     private var runwayHeight: CGFloat?
     private static let glideRetain: Double = 0.85
+
+    private func placement(for key: UInt64, hint: UInt32?, in frame: LayoutFrame) -> RowPlacement? {
+        if let hint, let p = frame.placement(index: hint), p.key == key {
+            return p
+        }
+        return frame.indexOf(key: key).flatMap { frame.placement(index: $0) }
+    }
 
     private func recentUserKeys() -> Set<UInt64> {
         var keys = Set<UInt64>()
@@ -132,7 +140,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
 
     func beginOwnTurn() {
         queuedTurn = nil
-        ownTurn = OwnTurn(key: nil, before: recentUserKeys())
+        ownTurn = OwnTurn(key: nil, indexHint: nil, before: recentUserKeys())
         setFollowing(true)
     }
 
@@ -148,7 +156,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             for i in stride(from: n - 1, through: max(0, n - 12), by: -1) {
                 if let p = frame.placement(index: UInt32(i)), p.kind == .user, !before.contains(p.key) {
                     queuedTurn = nil
-                    ownTurn = OwnTurn(key: p.key, before: before)
+                    ownTurn = OwnTurn(key: p.key, indexHint: p.index, before: before)
                     setFollowing(true)
                     break
                 }
@@ -163,13 +171,18 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             for i in stride(from: n - 1, through: max(0, n - 12), by: -1) {
                 if let p = frame.placement(index: UInt32(i)), p.kind == .user, !turn.before.contains(p.key) {
                     turn.key = p.key
+                    turn.indexHint = p.index
                     break
                 }
             }
             ownTurn = turn
         }
-        guard let key = turn.key, let i = frame.indexOf(key: key), let p = frame.placement(index: i) else {
+        guard let key = turn.key, let p = placement(for: key, hint: turn.indexHint, in: frame) else {
             return max(natural, runwayHeight ?? 0)
+        }
+        if turn.indexHint != p.index {
+            turn.indexHint = p.index
+            ownTurn = turn
         }
         let hold = CGFloat(p.y) - adjustedContentInset.top
         let minimum = hold + bounds.height - adjustedContentInset.bottom
@@ -346,7 +359,9 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             contentSize = CGSize(width: layoutWidth, height: height)
         }
         if first {
-            for i in 0..<frame.rowCount() { if let p = frame.placement(index: i) { knownKeys.insert(p.key) } }
+            let placements = frame.allPlacements()
+            knownKeys.reserveCapacity(knownKeys.count + placements.count)
+            for p in placements { knownKeys.insert(p.key) }
             contentOffset.y = maxOffsetY
         } else if following {
             if let old, old.width() != frame.width() {
@@ -366,15 +381,20 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
 
     private func rowAnimation(old: LayoutFrame?, new: LayoutFrame) -> UIViewPropertyAnimator? {
         guard let old, !UIAccessibility.isReduceMotionEnabled else { return nil }
-        func height(_ f: LayoutFrame, _ key: UInt64) -> Float? {
-            f.indexOf(key: key).flatMap { f.placement(index: $0)?.height }
+        func height(_ f: LayoutFrame, _ key: UInt64, hint: UInt32?) -> Float? {
+            placement(for: key, hint: hint, in: f)?.height
         }
-        if let key = pendingFold, let a = height(old, key), let b = height(new, key), a != b {
+        if let key = pendingFold,
+           let a = height(old, key, hint: visible[key]?.rowIndex),
+           let b = height(new, key, hint: visible[key]?.rowIndex),
+           a != b
+        {
             pendingFold = nil
             return UIViewPropertyAnimator(duration: Motion.fold, curve: .easeOut)
         }
         let grew = visible.contains { key, view in
-            view.kind == .tools && (height(new, key) ?? 0) > (height(old, key) ?? .greatestFiniteMagnitude)
+            view.kind == .tools
+                && (height(new, key, hint: view.rowIndex) ?? 0) > (height(old, key, hint: view.rowIndex) ?? .greatestFiniteMagnitude)
         }
         return grew ? UIViewPropertyAnimator(duration: Motion.rowReveal, timingParameters: Motion.expo) : nil
     }
@@ -405,6 +425,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
                 if view.superview !== self { addSubview(view) }
                 view.isHidden = false
             }
+            view.rowIndex = p.index
             let stale = view.model == nil || view.version != p.version || view.model?.display.width != width || view.key != p.key
             if stale, view.key == p.key, view.model?.display.width == width,
                cache[ModelKey(key: p.key, version: p.version, width: width)] == nil {
@@ -484,7 +505,8 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
                 self.inflight.remove(k)
                 self.store(model, for: k)
                 if let view = self.visible[p.key], let current = self.current,
-                   let i = current.indexOf(key: p.key), current.placement(index: i)?.version == p.version {
+                   self.placement(for: p.key, hint: p.index, in: current)?.version == p.version
+                {
                     view.configure(model, kind: p.kind)
                     view.uploadProgress = self.uploadProgress
                 }

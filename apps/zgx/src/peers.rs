@@ -332,7 +332,7 @@ async fn call(method: &str, params: Json) -> Result<Json, String> {
 }
 
 fn json_to_value(json: &Json) -> Value {
-    Value::from_json(&json.to_string()).unwrap_or(Value::Nil)
+    crate::host_util::json_to_value(json)
 }
 
 fn render_qr_svg(data: &str) -> Option<String> {

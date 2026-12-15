@@ -11,9 +11,12 @@ final class RowModel: @unchecked Sendable {
     let fadesByLayer: [[(fade: Int, runs: [Int])]]
     private let fadedRun: Set<Int>
 
+    private static let fgFromContextKey = NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String)
+
     init(display: RowDisplay, fonts: StyleFonts) {
         self.display = display
         let text = display.text as NSString
+        let fontTable = fonts.snapshot()
         var lines: [CTLine?] = []
         lines.reserveCapacity(display.runs.count)
         let layers = display.scrollers.count + 1
@@ -21,11 +24,11 @@ final class RowModel: @unchecked Sendable {
         var boxes = Array(repeating: [Int](), count: layers)
         for (i, run) in display.runs.enumerated() {
             let range = NSRange(location: Int(run.start), length: Int(run.len))
-            if range.location + range.length <= text.length, let font = fonts.font(run.style) {
+            if range.location + range.length <= text.length, let font = fontTable[run.style] {
                 let s = NSAttributedString(string: text.substring(with: range), attributes: [
                     .font: font.font,
                     .ligature: font.ligatures ? 1 : 0,
-                    NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true,
+                    Self.fgFromContextKey: true,
                 ])
                 lines.append(CTLineCreateWithAttributedString(s))
             } else {
@@ -69,72 +72,123 @@ final class RowModel: @unchecked Sendable {
     private static let ramp = CGGradient(colorSpace: CGColorSpaceCreateDeviceGray(), colorComponents: [0, 0, 0, 1], locations: [0, 1], count: 2)!
     private static let rampBottom = CGGradient(colorSpace: CGColorSpaceCreateDeviceGray(), colorComponents: [0, 0, 0, 0.92], locations: [0, 1], count: 2)!
 
-    private func drawRun(_ i: Int, _ line: CTLine, in ctx: CGContext, hairline: CGFloat) {
+    private func drawRunFlipped(_ i: Int, _ line: CTLine, in ctx: CGContext, hairline: CGFloat, lastColor: inout ColorRole?) {
         let run = display.runs[i]
-        let color = Palette.color(run.color).cgColor
-        ctx.saveGState()
-        ctx.setFillColor(color)
-        ctx.translateBy(x: CGFloat(run.x), y: CGFloat(run.baseline))
-        ctx.scaleBy(x: 1, y: -1)
-        ctx.textPosition = .zero
+        if lastColor != run.color {
+            ctx.setFillColor(Palette.color(run.color).cgColor)
+            lastColor = run.color
+        }
+        ctx.textPosition = CGPoint(x: CGFloat(run.x), y: -CGFloat(run.baseline))
         CTLineDraw(line, ctx)
-        ctx.restoreGState()
         if run.decoration != .none {
             let y = run.decoration == .underline ? CGFloat(run.baseline) + 2 : CGFloat(run.baseline) - 5
-            ctx.setFillColor(color)
-            ctx.fill(CGRect(x: CGFloat(run.x), y: y, width: CGFloat(run.width), height: max(hairline, 1)))
+            let h = max(hairline, 1)
+            ctx.fill(CGRect(x: CGFloat(run.x), y: -(y + h), width: CGFloat(run.width), height: h))
         }
     }
 
-    private func drawGlyph(_ i: Int, in ctx: CGContext) {
-        let g = display.glyphs[i]
-        guard let font = mathFonts[g.font] else { return }
-        var glyph = CGGlyph(g.glyph)
-        var origin = CGPoint.zero
-        let scale = CGFloat(g.size) / Fonts.mathReferenceSize
-        ctx.saveGState()
-        ctx.setFillColor(Palette.color(g.color).cgColor)
-        ctx.translateBy(x: CGFloat(g.x), y: CGFloat(g.y))
-        ctx.scaleBy(x: scale, y: -scale)
-        ctx.textMatrix = .identity
-        ctx.textPosition = .zero
-        CTFontDrawGlyphs(font, &glyph, &origin, 1, ctx)
-        ctx.restoreGState()
+    private func drawGlyphs(layer: Int, in ctx: CGContext, clipRect: CGRect?, pass: Pass) {
+        let indices = glyphsByLayer[layer]
+        guard !indices.isEmpty else { return }
+        var batchFontId: UInt8 = 0
+        var batchSize: Float = 0
+        var batchColor: ColorRole = .text
+        var glyphBuf: [CGGlyph] = []
+        var posBuf: [CGPoint] = []
+
+        func flush() {
+            guard !glyphBuf.isEmpty, let font = mathFonts[batchFontId] else {
+                glyphBuf.removeAll(keepingCapacity: true)
+                posBuf.removeAll(keepingCapacity: true)
+                return
+            }
+            let scale = CGFloat(batchSize) / Fonts.mathReferenceSize
+            if scale > 0 {
+                ctx.saveGState()
+                ctx.setFillColor(Palette.color(batchColor).cgColor)
+                ctx.scaleBy(x: scale, y: -scale)
+                ctx.textMatrix = .identity
+                ctx.textPosition = .zero
+                CTFontDrawGlyphs(font, &glyphBuf, &posBuf, glyphBuf.count, ctx)
+                ctx.restoreGState()
+            }
+            glyphBuf.removeAll(keepingCapacity: true)
+            posBuf.removeAll(keepingCapacity: true)
+        }
+
+        for i in indices {
+            let g = display.glyphs[i]
+            switch pass {
+            case .all: break
+            case let .settled(from): if g.start >= from { continue }
+            case let .fresh(from): if g.start < from { continue }
+            }
+            if let clipRect {
+                let margin = max(48, CGFloat(g.size) * 3)
+                let gx = CGFloat(g.x), gy = CGFloat(g.y)
+                if gy < clipRect.minY - margin || gy > clipRect.maxY + margin
+                    || gx < clipRect.minX - margin || gx > clipRect.maxX + margin
+                {
+                    continue
+                }
+            }
+            let scale = CGFloat(g.size) / Fonts.mathReferenceSize
+            guard scale > 0 else { continue }
+            if !glyphBuf.isEmpty && (g.font != batchFontId || g.size != batchSize || g.color != batchColor) {
+                flush()
+            }
+            if glyphBuf.isEmpty {
+                batchFontId = g.font
+                batchSize = g.size
+                batchColor = g.color
+            }
+            glyphBuf.append(CGGlyph(g.glyph))
+            posBuf.append(CGPoint(x: CGFloat(g.x) / scale, y: -CGFloat(g.y) / scale))
+        }
+        flush()
     }
 
     func drawRuns(in rect: CGRect, color: UIColor, ctx: CGContext, traits: UITraitCollection) {
         traits.performAsCurrent {
-            ctx.textMatrix = .identity
+            ctx.saveGState()
             ctx.clip(to: rect)
-            let cg = color.cgColor
+            ctx.scaleBy(x: 1, y: -1)
+            ctx.textMatrix = .identity
+            ctx.setFillColor(color.cgColor)
             for i in runsByLayer[0] {
                 guard let line = lines[i] else { continue }
                 let r = display.runs[i]
                 let baseline = CGFloat(r.baseline)
                 guard baseline > rect.minY, baseline <= rect.maxY + 2, CGFloat(r.x) < rect.maxX else { continue }
-                ctx.saveGState()
-                ctx.setFillColor(cg)
-                ctx.translateBy(x: CGFloat(r.x), y: baseline)
-                ctx.scaleBy(x: 1, y: -1)
-                ctx.textPosition = .zero
+                ctx.textPosition = CGPoint(x: CGFloat(r.x), y: -baseline)
                 CTLineDraw(line, ctx)
-                ctx.restoreGState()
             }
+            ctx.restoreGState()
         }
     }
 
-    private func drawFades(layer: Int, in ctx: CGContext, hairline: CGFloat) {
+    private func drawFades(layer: Int, in ctx: CGContext, clipRect: CGRect?, hairline: CGFloat) {
         for (fi, runs) in fadesByLayer[layer] where !runs.isEmpty {
             let f = display.fades[fi]
             let rect = CGRect(x: CGFloat(f.x), y: CGFloat(f.y), width: CGFloat(f.w), height: CGFloat(f.h))
+            if let clipRect, rect.maxY < clipRect.minY - 60 || rect.minY > clipRect.maxY + 60 {
+                continue
+            }
             ctx.saveGState()
             if f.edge == .trailing {
                 ctx.clip(to: CGRect(x: -100_000, y: rect.minY - 40, width: 100_000 + rect.maxX, height: rect.height + 80))
             }
             ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+            ctx.saveGState()
+            ctx.scaleBy(x: 1, y: -1)
+            ctx.textMatrix = .identity
+            var lastColor: ColorRole?
             for i in runs {
-                if let line = lines[i] { drawRun(i, line, in: ctx, hairline: hairline) }
+                if let line = lines[i] {
+                    drawRunFlipped(i, line, in: ctx, hairline: hairline, lastColor: &lastColor)
+                }
             }
+            ctx.restoreGState()
             ctx.setBlendMode(.destinationOut)
             switch f.edge {
             case .trailing:
@@ -153,13 +207,13 @@ final class RowModel: @unchecked Sendable {
         }
     }
 
-    enum Pass {
+    enum Pass: Equatable {
         case all
         case settled(veilFrom: UInt32)
         case fresh(veilFrom: UInt32)
     }
 
-    func draw(layer: Int, in ctx: CGContext, traits: UITraitCollection, hairline: CGFloat, pass: Pass = .all) {
+    func draw(layer: Int, in ctx: CGContext, clipRect: CGRect? = nil, traits: UITraitCollection, hairline: CGFloat, pass: Pass = .all) {
         traits.performAsCurrent {
             for i in boxesByLayer[layer] {
                 let b = display.boxes[i]
@@ -169,6 +223,12 @@ final class RowModel: @unchecked Sendable {
                 case let .fresh(from): guard let start = b.start, start >= from else { continue }
                 }
                 let rect = CGRect(x: CGFloat(b.x), y: CGFloat(b.y), width: CGFloat(b.w), height: CGFloat(b.h))
+                if let clipRect,
+                   rect.maxY < clipRect.minY - 2 || rect.minY > clipRect.maxY + 2
+                   || rect.maxX < clipRect.minX - 2 || rect.minX > clipRect.maxX + 2
+                {
+                    continue
+                }
                 let color = Palette.color(b.color).cgColor
                 switch b.style {
                 case .fill:
@@ -185,44 +245,55 @@ final class RowModel: @unchecked Sendable {
                     ctx.strokePath()
                 }
             }
-            ctx.textMatrix = .identity
-            for i in runsByLayer[layer] {
-                guard let line = lines[i], !fadedRun.contains(i) else { continue }
-                let run = display.runs[i]
-                var clip: CGRect?
-                switch pass {
-                case .all:
-                    break
-                case let .settled(from):
-                    if run.start >= from { continue }
-                    if run.start + run.len > from {
-                        let dx = CTLineGetOffsetForStringIndex(line, CFIndex(from - run.start), nil)
-                        clip = CGRect(x: CGFloat(run.x), y: -10_000, width: dx, height: 20_000)
+            let layerRuns = runsByLayer[layer]
+            if !layerRuns.isEmpty {
+                ctx.saveGState()
+                ctx.scaleBy(x: 1, y: -1)
+                ctx.textMatrix = .identity
+                var lastColor: ColorRole?
+                for i in layerRuns {
+                    guard let line = lines[i], !fadedRun.contains(i) else { continue }
+                    let run = display.runs[i]
+                    if let clipRect {
+                        let baseline = CGFloat(run.baseline)
+                        if baseline < clipRect.minY - 40 || baseline > clipRect.maxY + 96
+                            || CGFloat(run.x) > clipRect.maxX + 16
+                            || CGFloat(run.x + run.width) < clipRect.minX - 16
+                        {
+                            continue
+                        }
                     }
-                case let .fresh(from):
-                    if run.start + run.len <= from { continue }
-                    if run.start < from {
-                        let dx = CTLineGetOffsetForStringIndex(line, CFIndex(from - run.start), nil)
-                        clip = CGRect(x: CGFloat(run.x) + dx, y: -10_000, width: 10_000, height: 20_000)
+                    var clip: CGRect?
+                    switch pass {
+                    case .all:
+                        break
+                    case let .settled(from):
+                        if run.start >= from { continue }
+                        if run.start + run.len > from {
+                            let dx = CTLineGetOffsetForStringIndex(line, CFIndex(from - run.start), nil)
+                            clip = CGRect(x: CGFloat(run.x), y: -CGFloat(run.baseline) - 10_000, width: dx, height: 20_000)
+                        }
+                    case let .fresh(from):
+                        if run.start + run.len <= from { continue }
+                        if run.start < from {
+                            let dx = CTLineGetOffsetForStringIndex(line, CFIndex(from - run.start), nil)
+                            clip = CGRect(x: CGFloat(run.x) + dx, y: -CGFloat(run.baseline) - 10_000, width: 10_000, height: 20_000)
+                        }
+                    }
+                    if let clip {
+                        ctx.saveGState()
+                        ctx.clip(to: clip)
+                        drawRunFlipped(i, line, in: ctx, hairline: hairline, lastColor: &lastColor)
+                        ctx.restoreGState()
+                        lastColor = nil
+                    } else {
+                        drawRunFlipped(i, line, in: ctx, hairline: hairline, lastColor: &lastColor)
                     }
                 }
-                if let clip {
-                    ctx.saveGState()
-                    ctx.clip(to: clip)
-                }
-                defer { if clip != nil { ctx.restoreGState() } }
-                drawRun(i, line, in: ctx, hairline: hairline)
+                ctx.restoreGState()
             }
-            for i in glyphsByLayer[layer] {
-                let start = display.glyphs[i].start
-                switch pass {
-                case .all: break
-                case let .settled(from): if start >= from { continue }
-                case let .fresh(from): if start < from { continue }
-                }
-                drawGlyph(i, in: ctx)
-            }
-            if case .fresh = pass {} else { drawFades(layer: layer, in: ctx, hairline: hairline) }
+            drawGlyphs(layer: layer, in: ctx, clipRect: clipRect, pass: pass)
+            if case .fresh = pass {} else { drawFades(layer: layer, in: ctx, clipRect: clipRect, hairline: hairline) }
         }
     }
 }
@@ -244,6 +315,12 @@ final class StyleFonts: @unchecked Sendable {
             fonts[s.id] = Entry(font: Fonts.ctFont(s.face, size: s.size), ligatures: s.ligatures)
         }
         count = fonts.count
+    }
+
+    func snapshot() -> [UInt16: Entry] {
+        lock.lock()
+        defer { lock.unlock() }
+        return fonts
     }
 
     func font(_ id: UInt16) -> Entry? {

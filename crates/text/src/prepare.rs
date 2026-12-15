@@ -2,6 +2,8 @@ use std::ops::Range;
 
 use crate::analysis::{self, BRK_SOFT_HYPHEN, RawSeg};
 use crate::cache::{PairContext, UnitsRef, WidthCache, char_needs_fallback, needs_fallback};
+use icu_properties::CodePointMapData;
+use icu_properties::props::Script;
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 use crate::chars::{is_hard_break, is_strong_rtl};
@@ -384,7 +386,7 @@ pub fn prepare(
     );
 
     let ctx = if book.fallback().is_some() && !ntext.is_ascii() && !cache.runs_unsupported {
-        FallbackRuns::build(book, cache, &ntext, &nspans)
+        FallbackRuns::build(book, cache, &ntext, &nspans, &scratch.breaks)
     } else {
         FallbackRuns::default()
     };
@@ -482,6 +484,144 @@ pub fn prepare(
     }
 }
 
+const MAX_SOFT_RUN_GRAPHEMES: usize = 16;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FallbackBucket {
+    Han,
+    Hangul,
+    EmojiSingle,
+    EmojiCluster,
+    Whitespace,
+    NonJoiningPunct,
+    Kana,
+    CjkPunct,
+    Dict(Script),
+    Complex(Script),
+    Neutral,
+}
+
+#[inline]
+fn is_han_ideograph(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0x20000..=0x323AF
+            | 0x3005
+            | 0x3007
+    )
+}
+
+#[inline]
+fn is_hangul_syllable(c: char) -> bool {
+    (0xAC00..=0xD7A3).contains(&(c as u32))
+}
+
+#[inline]
+fn is_emoji_single(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x1F300..=0x1F3FA | 0x1F400..=0x1FAFF | 0x2600..=0x27BF | 0x2B50 | 0x2B55
+    )
+}
+
+#[inline]
+fn is_emoji_cluster_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0xFE0F
+            | 0x20E3
+            | 0x1F1E6..=0x1F1FF
+            | 0x1F3FB..=0x1F3FF
+            | 0x1F300..=0x1FAFF
+            | 0x2600..=0x27BF
+            | 0x2B50
+            | 0x2B55
+    )
+}
+
+#[inline]
+fn is_kana_char(c: char) -> bool {
+    matches!(c as u32, 0x3040..=0x30FF | 0x31F0..=0x31FF | 0xFF65..=0xFF9F)
+}
+
+#[inline]
+fn is_cjk_punct_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3001..=0x3004
+            | 0x3006
+            | 0x3008..=0x303F
+            | 0xFE10..=0xFE1F
+            | 0xFE30..=0xFE6F
+            | 0xFF01..=0xFF64
+            | 0xFFE0..=0xFFEE
+    )
+}
+
+#[inline]
+fn is_non_joining_punct(c: char) -> bool {
+    matches!(c, '\u{060C}' | '\u{061B}' | '\u{061F}' | '\u{06D4}')
+}
+
+#[inline]
+fn is_dict_script(sc: Script) -> bool {
+    matches!(
+        sc,
+        Script::Thai | Script::Lao | Script::Myanmar | Script::Khmer
+    )
+}
+
+fn classify_fallback_grapheme(
+    g: &str,
+    script_map: &icu_properties::CodePointMapDataBorrowed<'static, Script>,
+) -> FallbackBucket {
+    let Some(first) = g.chars().next() else {
+        return FallbackBucket::Neutral;
+    };
+    if g.len() == first.len_utf8() {
+        if first.is_whitespace() {
+            return FallbackBucket::Whitespace;
+        }
+        if is_han_ideograph(first) {
+            return FallbackBucket::Han;
+        }
+        if is_hangul_syllable(first) {
+            return FallbackBucket::Hangul;
+        }
+        if is_emoji_single(first) {
+            return FallbackBucket::EmojiSingle;
+        }
+        if matches!(first as u32, 0x1F1E6..=0x1F1FF | 0x1F3FB..=0x1F3FF) {
+            return FallbackBucket::EmojiCluster;
+        }
+        if is_kana_char(first) {
+            return FallbackBucket::Kana;
+        }
+        if is_cjk_punct_char(first) {
+            return FallbackBucket::CjkPunct;
+        }
+        if is_non_joining_punct(first) {
+            return FallbackBucket::NonJoiningPunct;
+        }
+    } else if g.chars().any(is_emoji_cluster_char) {
+        return FallbackBucket::EmojiCluster;
+    } else if is_kana_char(first) {
+        return FallbackBucket::Kana;
+    }
+
+    let sc = script_map.get(first);
+    if sc == Script::Common || sc == Script::Inherited {
+        FallbackBucket::Neutral
+    } else if is_dict_script(sc) {
+        FallbackBucket::Dict(sc)
+    } else {
+        FallbackBucket::Complex(sc)
+    }
+}
+
 #[derive(Default)]
 struct FallbackRuns {
     runs: Vec<(u32, u32, u32)>,
@@ -490,13 +630,38 @@ struct FallbackRuns {
 }
 
 impl FallbackRuns {
-    fn build(book: &FontBook, cache: &mut WidthCache, text: &str, spans: &[Span]) -> Self {
+    fn build(
+        book: &FontBook,
+        cache: &mut WidthCache,
+        text: &str,
+        spans: &[Span],
+        breaks: &[(u32, bool)],
+    ) -> Self {
         let mut out = Self::default();
+        let script_map = CodePointMapData::<Script>::new();
+        let mut brk_idx = 0usize;
         let mut run: Option<(usize, usize, StyleId)> = None;
-        let mut flush = |run: &mut Option<(usize, usize, StyleId)>, out: &mut Self| -> bool {
-            let Some((a, b, style)) = run.take() else {
+        let emit_sub = |a: usize,
+                        b: usize,
+                        style: StyleId,
+                        bucket: FallbackBucket,
+                        cache: &mut WidthCache,
+                        out: &mut Self|
+         -> bool {
+            if matches!(
+                bucket,
+                FallbackBucket::Han | FallbackBucket::Hangul | FallbackBucket::EmojiSingle
+            ) {
+                let g0 = out.starts.len() as u32;
+                if !cache.run_advances_isolated(book, style, &text[a..b], &mut out.adv) {
+                    return !cache.runs_unsupported;
+                }
+                out.runs.push((a as u32, b as u32, g0));
+                out.starts
+                    .extend(text[a..b].char_indices().map(|(i, _)| (a + i) as u32));
+                debug_assert_eq!(out.starts.len(), out.adv.len());
                 return true;
-            };
+            }
             let Some(adv) = cache.run_advances(book, style, &text[a..b]) else {
                 return !cache.runs_unsupported;
             };
@@ -508,6 +673,116 @@ impl FallbackRuns {
             );
             out.adv.extend_from_slice(adv);
             debug_assert_eq!(out.starts.len(), out.adv.len());
+            true
+        };
+        let mut flush = |run: &mut Option<(usize, usize, StyleId)>,
+                         cache: &mut WidthCache,
+                         out: &mut Self|
+         -> bool {
+            let Some((a, b, style)) = run.take() else {
+                return true;
+            };
+            let mut sub: Option<(usize, usize, FallbackBucket, usize)> = None;
+            for (rel, g) in text[a..b].grapheme_indices(true) {
+                let g_start = a + rel;
+                let g_end = g_start + g.len();
+                while brk_idx < breaks.len() && (breaks[brk_idx].0 as usize) < g_start {
+                    brk_idx += 1;
+                }
+                let at_break = brk_idx < breaks.len() && (breaks[brk_idx].0 as usize) == g_start;
+                let bucket = classify_fallback_grapheme(g, &script_map);
+
+                if matches!(
+                    bucket,
+                    FallbackBucket::EmojiCluster
+                        | FallbackBucket::Whitespace
+                        | FallbackBucket::NonJoiningPunct
+                ) {
+                    if let Some((sa, sb, sbucket, _)) = sub.take()
+                        && !emit_sub(sa, sb, style, sbucket, cache, out)
+                    {
+                        return false;
+                    }
+                    if !emit_sub(g_start, g_end, style, bucket, cache, out) {
+                        return false;
+                    }
+                    continue;
+                }
+
+                let merged = match sub {
+                    Some((sa, _sb, cur, count)) => {
+                        let next_bucket = match (cur, bucket) {
+                            (FallbackBucket::Han, FallbackBucket::Han) => Some(FallbackBucket::Han),
+                            (FallbackBucket::Hangul, FallbackBucket::Hangul) => {
+                                Some(FallbackBucket::Hangul)
+                            }
+                            (FallbackBucket::EmojiSingle, FallbackBucket::EmojiSingle) => {
+                                Some(FallbackBucket::EmojiSingle)
+                            }
+                            (
+                                FallbackBucket::Kana,
+                                FallbackBucket::Kana | FallbackBucket::Neutral,
+                            ) if count < MAX_SOFT_RUN_GRAPHEMES => Some(FallbackBucket::Kana),
+                            (
+                                FallbackBucket::CjkPunct,
+                                FallbackBucket::CjkPunct | FallbackBucket::Neutral,
+                            ) if count < MAX_SOFT_RUN_GRAPHEMES => Some(FallbackBucket::CjkPunct),
+                            (FallbackBucket::Dict(sc), FallbackBucket::Dict(sc2))
+                                if sc == sc2 && !at_break =>
+                            {
+                                Some(FallbackBucket::Dict(sc))
+                            }
+                            (FallbackBucket::Dict(sc), FallbackBucket::Neutral) if !at_break => {
+                                Some(FallbackBucket::Dict(sc))
+                            }
+                            (FallbackBucket::Complex(sc), FallbackBucket::Complex(sc2))
+                                if sc == sc2 =>
+                            {
+                                Some(FallbackBucket::Complex(sc))
+                            }
+                            (FallbackBucket::Complex(sc), FallbackBucket::Neutral) => {
+                                Some(FallbackBucket::Complex(sc))
+                            }
+                            (FallbackBucket::Neutral, FallbackBucket::Dict(sc)) if !at_break => {
+                                Some(FallbackBucket::Dict(sc))
+                            }
+                            (
+                                FallbackBucket::Neutral,
+                                b @ (FallbackBucket::Kana
+                                | FallbackBucket::CjkPunct
+                                | FallbackBucket::Neutral),
+                            ) if count < MAX_SOFT_RUN_GRAPHEMES => Some(b),
+                            (FallbackBucket::Neutral, FallbackBucket::Complex(sc)) => {
+                                Some(FallbackBucket::Complex(sc))
+                            }
+                            _ => None,
+                        };
+                        if let Some(nb) = next_bucket {
+                            sub = Some((sa, g_end, nb, count + 1));
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    None => {
+                        sub = Some((g_start, g_end, bucket, 1));
+                        true
+                    }
+                };
+                if !merged {
+                    if let Some((sa, sb, sbucket, _)) = sub.take()
+                        && !emit_sub(sa, sb, style, sbucket, cache, out)
+                    {
+                        return false;
+                    }
+                    sub = Some((g_start, g_end, bucket, 1));
+                }
+            }
+            if let Some((sa, sb, sbucket, _)) = sub.take()
+                && !emit_sub(sa, sb, style, sbucket, cache, out)
+            {
+                return false;
+            }
             true
         };
         let mut prev: Option<&Span> = None;
@@ -522,7 +797,7 @@ impl FallbackRuns {
                     && p.pad_end == 0.0
                     && span.pad_start == 0.0
             });
-            if !joins && !flush(&mut run, &mut out) {
+            if !joins && !flush(&mut run, cache, &mut out) {
                 return Self::default();
             }
             prev = Some(span);
@@ -568,7 +843,7 @@ impl FallbackRuns {
                 match &mut run {
                     Some(r) if r.1 == a && r.2 == span.style => r.1 = b,
                     _ => {
-                        if !flush(&mut run, &mut out) {
+                        if !flush(&mut run, cache, &mut out) {
                             return Self::default();
                         }
                         run = Some((a, b, span.style));
@@ -576,11 +851,11 @@ impl FallbackRuns {
                 }
                 i = b;
             }
-            if run.is_some_and(|r| r.1 < end) && !flush(&mut run, &mut out) {
+            if run.is_some_and(|r| r.1 < end) && !flush(&mut run, cache, &mut out) {
                 return Self::default();
             }
         }
-        if !flush(&mut run, &mut out) {
+        if !flush(&mut run, cache, &mut out) {
             return Self::default();
         }
         out

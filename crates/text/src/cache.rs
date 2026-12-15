@@ -12,6 +12,16 @@ use crate::font::{FaceData, FontBook, StyleData, StyleId};
 use crate::prepare::Piece;
 
 const UNKNOWN: u32 = u32::MAX;
+const MAX_CACHED_RUN_BYTES: usize = 256;
+
+#[derive(Default)]
+struct LargeRunCache {
+    hash: u64,
+    style: u16,
+    text: String,
+    advances: Vec<f32>,
+    valid: bool,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CacheStats {
@@ -65,6 +75,7 @@ pub struct WidthCache {
     kern_chars: HashMap<(u16, char, char), PairContext, FxBuildHasher>,
     pub(crate) runs_unsupported: bool,
     run_scratch: Vec<f32>,
+    last_large_run: LargeRunCache,
     buffer: Option<UnicodeBuffer>,
     clusters: Vec<(u32, i32)>,
     starts: Vec<u32>,
@@ -146,6 +157,7 @@ impl WidthCache {
             kern_chars: HashMap::default(),
             runs_unsupported: false,
             run_scratch: Vec::new(),
+            last_large_run: LargeRunCache::default(),
             buffer: None,
             clusters: Vec::new(),
             starts: Vec::new(),
@@ -165,6 +177,11 @@ impl WidthCache {
         self.kern_ascii.clear();
         self.kern_chars.clear();
         self.runs_unsupported = false;
+        self.last_large_run.hash = 0;
+        self.last_large_run.style = 0;
+        self.last_large_run.text.clear();
+        self.last_large_run.advances.clear();
+        self.last_large_run.valid = false;
         self.stats = CacheStats::default();
     }
 
@@ -174,7 +191,9 @@ impl WidthCache {
             bytes: self.entries.capacity() * std::mem::size_of::<Entry>()
                 + self.arena.capacity()
                 + self.units.capacity() * 4
-                + self.table.capacity() * 4,
+                + self.table.capacity() * 4
+                + self.last_large_run.text.capacity()
+                + self.last_large_run.advances.capacity() * 4,
             ..self.stats
         }
     }
@@ -276,6 +295,48 @@ impl WidthCache {
         }
         let m = book.fallback()?;
         let hash = key_hash_kind(style, run, true);
+        if run.len() > MAX_CACHED_RUN_BYTES {
+            if self.last_large_run.hash == hash
+                && self.last_large_run.style == style.0
+                && self.last_large_run.text == run
+            {
+                self.stats.hits += 1;
+                return self
+                    .last_large_run
+                    .valid
+                    .then_some(self.last_large_run.advances.as_slice());
+            }
+            self.stats.misses += 1;
+            self.stats.fallback_calls += 1;
+            let mut per_char = std::mem::take(&mut self.run_scratch);
+            per_char.clear();
+            let ok = m.measure_run(style, run, &mut per_char);
+            if !ok {
+                self.runs_unsupported = true;
+                self.run_scratch = per_char;
+                return None;
+            }
+            let valid = per_char.len() == run.chars().count();
+            self.last_large_run.advances.clear();
+            if valid {
+                let mut k = 0;
+                for g in run.graphemes(true) {
+                    let mut w = 0.0;
+                    for _ in g.chars() {
+                        w += sanitize(per_char[k]);
+                        k += 1;
+                    }
+                    self.last_large_run.advances.push(w);
+                }
+            }
+            self.run_scratch = per_char;
+            self.last_large_run.hash = hash;
+            self.last_large_run.style = style.0;
+            self.last_large_run.text.clear();
+            self.last_large_run.text.push_str(run);
+            self.last_large_run.valid = valid;
+            return valid.then_some(self.last_large_run.advances.as_slice());
+        }
         let entries = &self.entries;
         let arena = &self.arena;
         let found = self.table.find(hash, |&i| {
@@ -319,6 +380,9 @@ impl WidthCache {
                 UNKNOWN
             };
             let width = self.units[units_off as usize..].iter().sum();
+            if units_len == 1 {
+                self.units.truncate(units_off as usize);
+            }
             let off = self.arena.len() as u32;
             self.arena.push_str(run);
             let idx = self.entries.len() as u32;
@@ -339,8 +403,113 @@ impl WidthCache {
             idx
         };
         let e = &self.entries[idx as usize];
-        (e.units_len != UNKNOWN)
-            .then(|| &self.units[e.units_off as usize..(e.units_off + e.units_len) as usize])
+        (e.units_len != UNKNOWN).then(|| {
+            if e.units_len == 1 {
+                std::slice::from_ref(&e.width)
+            } else {
+                &self.units[e.units_off as usize..(e.units_off + e.units_len) as usize]
+            }
+        })
+    }
+
+    pub(crate) fn run_advances_isolated(
+        &mut self,
+        book: &FontBook,
+        style: StyleId,
+        text: &str,
+        out: &mut Vec<f32>,
+    ) -> bool {
+        if self.runs_unsupported {
+            return false;
+        }
+        let Some(m) = book.fallback() else {
+            return false;
+        };
+        let base = out.len();
+        let mut missing_str = String::new();
+        let mut missing_count = 0usize;
+        let mut missing_slots: Vec<(usize, usize)> = Vec::new();
+        let mut seen_missing: HashMap<char, usize, FxBuildHasher> = HashMap::default();
+        let mut buf = [0u8; 4];
+
+        for c in text.chars() {
+            let s = c.encode_utf8(&mut buf);
+            let hash = key_hash_kind(style, s, true);
+            let entries = &self.entries;
+            let arena = &self.arena;
+            let found = self.table.find(hash, |&i| {
+                let e = &entries[i as usize];
+                e.hash == hash
+                    && e.style == style.0
+                    && e.run
+                    && &arena[e.off as usize..(e.off + e.len) as usize] == s
+            });
+            if let Some(&idx) = found {
+                self.stats.hits += 1;
+                let e = &self.entries[idx as usize];
+                if e.units_len == UNKNOWN {
+                    out.truncate(base);
+                    return false;
+                }
+                out.push(e.width);
+            } else {
+                self.stats.misses += 1;
+                let slot = out.len();
+                out.push(0.0);
+                let mi = *seen_missing.entry(c).or_insert_with(|| {
+                    let idx = missing_count;
+                    missing_count += 1;
+                    missing_str.push(c);
+                    idx
+                });
+                missing_slots.push((slot, mi));
+            }
+        }
+
+        if !missing_str.is_empty() {
+            self.stats.fallback_calls += 1;
+            let mut per_char = std::mem::take(&mut self.run_scratch);
+            per_char.clear();
+            let ok = m.measure_run(style, &missing_str, &mut per_char);
+            if !ok {
+                self.runs_unsupported = true;
+                self.run_scratch = per_char;
+                out.truncate(base);
+                return false;
+            }
+            if per_char.len() != missing_count {
+                self.run_scratch = per_char;
+                out.truncate(base);
+                return false;
+            }
+            for (mi, c) in missing_str.chars().enumerate() {
+                let adv = sanitize(per_char[mi]);
+                let s = c.encode_utf8(&mut buf);
+                let hash = key_hash_kind(style, s, true);
+                let off = self.arena.len() as u32;
+                self.arena.push_str(s);
+                let idx = self.entries.len() as u32;
+                self.entries.push(Entry {
+                    hash,
+                    off,
+                    len: s.len() as u32,
+                    style: style.0,
+                    fallback: true,
+                    run: true,
+                    width: adv,
+                    units_off: 0,
+                    units_len: 1,
+                });
+                let entries = &self.entries;
+                self.table
+                    .insert_unique(hash, idx, |&i| entries[i as usize].hash);
+            }
+            for (slot, mi) in missing_slots {
+                out[slot] = sanitize(per_char[mi]);
+            }
+            self.run_scratch = per_char;
+        }
+        true
     }
 
     pub(crate) fn is_shaped(&self, book: &FontBook, style: StyleId, grapheme: &str) -> bool {

@@ -16,6 +16,8 @@ use crate::lock;
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const UPLOAD_SLICE_BYTES: usize = 510_000;
 const UPLOAD_PARALLEL: usize = 3;
+const READ_ATTACHMENT_PIPELINE: usize = 8;
+const READ_ATTACHMENT_MAX_CHUNKS: usize = 1000;
 const WATCH_RETRY_MIN: Duration = Duration::from_millis(500);
 
 pub(crate) fn deadline(method: &str) -> Duration {
@@ -240,20 +242,66 @@ impl Relay {
     }
 
     pub(crate) async fn read_attachment(&self, device_id: &str, path: &str) -> Result<Vec<u8>> {
+        use futures::StreamExt as _;
+        use futures::stream::FuturesOrdered;
+
         let mut out = Vec::new();
-        let mut offset: u64 = 0;
-        for _ in 0..1000 {
-            let reply = self
-                .call(
-                    device_id,
-                    methods::READ_ATTACHMENT_CHUNK,
-                    json!({ "path": path, "offset": offset }),
-                )
-                .await?;
-            let data = reply
-                .get("data")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
+        // Fetch chunk 0 first: small attachments finish in 1 RTT, and larger ones reveal
+        // the server's exact chunk stride (`nextOffset`) for speculative pipelining.
+        let first = self
+            .call(
+                device_id,
+                methods::READ_ATTACHMENT_CHUNK,
+                json!({ "path": path, "offset": 0u64 }),
+            )
+            .await?;
+        let first_data = first.get("data").and_then(Value::as_str).unwrap_or_default();
+        out.extend(
+            b64::decode(first_data)
+                .ok_or_else(|| ClientError::HostError("bad attachment chunk".into()))?,
+        );
+        if first.get("done").and_then(Value::as_bool).unwrap_or(true) {
+            return Ok(out);
+        }
+        let step = first
+            .get("nextOffset")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if step == 0 {
+            return Err(ClientError::HostError(
+                "attachment read made no progress".into(),
+            ));
+        }
+
+        let mut expected_offset = step;
+        let mut next_request_offset = step;
+        let mut chunks_received: usize = 1;
+        let mut in_flight = FuturesOrdered::new();
+
+        while chunks_received < READ_ATTACHMENT_MAX_CHUNKS {
+            while in_flight.len() < READ_ATTACHMENT_PIPELINE
+                && chunks_received + in_flight.len() < READ_ATTACHMENT_MAX_CHUNKS
+            {
+                let req_offset = next_request_offset;
+                next_request_offset = next_request_offset.saturating_add(step);
+                in_flight.push_back(async move {
+                    let reply = self
+                        .call(
+                            device_id,
+                            methods::READ_ATTACHMENT_CHUNK,
+                            json!({ "path": path, "offset": req_offset }),
+                        )
+                        .await;
+                    (req_offset, reply)
+                });
+            }
+
+            let Some((req_offset, reply_res)) = in_flight.next().await else {
+                break;
+            };
+            let reply = reply_res?;
+            chunks_received += 1;
+            let data = reply.get("data").and_then(Value::as_str).unwrap_or_default();
             out.extend(
                 b64::decode(data)
                     .ok_or_else(|| ClientError::HostError("bad attachment chunk".into()))?,
@@ -264,13 +312,19 @@ impl Relay {
             let next = reply
                 .get("nextOffset")
                 .and_then(Value::as_u64)
-                .unwrap_or(offset);
-            if next <= offset {
+                .unwrap_or(expected_offset);
+            if next <= expected_offset {
                 return Err(ClientError::HostError(
                     "attachment read made no progress".into(),
                 ));
             }
-            offset = next;
+            expected_offset = next;
+            if next != req_offset.saturating_add(step) {
+                // Server returned a non-uniform stride; discard misaligned speculative reads
+                // and continue cleanly from the exact offset it reported.
+                in_flight.clear();
+                next_request_offset = next;
+            }
         }
         Err(ClientError::HostError("attachment too large".into()))
     }

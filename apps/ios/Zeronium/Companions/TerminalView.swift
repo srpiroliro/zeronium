@@ -40,7 +40,7 @@ final class TerminalView: UIScrollView, UIKeyInput, UITextInputTraits, UIScrollV
         cursor.cornerRadius = 1
         canvas.layer.addSublayer(cursor)
         metrics = TerminalMetrics(size: fontSize)
-        canvas.metrics = metrics
+        canvas.setMetrics(metrics)
 
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped(_:))))
         let press = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
@@ -74,9 +74,15 @@ final class TerminalView: UIScrollView, UIKeyInput, UITextInputTraits, UIScrollV
     private var followingBottom = true
 
     private func refresh() {
-        let frame = session.frame()
+        let frame: TerminalFrame
+        if let latest = tab.latestFrame, latest.revision == session.revision() {
+            frame = latest
+        } else {
+            frame = session.frame()
+            tab.applyFrame(frame)
+        }
         frameModel = frame
-        canvas.frameModel = frame
+        canvas.update(frame: frame)
         canvas.setNeedsDisplay()
         if UIAccessibility.isVoiceOverRunning { accessibilityValue = session.text(all: false) }
         syncScroll(frame)
@@ -296,10 +302,10 @@ final class TerminalView: UIScrollView, UIKeyInput, UITextInputTraits, UIScrollV
 
     private func flashSelection() {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        canvas.selectionBoost = 1
+        canvas.setSelectionBoost(1)
         canvas.setNeedsDisplay()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
-            self?.canvas.selectionBoost = 0
+            self?.canvas.setSelectionBoost(0)
             self?.session.clearSelection()
         }
     }
@@ -325,7 +331,7 @@ final class TerminalView: UIScrollView, UIKeyInput, UITextInputTraits, UIScrollV
         fontSize = size
         UserDefaults.standard.set(Double(size), forKey: Self.fontSizeKey)
         metrics = TerminalMetrics(size: size)
-        canvas.metrics = metrics
+        canvas.setMetrics(metrics)
         canvas.setNeedsDisplay()
         setNeedsLayout()
     }
@@ -476,17 +482,58 @@ struct TerminalMetrics {
 }
 
 final class TerminalCanvas: UIView {
-    var frameModel: TerminalFrame?
-    var metrics = TerminalMetrics(size: 12)
-    var selectionBoost: CGFloat = 0
+    private struct LineCacheKey: Hashable {
+        let text: String
+        let style: UInt8
+        let fg: UInt32
+        let dark: Bool
+    }
+
+    private struct CachedLine {
+        let line: CTLine
+        let width: CGFloat
+    }
+
+    private let stateLock = NSLock()
+    private var _frameModel: TerminalFrame?
+    private var _metrics = TerminalMetrics(size: 12)
+    private var _selectionBoost: CGFloat = 0
+    private var cachedFontSize: CGFloat = 12
+    private var hotLines: [LineCacheKey: CachedLine] = [:]
+    private var warmLines: [LineCacheKey: CachedLine] = [:]
+    private static let maxCachedLines = 1024
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isOpaque = false
         contentMode = .topLeft
+        layer.drawsAsynchronously = true
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func update(frame: TerminalFrame) {
+        stateLock.lock()
+        _frameModel = frame
+        stateLock.unlock()
+    }
+
+    func setMetrics(_ metrics: TerminalMetrics) {
+        stateLock.lock()
+        _metrics = metrics
+        if cachedFontSize != metrics.size {
+            cachedFontSize = metrics.size
+            hotLines.removeAll(keepingCapacity: true)
+            warmLines.removeAll(keepingCapacity: true)
+        }
+        stateLock.unlock()
+    }
+
+    func setSelectionBoost(_ boost: CGFloat) {
+        stateLock.lock()
+        _selectionBoost = boost
+        stateLock.unlock()
+    }
 
     private static func color(_ rgba: UInt32) -> UIColor {
         UIColor(
@@ -502,18 +549,89 @@ final class TerminalCanvas: UIView {
         return scalar
     }
 
+    @inline(__always)
+    private static func isPureASCII(_ s: String) -> Bool {
+        !s.utf8.contains { $0 >= 0x80 }
+    }
+
+    @inline(__always)
+    private static func hasNonWhitespace(_ s: String) -> Bool {
+        for b in s.utf8 {
+            if b >= 0x80 {
+                return s.contains { !$0.isWhitespace }
+            }
+            if b != 0x20 && b != 0x09 {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func cachedLine(
+        text: String,
+        styleBits: UInt8,
+        fgKey: UInt32,
+        dark: Bool,
+        font: CTFont,
+        color: UIColor,
+        underline: Bool,
+        predicted: Bool,
+        measureWidth: Bool
+    ) -> CachedLine {
+        let key = LineCacheKey(text: text, style: styleBits, fg: fgKey, dark: dark)
+        stateLock.lock()
+        if let hit = hotLines[key] {
+            stateLock.unlock()
+            return hit
+        }
+        if let hit = warmLines[key] {
+            hotLines[key] = hit
+            stateLock.unlock()
+            return hit
+        }
+        stateLock.unlock()
+
+        var attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+        if underline { attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+        if predicted {
+            attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+            attrs[.underlineColor] = color.withAlphaComponent(0.45)
+        }
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attrs))
+        let width: CGFloat = measureWidth ? CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)) : 0
+        let entry = CachedLine(line: line, width: width)
+
+        stateLock.lock()
+        if cachedFontSize == _metrics.size {
+            if hotLines.count >= Self.maxCachedLines {
+                warmLines = hotLines
+                hotLines.removeAll(keepingCapacity: true)
+            }
+            hotLines[key] = entry
+        }
+        stateLock.unlock()
+        return entry
+    }
+
     override func draw(_ rect: CGRect) {
-        guard let frame = frameModel, let ctx = UIGraphicsGetCurrentContext() else { return }
-        let m = metrics
+        stateLock.lock()
+        let frame = _frameModel
+        let m = _metrics
+        let boost = _selectionBoost
+        stateLock.unlock()
+        guard let frame, let ctx = UIGraphicsGetCurrentContext() else { return }
         let inset = TerminalView.inset
+        let dark = traitCollection.userInterfaceStyle == .dark
         let fg = Palette.text.resolvedColor(with: traitCollection)
-        let selection = Palette.accent.resolvedColor(with: traitCollection).withAlphaComponent(0.28 + 0.3 * selectionBoost)
+        let selection = Palette.accent.resolvedColor(with: traitCollection).withAlphaComponent(0.28 + 0.3 * boost)
         let dy = CGFloat(frame.scrollFrac) * m.lineHeight
         let rows: [(Int, TerminalLine)] = (frame.above.map { [(-1, $0)] } ?? []) + frame.lines.enumerated().map { ($0.offset, $0.element) }
+        var hasNonAscii = false
         for (r, line) in rows {
             let y = inset.top + CGFloat(r) * m.lineHeight + dy
             guard y < rect.maxY, y + m.lineHeight > rect.minY else { continue }
             for run in line.runs {
+                if !hasNonAscii && !Self.isPureASCII(run.text) { hasNonAscii = true }
                 let x = inset.left + CGFloat(run.col) * m.cellWidth
                 let w = CGFloat(run.cells) * m.cellWidth
                 if run.bg != 0 {
@@ -526,21 +644,23 @@ final class TerminalCanvas: UIView {
                 }
             }
         }
-        let scale = traitCollection.displayScale
-        let xHeight = CTFontGetXHeight(m.regular)
-        for (r, line) in rows {
-            let y = inset.top + CGFloat(r) * m.lineHeight + dy
-            guard y < rect.maxY, y + m.lineHeight > rect.minY else { continue }
-            for run in line.runs where !run.text.allSatisfy(\.isASCII) {
-                let color = run.fg == 0 ? fg : Self.color(run.fg)
-                let span = (run.wide ? 2 : 1) * m.cellWidth
-                var x = inset.left + CGFloat(run.col) * m.cellWidth
-                for ch in run.text {
-                    if let scalar = Self.drawn(ch) {
-                        let cell = CGRect(x: x, y: y, width: span, height: m.lineHeight)
-                        TerminalGlyphs.draw(scalar, in: cell, baseline: y + m.ascent, xHeight: xHeight, color: color, ctx: ctx, scale: scale)
+        if hasNonAscii {
+            let scale = traitCollection.displayScale
+            let xHeight = CTFontGetXHeight(m.regular)
+            for (r, line) in rows {
+                let y = inset.top + CGFloat(r) * m.lineHeight + dy
+                guard y < rect.maxY, y + m.lineHeight > rect.minY else { continue }
+                for run in line.runs where !Self.isPureASCII(run.text) {
+                    let color = run.fg == 0 ? fg : Self.color(run.fg)
+                    let span = (run.wide ? 2 : 1) * m.cellWidth
+                    var x = inset.left + CGFloat(run.col) * m.cellWidth
+                    for ch in run.text {
+                        if let scalar = Self.drawn(ch) {
+                            let cell = CGRect(x: x, y: y, width: span, height: m.lineHeight)
+                            TerminalGlyphs.draw(scalar, in: cell, baseline: y + m.ascent, xHeight: xHeight, color: color, ctx: ctx, scale: scale)
+                        }
+                        x += span
                     }
-                    x += span
                 }
             }
         }
@@ -551,35 +671,83 @@ final class TerminalCanvas: UIView {
             let top = inset.top + CGFloat(r) * m.lineHeight + dy
             guard top < rect.maxY, top + m.lineHeight > rect.minY else { continue }
             let baseline = bounds.height - (top + m.ascent)
-            for run in line.runs where !run.text.trimmingCharacters(in: .whitespaces).isEmpty {
+            for run in line.runs where Self.hasNonWhitespace(run.text) {
                 let font = run.bold ? m.bold : run.italic ? m.italic : m.regular
                 let color = run.fg == 0 ? fg : Self.color(run.fg)
-                var attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
-                if run.underline { attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue }
-                if run.predicted {
-                    attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
-                    attrs[.underlineColor] = color.withAlphaComponent(0.45)
-                }
+                let styleBits: UInt8 =
+                    (run.bold ? 1 : 0)
+                    | (run.italic ? 2 : 0)
+                    | (run.underline ? 4 : 0)
+                    | (run.predicted ? 8 : 0)
                 let x = inset.left + CGFloat(run.col) * m.cellWidth
-                if run.text.allSatisfy(\.isASCII) {
-                    let line = CTLineCreateWithAttributedString(NSAttributedString(string: run.text, attributes: attrs))
+                if !run.wide && Self.isPureASCII(run.text) {
+                    let cached = cachedLine(
+                        text: run.text,
+                        styleBits: styleBits,
+                        fgKey: run.fg,
+                        dark: dark,
+                        font: font,
+                        color: color,
+                        underline: run.underline,
+                        predicted: run.predicted,
+                        measureWidth: false
+                    )
                     ctx.textPosition = CGPoint(x: x, y: baseline)
-                    CTLineDraw(line, ctx)
+                    CTLineDraw(cached.line, ctx)
                 } else {
+                    let span = (run.wide ? 2 : 1) * m.cellWidth
                     var col = x
-                    for ch in run.text {
-                        let span = (run.wide ? 2 : 1) * m.cellWidth
-                        if Self.drawn(ch) != nil {
+                    let text = run.text
+                    var idx = text.startIndex
+                    while idx < text.endIndex {
+                        if !run.wide, text[idx].isASCII {
+                            let asciiStart = idx
+                            var count = 0
+                            while idx < text.endIndex, text[idx].isASCII {
+                                count += 1
+                                idx = text.index(after: idx)
+                            }
+                            let slice = String(text[asciiStart..<idx])
+                            if Self.hasNonWhitespace(slice) {
+                                let cached = cachedLine(
+                                    text: slice,
+                                    styleBits: styleBits,
+                                    fgKey: run.fg,
+                                    dark: dark,
+                                    font: font,
+                                    color: color,
+                                    underline: run.underline,
+                                    predicted: run.predicted,
+                                    measureWidth: false
+                                )
+                                ctx.textPosition = CGPoint(x: col, y: baseline)
+                                CTLineDraw(cached.line, ctx)
+                            }
+                            col += CGFloat(count) * m.cellWidth
+                        } else {
+                            let ch = text[idx]
+                            idx = text.index(after: idx)
+                            if Self.drawn(ch) != nil {
+                                col += span
+                                continue
+                            }
+                            let emojiCapable = ch.unicodeScalars.count == 1 && ch.unicodeScalars.first!.properties.isEmoji
+                            let glyph = !run.wide && emojiCapable ? "\(ch)\u{FE0E}" : String(ch)
+                            let cached = cachedLine(
+                                text: glyph,
+                                styleBits: styleBits | 16,
+                                fgKey: run.fg,
+                                dark: dark,
+                                font: font,
+                                color: color,
+                                underline: run.underline,
+                                predicted: run.predicted,
+                                measureWidth: true
+                            )
+                            ctx.textPosition = CGPoint(x: col + max(0, (span - cached.width) / 2), y: baseline)
+                            CTLineDraw(cached.line, ctx)
                             col += span
-                            continue
                         }
-                        let emojiCapable = ch.unicodeScalars.count == 1 && ch.unicodeScalars.first!.properties.isEmoji
-                        let glyph = !run.wide && emojiCapable ? "\(ch)\u{FE0E}" : String(ch)
-                        let line = CTLineCreateWithAttributedString(NSAttributedString(string: glyph, attributes: attrs))
-                        let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-                        ctx.textPosition = CGPoint(x: col + max(0, (span - width) / 2), y: baseline)
-                        CTLineDraw(line, ctx)
-                        col += span
                     }
                 }
             }

@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use zeronium_visual::{Align, Axis, HandlerId, Justify, Node, NodeKind, TextSize, Weight};
 
 use super::chart;
@@ -129,6 +131,7 @@ pub(crate) fn lay_out(ctx: &mut TextCtx, palette: &Palette, tree: &Node, width: 
         ctx,
         palette,
         out: Laid::default(),
+        natural_cache: HashMap::new(),
     };
     let height = layouter.place(tree, "0", 0.0, 0.0, width);
     let mut out = layouter.out;
@@ -140,6 +143,7 @@ struct Layouter<'a, 'b> {
     ctx: &'a mut TextCtx<'b>,
     palette: &'a Palette,
     out: Laid,
+    natural_cache: HashMap<usize, Option<f32>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -181,6 +185,18 @@ impl Layouter<'_, '_> {
     }
 
     fn natural(&mut self, node: &Node) -> Option<f32> {
+        let ptr = node as *const Node as usize;
+        if let Some(&cached) = self.natural_cache.get(&ptr) {
+            return cached;
+        }
+        let value = self.compute_natural(node);
+        self.natural_cache.insert(ptr, value);
+        value
+    }
+
+    fn compute_natural(&mut self, node: &Node) -> Option<f32> {
+        #[cfg(test)]
+        NATURAL_COMPUTES.with(|c| c.set(c.get() + 1));
         if let Some(width) = node.width {
             return Some(width);
         }
@@ -1071,5 +1087,87 @@ pub(crate) fn gesture(node: &SurfaceNode, reads_pointer: bool) -> SurfaceGesture
         SurfaceNode::Canvas(canvas) if canvas.on_click.is_some() => SurfaceGesture::Tap,
         SurfaceNode::Canvas(_) => SurfaceGesture::None,
         SurfaceNode::Chart { .. } => SurfaceGesture::HorizontalDrag,
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static NATURAL_COMPUTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zeronium_visual::{Span, Stack, Text};
+
+    fn leaf_text(s: &str) -> Node {
+        Node {
+            key: None,
+            width: None,
+            grow: false,
+            kind: NodeKind::Text(Text {
+                spans: vec![Span {
+                    text: s.to_owned(),
+                    color: None,
+                    weight: None,
+                    mono: false,
+                    italic: false,
+                }],
+                size: TextSize::Body,
+                weight: Weight::Regular,
+                color: None,
+                mono: false,
+                italic: false,
+                align: Align::Start,
+                truncate: false,
+            }),
+        }
+    }
+
+    #[test]
+    fn deeply_nested_auto_sized_stacks_measure_linearly() {
+        let depth = 28usize;
+        let mut node = leaf_text("leaf");
+        for i in 0..depth {
+            let axis = if i % 2 == 0 {
+                Axis::Horizontal
+            } else {
+                Axis::Vertical
+            };
+            node = Node {
+                key: None,
+                width: None,
+                grow: false,
+                kind: NodeKind::Stack(Stack {
+                    axis,
+                    gap: 4.0,
+                    align: Align::Center,
+                    justify: Justify::Start,
+                    wrap: false,
+                    on_click: None,
+                    hover: false,
+                    children: vec![node, Node { key: None, width: None, grow: false, kind: NodeKind::Space(2.0) }],
+                }),
+            };
+        }
+        let ts = crate::layout::tests::text_system();
+        let mut typo = crate::layout::typography(&ts);
+        let mut cache = zeronium_text::WidthCache::new();
+        let mut ctx = TextCtx {
+            typo: &mut typo,
+            cache: &mut cache,
+        };
+        let palette = Palette::new(false);
+
+        let before = NATURAL_COMPUTES.with(|c| c.get());
+        let laid = lay_out(&mut ctx, &palette, &node, 360.0);
+        let calls = NATURAL_COMPUTES.with(|c| c.get()) - before;
+
+        assert!(laid.height > 0.0);
+        // Total nodes = 1 + 2 * depth = 57; without memoization this would be > 2^28 calls.
+        assert!(
+            calls <= (2 * depth + 2) as u64,
+            "expected O(N) natural() computes, got {calls}"
+        );
     }
 }

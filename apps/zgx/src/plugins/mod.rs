@@ -59,11 +59,11 @@ const RESERVED: &[&str] = &["templates", "zeronium", "app"];
 const MOST_FALLBACKS: usize = 12;
 
 pub(crate) fn json_value(json: &Json) -> Value {
-    Value::from_json(&json.to_string()).unwrap_or(Value::Nil)
+    crate::host_util::json_to_value(json)
 }
 
 pub(crate) fn value_json(value: &Value) -> Json {
-    serde_json::from_str(&value.to_json()).unwrap_or(Json::Null)
+    crate::host_util::value_to_json(value)
 }
 
 #[derive(Clone, Debug, Default)]

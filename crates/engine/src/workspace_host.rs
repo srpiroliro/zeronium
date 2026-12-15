@@ -42,6 +42,20 @@ pub struct WorkspaceHostConfig {
     pub user_id: String,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct PeerSyncChange {
+    pub seq: u64,
+    pub source_peer: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PeerApplyOutcome {
+    pub changed: bool,
+    pub before_seq: u64,
+    pub after_seq: u64,
+    pub local_write: bool,
+}
+
 struct WorkspaceHostInner {
     store: Arc<DocsStore>,
     config: WorkspaceHostConfig,
@@ -53,6 +67,7 @@ struct WorkspaceHostInner {
     sidebar_preferences_tx: watch::Sender<SidebarPreferencesState>,
     registry_synced_tx: watch::Sender<bool>,
     changed_tx: watch::Sender<u64>,
+    peer_changed_tx: watch::Sender<PeerSyncChange>,
     presence_seen: Mutex<std::collections::HashMap<String, i64>>,
     peer_online: Mutex<std::collections::HashSet<String>>,
     claimed: Mutex<std::collections::HashSet<String>>,
@@ -202,6 +217,7 @@ impl WorkspaceHost {
                 .unwrap_or_default(),
         });
         let (changed_tx, changed_rx) = watch::channel(0u64);
+        let (peer_changed_tx, _) = watch::channel(PeerSyncChange::default());
 
         let host = Self {
             inner: Arc::new(WorkspaceHostInner {
@@ -215,6 +231,7 @@ impl WorkspaceHost {
                 sidebar_preferences_tx,
                 registry_synced_tx: watch::Sender::new(true),
                 changed_tx,
+                peer_changed_tx,
                 presence_seen: Mutex::new(std::collections::HashMap::new()),
                 peer_online: Mutex::new(std::collections::HashSet::new()),
                 claimed: Mutex::default(),
@@ -245,6 +262,10 @@ impl WorkspaceHost {
         self.inner.changed_tx.subscribe()
     }
 
+    pub fn watch_peer_changed(&self) -> watch::Receiver<PeerSyncChange> {
+        self.inner.peer_changed_tx.subscribe()
+    }
+
     pub fn peer_clock_digest(&self) -> std::collections::HashMap<String, String> {
         self.read(|doc| doc.peer_clock_digest())
     }
@@ -256,28 +277,66 @@ impl WorkspaceHost {
         self.read(|doc| doc.export_rows_newer_than(known_digest))
     }
 
+    pub fn export_rows_all_with_seq(
+        &self,
+        known_digest: &std::collections::HashMap<String, String>,
+    ) -> (u64, Vec<zeronium_doc::RowOp>) {
+        self.read(|doc| doc.export_rows_all_with_seq(known_digest))
+    }
+
+    pub fn export_rows_since(
+        &self,
+        since_seq: u64,
+        known_digest: &std::collections::HashMap<String, String>,
+    ) -> (u64, Vec<zeronium_doc::RowOp>) {
+        self.read(|doc| doc.export_rows_since(since_seq, known_digest))
+    }
+
     pub fn apply_peer_ops(&self, ops: &[zeronium_doc::RowOp]) -> bool {
+        self.apply_peer_ops_from(None, ops).changed
+    }
+
+    pub fn apply_peer_ops_from(
+        &self,
+        source_peer: Option<&str>,
+        ops: &[zeronium_doc::RowOp],
+    ) -> PeerApplyOutcome {
         if ops.is_empty() {
-            return false;
+            let seq = self.read(|doc| doc.peer_sync_seq());
+            return PeerApplyOutcome {
+                changed: false,
+                before_seq: seq,
+                after_seq: seq,
+                local_write: false,
+            };
         }
-        let changed = {
+        let outcome = {
             let mut doc = lock(&self.inner.reg);
+            let before_seq = doc.peer_sync_seq();
             let applied = doc.apply_peer_ops(ops);
             // Never let a stale remote tombstone from a previous unpair delete this
             // device's own row when two devices re-pair.
-            if doc.device_deleted(&self.inner.config.device_id) {
+            let (changed, local_write) = if doc.device_deleted(&self.inner.config.device_id) {
                 let _ = upsert_local_device_locked(&mut doc, &self.inner.config);
-                true
+                (true, true)
             } else {
-                applied
+                (applied, false)
+            };
+            let after_seq = doc.peer_sync_seq();
+            PeerApplyOutcome {
+                changed,
+                before_seq,
+                after_seq,
+                local_write,
             }
         };
-        if changed {
+        if outcome.changed {
             self.inner.local_unsaved.store(true, Ordering::Release);
-            self.inner.bump_changed();
+            let notify_source = if outcome.local_write { None } else { source_peer };
+            self.inner.bump_changed_with_source(notify_source);
             self.inner.publish();
         }
-        changed
+        outcome
     }
 
     /// Re-upsert this engine's own device row with a fresh HLC so re-pairing with a peer
@@ -923,7 +982,16 @@ impl WorkspaceHost {
 
 impl WorkspaceHostInner {
     fn bump_changed(&self) {
+        self.bump_changed_with_source(None);
+    }
+
+    fn bump_changed_with_source(&self, source_peer: Option<&str>) {
         self.changed_tx.send_modify(|v| *v = v.wrapping_add(1));
+        let source = source_peer.map(str::to_owned);
+        self.peer_changed_tx.send_modify(|c| {
+            c.seq = c.seq.wrapping_add(1);
+            c.source_peer = source;
+        });
     }
 
     fn publish(&self) {
@@ -1846,5 +1914,64 @@ mod tests {
         std::fs::create_dir_all(&odd).unwrap();
         std::fs::write(odd.join(".git"), "gitdir: /somewhere/else\n").unwrap();
         assert_eq!(linked_worktree_root(&odd), None);
+    }
+
+    #[tokio::test]
+    async fn apply_peer_ops_from_tags_source_peer_for_echo_suppression() {
+        use std::sync::Arc;
+        use super::{DocsStore, WorkspaceHost, WorkspaceHostConfig};
+
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        let store_a = Arc::new(DocsStore::open(dir_a.path()).unwrap());
+        let store_b = Arc::new(DocsStore::open(dir_b.path()).unwrap());
+        let host_a = WorkspaceHost::open(
+            store_a,
+            WorkspaceHostConfig {
+                device_id: "dev-a".into(),
+                device_name: "A".into(),
+                platform: "macos".into(),
+                org_id: "org".into(),
+                user_id: "user".into(),
+            },
+        )
+        .unwrap();
+        let host_b = WorkspaceHost::open(
+            store_b,
+            WorkspaceHostConfig {
+                device_id: "dev-b".into(),
+                device_name: "B".into(),
+                platform: "linux".into(),
+                org_id: "org".into(),
+                user_id: "user".into(),
+            },
+        )
+        .unwrap();
+
+        // Complete one-time initial boot publish (sidebar-pin initialization) before testing
+        // steady-state peer sync echo suppression.
+        host_b.inner.publish();
+        let mut peer_rx = host_b.watch_peer_changed();
+        let _ = peer_rx.borrow_and_update();
+
+        host_a
+            .create_chat("chat-sync-1", None, Some("dev-a"), None, None)
+            .unwrap();
+        let ops = host_a.export_rows_newer_than(&std::collections::HashMap::new());
+        let outcome = host_b.apply_peer_ops_from(Some("dev-a"), &ops);
+        assert!(outcome.changed);
+        assert!(!outcome.local_write);
+        assert!(outcome.after_seq > outcome.before_seq);
+        assert_eq!(
+            peer_rx.borrow().source_peer.as_deref(),
+            Some("dev-a"),
+            "sender peer should be tagged so its sync stream avoids an echo scan"
+        );
+
+        // A subsequent local mutation clears source_peer so all peers receive it.
+        host_b
+            .create_chat("chat-local-2", None, Some("dev-b"), None, None)
+            .unwrap();
+        assert_eq!(peer_rx.borrow().source_peer, None);
     }
 }

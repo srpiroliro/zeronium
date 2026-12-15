@@ -78,12 +78,36 @@ pub fn by_key(list: &Json, key: &str) -> HashMap<String, Json> {
 pub struct Index {
     at: HashMap<String, usize>,
     made: bool,
+    rows_len: usize,
+    ptr: usize,
+    first: Option<String>,
+    last: Option<String>,
 }
 
 impl Index {
     pub fn forget(&mut self) {
         self.made = false;
         self.at.clear();
+        self.rows_len = 0;
+        self.ptr = 0;
+        self.first = None;
+        self.last = None;
+    }
+
+    fn sync_meta(&mut self, rows: &[Json], key: &str) {
+        self.rows_len = rows.len();
+        self.ptr = rows.as_ptr() as usize;
+        self.first = rows.first().and_then(|r| r[key].as_str().map(str::to_owned));
+        self.last = rows.last().and_then(|r| r[key].as_str().map(str::to_owned));
+    }
+
+    fn intact(&self, rows: &[Json], key: &str) -> bool {
+        self.made
+            && self.rows_len == rows.len()
+            && self.at.len() == rows.len()
+            && (rows.is_empty() || self.ptr == rows.as_ptr() as usize)
+            && rows.first().and_then(|r| r[key].as_str()) == self.first.as_deref()
+            && rows.last().and_then(|r| r[key].as_str()) == self.last.as_deref()
     }
 
     fn make(&mut self, rows: &[Json], key: &str) {
@@ -95,6 +119,7 @@ impl Index {
             }
         }
         self.made = true;
+        self.sync_meta(rows, key);
         #[cfg(test)]
         work::add(rows.len());
     }
@@ -117,6 +142,9 @@ impl Index {
             }
             Some(_) => {}
             None => {
+                if self.intact(rows, key) {
+                    return None;
+                }
                 #[cfg(test)]
                 work::add(rows.len());
                 if !rows.iter().any(|row| row[key].as_str() == Some(k)) {
@@ -135,6 +163,12 @@ impl Index {
     fn pushed(&mut self, rows: &[Json], k: &str) {
         if self.made {
             self.at.insert(k.to_owned(), rows.len() - 1);
+            self.rows_len = rows.len();
+            self.ptr = rows.as_ptr() as usize;
+            if rows.len() == 1 {
+                self.first = Some(k.to_owned());
+            }
+            self.last = Some(k.to_owned());
         }
     }
 }
@@ -376,5 +410,42 @@ mod tests {
         let mut list = json!([{ "id": "a", "n": 0 }, { "id": "a", "n": 1 }]);
         change(&mut list, &mut Index::default(), json!({ "id": "a", "n": 2 }));
         assert_eq!(list, json!([{ "id": "a", "n": 0 }, { "id": "a", "n": 2 }]));
+    }
+
+    #[test]
+    fn missing_keys_cost_o1_when_index_covers_list_and_fallback_on_external_growth() {
+        let n = 5_000usize;
+        let mut list = Json::Array((0..n).map(|i| json!({ "id": format!("r{i}"), "n": 0 })).collect());
+        let mut index = Index::default();
+        // Prime the index once.
+        let prime = Changes { changed: vec![json!({ "id": "r0", "n": 1 })], removed: vec![], reordered: false };
+        frame_of(&Json::Null, Some(&prime)).apply_to_list(&mut list, &mut index);
+
+        // 1. Missing lookups and batch inserts via apply_to_list must do ZERO linear scans.
+        let before = work::done();
+        for k in 0..100 {
+            let rows = list.as_array().unwrap();
+            assert_eq!(index.find(rows, "id", &format!("missing-{k}")), None);
+        }
+        let added = Changes {
+            changed: (0..50).map(|k| json!({ "id": format!("new-{k}"), "n": k })).collect(),
+            removed: vec![],
+            reordered: false,
+        };
+        frame_of(&Json::Null, Some(&added)).apply_to_list(&mut list, &mut index);
+        assert_eq!(work::done() - before, 0, "misses and appends must stay O(1) without linear scans");
+        assert_eq!(list.as_array().unwrap().len(), n + 50);
+        assert_eq!(index.find(list.as_array().unwrap(), "id", "new-49"), Some(n + 49));
+
+        // 2. External growth (bypassing Index) must fall back and still find the new row.
+        list.as_array_mut().unwrap().push(json!({ "id": "external-tail", "n": 1 }));
+        assert_eq!(index.find(list.as_array().unwrap(), "id", "external-tail"), Some(n + 50));
+
+        // 3. External same-length replacement must fall back and find the replaced key.
+        let mut short = json!([{ "id": "x", "n": 0 }, { "id": "y", "n": 0 }]);
+        let mut short_index = Index::default();
+        short_index.ensure(short.as_array().unwrap(), "id");
+        *short.as_array_mut().unwrap() = vec![json!({ "id": "y", "n": 1 }), json!({ "id": "z", "n": 2 })];
+        assert_eq!(short_index.find(short.as_array().unwrap(), "id", "z"), Some(1));
     }
 }

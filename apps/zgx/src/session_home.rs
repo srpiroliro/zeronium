@@ -86,7 +86,7 @@ fn field(arg: &Value, key: &str) -> Option<String> {
 }
 
 fn value(json: &Json) -> Value {
-    Value::from_json(&json.to_string()).unwrap_or(Value::Nil)
+    crate::host_util::json_to_value(json)
 }
 
 #[cfg(test)]

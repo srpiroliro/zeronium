@@ -8,49 +8,217 @@ local route = require("@app/screens/shell/route")
 
 export type Match = { key: string, block: number, k: number, row: number }
 
-local function sources(m: any): { { key: string, text: string, breaks: boolean? } }
-	if m.role == "user" then
-		return { { key = `{m.id}:u`, text = m.text or "", breaks = true } }
+type SourceEntry = { key: string, text: string, breaks: boolean?, low: string? }
+
+local PARSED_MAX = 256
+local FOLDED_MAX = 512
+
+local function may_match(src: SourceEntry, q: string): boolean
+	local raw = src.text
+	if #raw == 0 then
+		return false
 	end
-	if m.role ~= "assistant" then
-		return {}
+	local low = src.low
+	if low == nil then
+		low = string.lower(raw)
+		src.low = low
 	end
-	local blocks = m.blocks
-	if blocks == nil and m.runs ~= nil then
-		local ok, list = pcall(ui.call_sync, "chat.reply_blocks", m.id)
-		blocks = if ok and type(list) == "table" then list else {}
+	local hay = low :: string
+	if string.find(hay, q, 1, true) ~= nil then
+		return true
 	end
-	if blocks then
-		local out = {}
-		for _, b in blocks do
-			if b.kind == "text" and b.text then
-				table.insert(out, { key = `{m.id}:{b.id}`, text = b.text })
+	-- HTML entities (&amp;, &#..., etc.) can synthesize characters absent from raw text.
+	if string.find(hay, "&", 1, true) ~= nil then
+		return true
+	end
+	-- Non-ASCII queries could match task-list checkboxes (☐ / ☑) rendered from [ ] / [x].
+	if string.find(q, "[\128-\255]") ~= nil
+		and (string.find(hay, "[ ]", 1, true) ~= nil or string.find(hay, "[x]", 1, true) ~= nil)
+	then
+		return true
+	end
+	local has_space = string.find(q, " ", 1, true) ~= nil
+	local has_nl = has_space and string.find(hay, "\n", 1, true) ~= nil
+	local has_fmt = string.find(hay, "[*_~`\\]", 1) ~= nil
+	local has_link = string.find(hay, "](", 1, true) ~= nil
+	if not has_nl and not has_fmt and not has_link then
+		return false
+	end
+	-- Every ASCII alphanumeric character in q must appear in hay in order (without & entities).
+	local at = 1
+	for i = 1, #q do
+		local b = string.byte(q, i)
+		if (b >= 97 and b <= 122) or (b >= 48 and b <= 57) then
+			local found = string.find(hay, string.sub(q, i, i), at, true)
+			if not found then
+				return false
 			end
+			at = found + 1
 		end
-		return out
 	end
-	return { { key = `{m.id}:r`, text = m.text or "" } }
+	if string.find(q, "[*_~`\\]", 1) ~= nil and string.find(hay, "\\", 1, true) ~= nil then
+		return true
+	end
+	local norm = hay
+	if has_link then
+		norm = string.gsub(norm, "%[([^%]\n]*)%]%([^%)\n]*%)", "%1")
+	end
+	if has_fmt then
+		norm = string.gsub(norm, "[*_~`\\]", "")
+	end
+	if has_nl then
+		norm = string.gsub(norm, "\r?\n", " ")
+	end
+	return string.find(norm, q, 1, true) ~= nil
 end
 
 local function bind(name: string, messages: any, can_open: () -> boolean, bar_id: string): any
 	local M: any = {}
-
 
 	M.shown = ui.shared(`{name}.shown`, false)
 	M.query = ui.shared(`{name}.query`, "")
 	M.at = ui.shared(`{name}.at`, 0)
 	local focus = ui.shared(`{name}.focus`, 0)
 
-	local parsed: { [string]: { text: string, blocks: { MarkdownBlock } } } = {}
+	local parsed_now: { [string]: { text: string, blocks: { MarkdownBlock } } } = {}
+	local parsed_old: { [string]: { text: string, blocks: { MarkdownBlock } } } = {}
+	local parsed_count = 0
+
+	local folded_now: { [string]: { runs: any, list: { SourceEntry } } } = {}
+	local folded_old: { [string]: { runs: any, list: { SourceEntry } } } = {}
+	local folded_count = 0
+
+	local low_cache: { [string]: { text: string, low: string } } = {}
+	local low_count = 0
+
+	local function clear_caches()
+		table.clear(parsed_now)
+		table.clear(parsed_old)
+		parsed_count = 0
+		table.clear(folded_now)
+		table.clear(folded_old)
+		folded_count = 0
+		table.clear(low_cache)
+		low_count = 0
+	end
+
+	local function lowered_of(key: string, text: string): string
+		local hit = low_cache[key]
+		if hit and hit.text == text then
+			return hit.low
+		end
+		if low_count >= FOLDED_MAX then
+			table.clear(low_cache)
+			low_count = 0
+		end
+		local low = string.lower(text)
+		low_cache[key] = { text = text, low = low }
+		low_count += 1
+		return low
+	end
+
+	local function sources(m: any): { SourceEntry }
+		if m.role == "user" then
+			local text = m.text or ""
+			local key = `{m.id}:u`
+			return { { key = key, text = text, breaks = true, low = lowered_of(key, text) } }
+		end
+		if m.role ~= "assistant" then
+			return {}
+		end
+		local blocks = m.blocks
+		if blocks == nil and m.runs ~= nil then
+			local id = m.id
+			local hit = folded_now[id]
+			if not hit then
+				hit = folded_old[id]
+				if hit and hit.runs == m.runs then
+					if folded_count >= FOLDED_MAX then
+						folded_now, folded_old, folded_count = {}, folded_now, 0
+					end
+					folded_now[id] = hit
+					folded_count += 1
+				else
+					hit = nil
+				end
+			end
+			if hit and hit.runs == m.runs then
+				return hit.list
+			end
+			local ok, list = pcall(ui.call_sync, "chat.reply_blocks", id)
+			local out: { SourceEntry } = {}
+			if ok and type(list) == "table" then
+				for _, b in list do
+					if b.kind == "text" and b.text then
+						local key = `{id}:{b.id}`
+						table.insert(out, { key = key, text = b.text, low = string.lower(b.text) })
+					end
+				end
+			end
+			if folded_count >= FOLDED_MAX then
+				folded_now, folded_old, folded_count = {}, folded_now, 0
+			end
+			folded_now[id] = { runs = m.runs, list = out }
+			folded_count += 1
+			return out
+		end
+		if blocks then
+			local out: { SourceEntry } = {}
+			for _, b in blocks do
+				if b.kind == "text" and b.text then
+					local key = `{m.id}:{b.id}`
+					table.insert(out, { key = key, text = b.text, low = lowered_of(key, b.text) })
+				end
+			end
+			return out
+		end
+		local text = m.text or ""
+		local key = `{m.id}:r`
+		return { { key = key, text = text, low = lowered_of(key, text) } }
+	end
+
 	local function blocks_of(key: string, text: string, breaks: boolean?): { MarkdownBlock }
-		local hit = parsed[key]
+		local hit = parsed_now[key]
 		if hit and hit.text == text then
 			return hit.blocks
 		end
+		local old = parsed_old[key]
+		if old and old.text == text then
+			if parsed_count >= PARSED_MAX then
+				parsed_now, parsed_old, parsed_count = {}, parsed_now, 0
+			end
+			parsed_now[key] = old
+			parsed_count += 1
+			return old.blocks
+		end
 		local list = MarkdownFind.parse(text, breaks)
-		parsed[key] = { text = text, blocks = list }
+		if parsed_now[key] == nil then
+			if parsed_count >= PARSED_MAX then
+				parsed_now, parsed_old, parsed_count = {}, parsed_now, 0
+			end
+			parsed_count += 1
+		end
+		parsed_now[key] = { text = text, blocks = list }
 		return list
 	end
+
+	-- Drop search caches when closing find or switching conversations so memory never accumulates.
+	local function session_id(s: any): string?
+		return if type(s) == "table" then s.id else nil
+	end
+	local last_session = session_id(route.session:peek())
+	ui.effect(function()
+		local sid = session_id(route.session:get())
+		if sid ~= last_session then
+			last_session = sid
+			clear_caches()
+		end
+	end)
+	ui.effect(function()
+		if not M.shown:get() then
+			clear_caches()
+		end
+	end)
 
 	M.matches = ui.computed(function(): { Match }
 		local out: { Match } = {}
@@ -61,9 +229,11 @@ local function bind(name: string, messages: any, can_open: () -> boolean, bar_id
 		for row = 1, messages:len() do
 			local m = messages:at(row)
 			for _, src in sources(m) do
-				for n, b in blocks_of(src.key, src.text, src.breaks) do
-					for k = 1, MarkdownFind.count(b, q) do
-						table.insert(out, { key = src.key, block = n, k = k, row = row })
+				if may_match(src, q) then
+					for n, b in blocks_of(src.key, src.text, src.breaks) do
+						for k = 1, MarkdownFind.count(b, q) do
+							table.insert(out, { key = src.key, block = n, k = k, row = row })
+						end
 					end
 				end
 			end
