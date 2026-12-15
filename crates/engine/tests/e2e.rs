@@ -1110,6 +1110,62 @@ async fn processed_commands_are_skipped_on_redelivery() {
 }
 
 #[tokio::test]
+async fn a_first_message_that_cannot_start_stays_shown_and_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = assemble(
+        dir.path(),
+        Arc::new(MockHarness {
+            script: mock_script(),
+        }),
+    );
+    let handle = core.doc_host.open(CHAT).unwrap();
+    let mut request = run_request("a first message for an agent this device doesn't have");
+    request.harness = Some(HarnessId::Codex);
+    queue_as_viewer(
+        handle.doc(),
+        "cmd-no-agent",
+        SessionCommandPayload::Run {
+            request,
+            message_id: "m-first".into(),
+        },
+    );
+    wait_for(
+        || {
+            matches!(
+                command_status(&core, "cmd-no-agent"),
+                Some((SessionCommandStatus::Rejected, _))
+            )
+        },
+        "the run is refused",
+    )
+    .await;
+    wait_for(|| entries_now(&core).len() == 2, "the refusal is answered").await;
+    let entries = entries(&core);
+    assert_eq!(entries[0].id, "m-first");
+    assert_eq!(entries[0].role, MessageRole::User);
+    assert!(matches!(
+        entries[0].parts.as_slice(),
+        [MessagePart::Text { text, .. }] if text == "a first message for an agent this device doesn't have"
+    ));
+    assert_eq!(entries[1].role, MessageRole::Assistant);
+    assert!(
+        entries[1].parts.iter().any(|p| matches!(
+            p,
+            MessagePart::Error { message, .. } if message.starts_with("This message couldn't start a turn:")
+        )),
+        "the reply says why: {:?}",
+        entries[1].parts
+    );
+    assert!(
+        core.doc_host.waiting_messages(CHAT).unwrap().is_empty(),
+        "it landed, so it isn't also reported as undelivered"
+    );
+
+    handle.note_refused_send("m-first", "again").unwrap();
+    assert_eq!(entries_now(&core).len(), 2, "answered once");
+}
+
+#[tokio::test]
 async fn retry_reissues_a_swallowed_send() {
     let dir = tempfile::tempdir().unwrap();
     {
@@ -1142,6 +1198,17 @@ async fn retry_reissues_a_swallowed_send() {
     )
     .await;
     assert!(entries(&core).is_empty(), "dead attempt must not execute");
+    let waiting = core.doc_host.waiting_messages(CHAT).unwrap();
+    assert_eq!(waiting.len(), 1, "the undelivered send is still reported: {waiting:?}");
+    assert_eq!(waiting[0].message_id.as_deref(), Some("m-retry"));
+    assert_eq!(waiting[0].prompt, "try again");
+    assert!(
+        waiting[0]
+            .failure
+            .as_deref()
+            .is_some_and(|why| why.contains("interrupted before completion")),
+        "with why it wasn't delivered: {waiting:?}"
+    );
 
     core.doc_host.retry_delivery(CHAT).unwrap();
     wait_for(
@@ -1153,6 +1220,10 @@ async fn retry_reissues_a_swallowed_send() {
         "re-issued send writes the user entry",
     )
     .await;
+    assert!(
+        core.doc_host.waiting_messages(CHAT).unwrap().is_empty(),
+        "a delivered retry no longer reports the dead attempt"
+    );
     wait_for(
         || {
             entries_now(&core).iter().any(|e| {
@@ -1474,6 +1545,31 @@ async fn rpc_surface_over_in_memory_transport() {
     assert_eq!(
         initial,
         serde_json::json!({ "reset": [], "contextUsage": null, "replayBaseline": {"entries": {}} })
+    );
+
+    for blank in ["", "  \n\t "] {
+        let empty = serde_json::to_value(SessionCommandPayload::Run {
+            request: run_request(blank),
+            message_id: "m-rpc-empty".into(),
+        })
+        .unwrap();
+        let refused = client
+            .call(
+                zeronium_rpc::methods::QUEUE_COMMAND,
+                serde_json::json!({"chatId": CHAT, "command": empty}),
+            )
+            .await;
+        assert!(refused.is_err(), "an empty message is refused before a provider sees it");
+    }
+    assert!(
+        core.doc_host
+            .open(CHAT)
+            .unwrap()
+            .doc()
+            .read_commands()
+            .unwrap()
+            .is_empty(),
+        "nothing was queued"
     );
 
     let command = serde_json::to_value(SessionCommandPayload::Run {

@@ -539,6 +539,32 @@ ui.command {
 		store.messages:push { id = "lost1", role = "user", text = "Lost on the way", waiting = "failed" }
 	end,
 }
+ui.command {
+	id = "undelivered_first",
+	title = "A new chat's first message wasn't delivered, and says why",
+	run = function()
+		store.messages:set {
+			{
+				id = "first1",
+				role = "user",
+				text = "Can you find where the 10x runtime speedup went? Both mobile and desktop.",
+				waiting = "failed",
+				failure = "could not create the worktree: a branch named zeronium/calm-onyx already exists",
+			},
+		}
+	end,
+}
+ui.command {
+	id = "empty_first",
+	title = "A chat's first message went out with nothing in it",
+	run = function()
+		local reply = "Your message came through empty. What would you like to work on?"
+		store.messages:set {
+			{ id = "empty1", role = "user", text = "" },
+			{ id = "empty1-a", role = "assistant", text = reply, model = "Opus", copy = reply, blocks = { { id = "t", kind = "text", text = reply } } },
+		}
+	end,
+}
 stub.interrupt = function(id: string)
 	note(`interrupt:{id}`)
 end

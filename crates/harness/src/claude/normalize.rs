@@ -43,8 +43,62 @@ fn is_internal_diagnostic(message: &str) -> bool {
     message.contains("[ede_diagnostic]")
 }
 
-const CONTEXT_FULL: &str =
-    "The conversation no longer fits the model's context window. Run /compact or start a new chat.";
+const CONTEXT_FULL: &str = "This doesn't fit the model's context window. Shorten your message or attach long text as a file; if the chat is long, run /compact or start a new chat.";
+
+/// The CLI answers a refused request with a synthetic assistant message whose text says why
+/// ("Prompt is too long", "API Error: 400 {…}"); the bare error code alone says nothing useful.
+fn assistant_error(code: &str, text: &str) -> String {
+    let text = text.trim();
+    if text.to_ascii_lowercase().contains("prompt is too long") {
+        return CONTEXT_FULL.to_owned();
+    }
+    let canned = assistant_error_text(code);
+    let explains_itself = matches!(
+        code,
+        "authentication_failed"
+            | "oauth_org_not_allowed"
+            | "billing_error"
+            | "overloaded"
+            | "max_output_tokens"
+    );
+    match api_error_detail(text) {
+        Some(detail) if !explains_itself && detail != canned => format!("{canned} {detail}"),
+        _ => canned,
+    }
+}
+
+fn api_error_detail(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let from_json = text.find('{').and_then(|at| {
+        let value = serde_json::Deserializer::from_str(&text[at..])
+            .into_iter::<Value>()
+            .next()?
+            .ok()?;
+        value
+            .pointer("/error/message")
+            .or_else(|| value.get("message"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(str::to_owned)
+    });
+    Some(clip_detail(from_json.unwrap_or_else(|| text.to_owned())))
+}
+
+fn clip_detail(mut text: String) -> String {
+    if text.len() > 500 {
+        let mut end = 500;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text.push('…');
+    }
+    text
+}
 
 fn terminal_reason_text(reason: &str) -> Option<&'static str> {
     Some(match reason {
@@ -87,18 +141,7 @@ fn api_failure(f: &ResultFrame) -> Option<String> {
         .as_deref()
         .map(str::trim)
         .filter(|r| !r.is_empty())
-        .map(|r| {
-            let mut r = r.to_owned();
-            if r.len() > 500 {
-                let mut end = 500;
-                while !r.is_char_boundary(end) {
-                    end -= 1;
-                }
-                r.truncate(end);
-                r.push('…');
-            }
-            r
-        });
+        .map(|r| clip_detail(r.to_owned()));
     let too_long = detail
         .as_deref()
         .is_some_and(|d| d.to_ascii_lowercase().contains("prompt is too long"));
@@ -1129,24 +1172,24 @@ impl Normalizer {
                 }
                 if let Some(code) = &f.error {
                     self.turn_error_shown = true;
+                    let text = f
+                        .message
+                        .blocks()
+                        .filter(|b| b.kind == "text")
+                        .map(|b| b.text.trim().to_owned())
+                        .filter(|t| !t.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n");
                     let message = if code == "rate_limit" {
                         let pending = self.pending_limit.take();
                         self.limit_shown = true;
-                        let text = f
-                            .message
-                            .blocks()
-                            .filter(|b| b.kind == "text")
-                            .map(|b| b.text.trim().to_owned())
-                            .filter(|t| !t.is_empty())
-                            .collect::<Vec<_>>()
-                            .join("\n");
                         if !text.is_empty() {
                             text
                         } else {
                             pending.unwrap_or_else(|| assistant_error_text(code))
                         }
                     } else {
-                        assistant_error_text(code)
+                        assistant_error(code, &text)
                     };
                     out.push(AgentEvent::Error { message });
                 }
@@ -2863,6 +2906,72 @@ mod tests {
             assert_eq!(status, DoneStatus::Errored);
             assert!(error.unwrap().contains("/compact"), "{full}");
         }
+    }
+
+    fn errors_of(frames: &[&str]) -> (Vec<String>, Option<(DoneStatus, Option<String>)>) {
+        let mut norm = Normalizer::new();
+        let events: Vec<AgentEvent> = frames
+            .iter()
+            .flat_map(|line| norm.normalize(crate::claude::wire::parse_frame(line).unwrap(), false))
+            .collect();
+        let errors = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::Error { message } => Some(message.clone()),
+                _ => None,
+            })
+            .collect();
+        let done = matches!(events.last(), Some(AgentEvent::Done { .. })).then(|| done_of(&events));
+        (errors, done)
+    }
+
+    #[test]
+    fn a_refused_request_says_why_not_just_that_it_was_invalid() {
+        let (errors, done) = errors_of(&[
+            r#"{"type":"assistant","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"Prompt is too long"}]},"parent_tool_use_id":null,"session_id":"s","error":"invalid_request"}"#,
+            r#"{"type":"result","subtype":"success","is_error":true,"result":"Prompt is too long","session_id":"s"}"#,
+        ]);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0], CONTEXT_FULL);
+        assert!(
+            errors[0].contains("Shorten your message"),
+            "a first message can be too long on its own"
+        );
+        assert_eq!(done, Some((DoneStatus::Errored, None)));
+
+        let (errors, _) = errors_of(&[
+            r#"{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"API Error: 400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"messages.0.content: text content blocks must be non-empty\"},\"request_id\":\"req_1\"}"}]},"session_id":"s","error":"invalid_request","api_error_status":400}"#,
+        ]);
+        assert_eq!(
+            errors,
+            [
+                "The request was rejected as invalid. messages.0.content: text content blocks must be non-empty"
+            ]
+        );
+
+        let (errors, _) = errors_of(&[
+            r#"{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"API Error: 400 thinking effort xhigh isn't available for this model"}]},"session_id":"s","error":"invalid_request","api_error_status":400}"#,
+        ]);
+        assert_eq!(
+            errors,
+            [
+                "The request was rejected as invalid. API Error: 400 thinking effort xhigh isn't available for this model"
+            ]
+        );
+
+        let (errors, _) = errors_of(&[
+            r#"{"type":"assistant","message":{"model":"<synthetic>","content":[]},"session_id":"s","error":"invalid_request"}"#,
+        ]);
+        assert_eq!(
+            errors,
+            ["The request was rejected as invalid."],
+            "no text: the code's own words"
+        );
+
+        let (errors, _) = errors_of(&[
+            r#"{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"Invalid API key · Fix external API key"}]},"error":"authentication_failed","api_error_status":401}"#,
+        ]);
+        assert_eq!(errors, ["Authentication failed — sign in to Claude again."]);
     }
 
     #[test]

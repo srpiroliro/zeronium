@@ -88,6 +88,13 @@ function M.text(words: string, p: Pack): string
 	return with_chats(Comments.with_comments(Annotation.with_annotations(Quote.with_quotes(words, p.quotes), picks), p.comments), p.chats)
 end
 
+-- Whether the message as it would go out says anything: a file, or words once every chip is
+-- written in. Chips alone don't count: one still being captured, or a chat link that can't be
+-- made, writes nothing, and an empty message reaches the agent as "(no content)".
+function M.sends_something(words: string, p: Pack): boolean
+	return #p.attachments > 0 or string.find(M.text(words, p), "%S") ~= nil
+end
+
 function M.label(item: any): string?
 	if item.kind == "comment" then
 		return Comments.place(item)

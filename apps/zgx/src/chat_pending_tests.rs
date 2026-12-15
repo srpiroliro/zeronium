@@ -178,13 +178,13 @@ fn a_send_in_the_engines_outbox_shows_even_after_a_restart() {
     view.open_chat(Some("other-chat".into()));
     view.heard_frame(json!({ "reset": [] }));
 
-    view.follow_held(&[held_send("m1", None)]);
+    view.follow_held(None, &[held_send("m1", None)]);
     let shown = messages(&view);
     assert_eq!(shown[0]["id"], "m1");
     assert_eq!(shown[0]["text"], "look at this");
     assert_eq!(shown[0]["waiting"], "sending");
 
-    view.follow_held(&[held_send("m1", None)]);
+    view.follow_held(None, &[held_send("m1", None)]);
     assert_eq!(messages(&view).as_array().unwrap().len(), 1);
 }
 
@@ -193,7 +193,7 @@ fn a_failed_send_in_the_outbox_reads_failed_and_comes_back() {
     let (_app, view, _sending) = pending_chat();
     view.open_chat(Some("other-chat".into()));
     view.heard_frame(json!({ "reset": [] }));
-    view.follow_held(&[held_send("m1", Some("the file is too large"))]);
+    view.follow_held(None, &[held_send("m1", Some("the file is too large"))]);
     assert_eq!(messages(&view)[0]["waiting"], "failed");
     {
         let pending = view.pending.borrow();
@@ -201,7 +201,7 @@ fn a_failed_send_in_the_outbox_reads_failed_and_comes_back() {
         assert!(prompt.held, "the engine retries it, not a command from here");
         assert!(prompt.retry.is_none());
     }
-    view.follow_held(&[held_send("m1", None)]);
+    view.follow_held(None, &[held_send("m1", None)]);
     assert_eq!(messages(&view)[0]["waiting"], "sending");
 }
 
@@ -210,8 +210,8 @@ fn a_send_leaving_the_outbox_waits_for_the_transcript() {
     let (_app, view, _sending) = pending_chat();
     view.open_chat(Some("other-chat".into()));
     view.heard_frame(json!({ "reset": [] }));
-    view.follow_held(&[held_send("m1", None)]);
-    view.follow_held(&[]);
+    view.follow_held(None, &[held_send("m1", None)]);
+    view.follow_held(None, &[]);
     assert_eq!(messages(&view)[0]["waiting"], "sending", "it has only just gone out");
     assert!(!view.pending.borrow()["other-chat"][0].held);
     let saved = json!({ "id": "m1", "role": "user", "createdAt": now_seconds() * 1000,
@@ -227,9 +227,9 @@ fn a_row_leaving_the_outbox_is_the_queues_to_show() {
     view.heard_frame(json!({ "reset": [] }));
     let mut row = held_send("r1", None);
     row["queueRow"] = json!(true);
-    view.follow_held(&[row]);
+    view.follow_held(None, &[row]);
     assert_eq!(messages(&view)[0]["id"], "r1");
-    view.follow_held(&[]);
+    view.follow_held(None, &[]);
     assert_eq!(messages(&view), json!([]));
 }
 

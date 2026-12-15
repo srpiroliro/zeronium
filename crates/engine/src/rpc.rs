@@ -125,6 +125,18 @@ struct QueueCommandParams {
     transfers: Vec<crate::uploads::AttachmentTransfer>,
 }
 
+/// An empty prompt reaches the provider as an empty user message, which it refuses ("invalid
+/// request") after the chat already shows a reply to a message the person can't see.
+fn sends_nothing(command: &SessionCommandPayload) -> bool {
+    match command {
+        SessionCommandPayload::Run { request, .. } => {
+            request.prompt.trim().is_empty() && request.attachments.is_empty()
+        }
+        SessionCommandPayload::Steer { prompt, .. } => prompt.trim().is_empty(),
+        _ => false,
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RelayCommandParams {
@@ -2922,6 +2934,9 @@ impl RpcService for EngineRpc {
             }
             methods::QUEUE_COMMAND => {
                 let p: QueueCommandParams = parse_params(params)?;
+                if sends_nothing(&p.command) {
+                    return Err(RpcError::BadParams("the message is empty".into()));
+                }
                 let command_id = self
                     .doc_host
                     .queue_command_with_transfers(&p.chat_id, p.command, p.transfers)

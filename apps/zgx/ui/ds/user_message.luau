@@ -260,6 +260,16 @@ return ui.component(function(props: Props): Node
 		if #attachments > 0
 			then ui.row { selectable = false, max_w = "80%", flex_wrap = true, justify = "end", gap = "$space.2", attachments }
 			else nil,
+		-- A message that went out with nothing in it still shows, so the reply under it reads right.
+		if props.text == "" and #attachments == 0
+			then ui.column {
+				px = "$space.4",
+				py = "$zeronium.space.snug",
+				rounded = "$zeronium.prose.bubble.radius",
+				bg = "$zeronium.prose.bubble.bg",
+				ui.text { locale.t("ds.user_message.empty"), color = "$text.tertiary" },
+			}
+			else nil,
 		if props.text == "" then nil else ui.column {
 			min_w = 0,
 			max_w = "80%",

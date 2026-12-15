@@ -648,6 +648,7 @@ struct Pending {
     words: String,
     paths: Vec<String>,
     waiting: &'static str,
+    failure: Option<String>,
     retry: Option<Json>,
     at: Option<String>,
     held: bool,
@@ -667,6 +668,7 @@ impl Pending {
             ("text", Value::from(words.as_str())),
             ("attachments", carried_value(&self.paths, &quotes, &picks, &comments, &chats)),
             ("waiting", Value::from(self.waiting)),
+            ("failure", self.failure.as_deref().map_or(Value::Nil, Value::from)),
             ("held", Value::Bool(self.held)),
             ("here", Value::Bool(true)),
             ("at", self.at.as_deref().map_or(Value::Nil, Value::from)),
@@ -1003,6 +1005,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             words: req.field("text").map(text).unwrap_or_default(),
             paths: local_paths(&req),
             waiting: "sending",
+            failure: None,
             retry: None,
             at: stamp(now_seconds()),
             held: false,
@@ -3243,7 +3246,7 @@ impl View {
         self.draft.set(draft_value("", ""));
         self.subscribe();
         let held = chats.held.borrow().clone();
-        self.follow_held(&held);
+        self.follow_held(None, &held);
         self.publish_messages();
         self.publish_session();
         if let Some(id) = self.open_id().filter(|id| chats.marks_seen(id)) {
@@ -3327,13 +3330,17 @@ impl View {
             }
         });
         let weak = Rc::downgrade(self);
+        let chat = id.clone();
         let waiting = rpc.watch("WatchWaitingMessages", json!({ "chatId": id }), move |item| {
             if let Some(view) = weak.upgrade()
                 && view.generation.get() == generation
             {
+                let items = item["items"].as_array().cloned().unwrap_or_default();
+                let undelivered: Vec<Json> = items.iter().filter(|w| w["failure"].is_string()).cloned().collect();
                 if let Some(open) = view.open.borrow_mut().as_mut() {
-                    open.waiting = item["items"].as_array().cloned().unwrap_or_default();
+                    open.waiting = items;
                 }
+                view.follow_held(Some(&chat), &undelivered);
                 view.publish_session();
                 view.publish_messages();
             }
@@ -3746,6 +3753,9 @@ impl View {
         }
         let target = chats.send_target(&id, &chat);
         let words = req.field("text").map(text).unwrap_or_default();
+        if words.trim().is_empty() && local_paths(&req).is_empty() {
+            return Err("empty");
+        }
         let message_id = req
             .field("message_id")
             .map(text)
@@ -3760,6 +3770,7 @@ impl View {
             words: words.clone(),
             paths: local_paths(&req),
             waiting: "sending",
+            failure: None,
             retry: None,
             at: stamp(now_seconds()),
             held: false,
@@ -3965,14 +3976,21 @@ impl View {
         sent
     }
 
-    fn follow_held(&self, held: &[Json]) {
+    /// Shows the sends the engine reports held or undelivered (with why) as this view's pending
+    /// rows, so a send that never reached the transcript reads "Not delivered" instead of
+    /// "sending" forever; Retry on such a row asks the engine to deliver it again. `chat` limits
+    /// this to one chat's report, leaving other chats' rows alone.
+    fn follow_held(&self, chat: Option<&str>, held: &[Json]) {
         let mut changed = false;
         {
             let mut pending = self.pending.borrow_mut();
             let message_of = |send: &Json| send["messageId"].as_str().map(str::to_owned);
             let still_held =
                 |id: &str| held.iter().any(|send| send["messageId"].as_str() == Some(id));
-            pending.retain(|_, prompts| {
+            pending.retain(|key, prompts| {
+                if chat.is_some_and(|chat| chat != key) {
+                    return true;
+                }
                 prompts.retain_mut(|p| {
                     if !p.held || still_held(&p.id) {
                         return true;
@@ -3980,6 +3998,7 @@ impl View {
                     changed = true;
                     p.held = false;
                     p.waiting = "sending";
+                    p.failure = None;
                     !p.row
                 });
                 !prompts.is_empty()
@@ -3988,27 +4007,31 @@ impl View {
                 let (Some(chat), Some(message)) = (send["chatId"].as_str(), message_of(send)) else {
                     continue;
                 };
-                let waiting = if send["failure"].is_string() { "failed" } else { "sending" };
+                let failure = send["failure"].as_str().map(str::to_owned);
+                let waiting = if failure.is_some() { "failed" } else { "sending" };
                 let row = send["queueRow"].as_bool() == Some(true);
                 let prompts = pending.entry(chat.to_owned()).or_default();
                 match prompts.iter_mut().find(|p| p.id == message) {
                     Some(p) => {
-                        changed |= !p.held || p.waiting != waiting;
+                        changed |= !p.held || p.waiting != waiting || p.failure != failure;
                         p.held = true;
                         p.row = row;
                         p.waiting = waiting;
+                        p.failure = failure;
                         p.retry = None;
                     }
                     None => {
                         let (words, paths) =
                             split_attachments(send["prompt"].as_str().unwrap_or_default());
+                        let sent = send["createdAt"].as_i64().or_else(|| send["sentAt"].as_i64()).unwrap_or(0);
                         prompts.push(Pending {
                             id: message,
                             words,
                             paths,
                             waiting,
+                            failure,
                             retry: None,
-                            at: stamp(send["createdAt"].as_i64().unwrap_or(0) / 1000),
+                            at: stamp(sent / 1000),
                             held: true,
                             row,
                             transfers: Vec::new(),
@@ -4051,12 +4074,13 @@ impl View {
         if self.open_id().as_deref() != Some(&id) {
             return Err("missing");
         }
-        let (run, transfers, held) = {
+        let (run, transfers, held, words, paths) = {
             let mut pending = self.pending.borrow_mut();
             let prompts = pending.get_mut(&id).ok_or("missing")?;
             let p = prompts.iter_mut().find(|p| p.id == message_id).ok_or("missing")?;
             p.waiting = "sending";
-            (p.retry.clone(), p.transfers.clone(), p.held)
+            p.failure = None;
+            (p.retry.clone(), p.transfers.clone(), p.held, p.words.clone(), p.paths.clone())
         };
         self.publish_messages();
         if held {
@@ -4067,9 +4091,17 @@ impl View {
                 .map_err(|e| engine::outcome(&e));
         }
         let Some(run) = run else {
-            self.forget_pending(&id, &message_id);
-            self.publish_messages();
-            return Err("failed");
+            // It failed before a request was made (an attachment didn't upload, the chat had no
+            // agent yet): send it again from its words rather than dropping what was typed.
+            let attachments: Vec<Value> =
+                paths.iter().map(|path| Value::record([("path", Value::from(path.as_str()))])).collect();
+            let again = Value::record([
+                ("session", Value::from(id.as_str())),
+                ("message_id", Value::from(message_id.as_str())),
+                ("text", Value::from(words.as_str())),
+                ("attachments", Value::List(attachments.into())),
+            ]);
+            return self.send(again).await;
         };
         let sent = command_with(&id, run.clone(), &transfers).await;
         if sent.is_err() {
@@ -9912,6 +9944,7 @@ mod tests {
                 words: "go".into(),
                 paths: Vec::new(),
                 waiting: "sending",
+                failure: None,
                 retry: None,
                 at: None,
                 held: false,
@@ -9930,6 +9963,77 @@ mod tests {
         view.heard_frame(json!({ "reset": [reply("a0"), prompt("u1")], "historyPending": true, "count": 2 }));
         assert_eq!(ids(), ["u0", "a0", "u1"], "once, the engine's copy");
         assert!(view.pending.borrow().get("c").is_none(), "the copy pending here is let go");
+    }
+
+    #[test]
+    fn a_first_message_the_engine_refused_shows_with_why_not_sending_forever() {
+        use super::{Open, Pending, View, draft_value};
+        use serde_json::json;
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+        use zgx_script::{ScriptHost, Value, testing::TestApp};
+        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "app", "return ui.text { \"x\" }"));
+        let view = Rc::new(View {
+            session: app.host.shared("t.session", Value::Nil),
+            messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
+            subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
+            draft: app.host.shared("t.draft", draft_value("", "")),
+            rpc: RefCell::default(),
+            open: RefCell::new(Some(Open { id: "c".into(), heard: true, has_whole: true, ..Open::default() })),
+            pending: RefCell::default(),
+            generation: Cell::new(0),
+            snapshot: Cell::new(false),
+        });
+        let sent_here = |chat: &str| Pending {
+            id: format!("{chat}-u1"),
+            words: "please read the log".into(),
+            paths: Vec::new(),
+            waiting: "sending",
+            failure: None,
+            retry: None,
+            at: None,
+            held: false,
+            row: false,
+            transfers: Vec::new(),
+        };
+        view.pending.borrow_mut().insert("c".into(), vec![sent_here("c")]);
+        view.pending.borrow_mut().insert("other".into(), vec![Pending { held: true, waiting: "failed", ..sent_here("other") }]);
+        let rows = || -> Vec<Value> {
+            match view.messages.signal().with_untracked(Clone::clone) {
+                Value::List(rows) => rows.to_vec(),
+                other => panic!("rows: {other:?}"),
+            }
+        };
+        let field = |row: &Value, key: &str| row.field(key).map(super::text);
+
+        let refused = json!({
+            "id": "cmd-1", "chatId": "c", "messageId": "c-u1", "prompt": "please read the log",
+            "issuedBy": "here", "sentAt": 1_762_000_000_000_i64,
+            "failure": "could not create the worktree: branch already exists",
+        });
+        view.follow_held(Some("c"), std::slice::from_ref(&refused));
+        view.publish_messages();
+        let shown = rows();
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert_eq!(field(&shown[0], "role").as_deref(), Some("user"));
+        assert_eq!(field(&shown[0], "text").as_deref(), Some("please read the log"), "what was typed stays");
+        assert_eq!(field(&shown[0], "waiting").as_deref(), Some("failed"), "not 'sending' forever");
+        assert_eq!(
+            field(&shown[0], "failure").as_deref(),
+            Some("could not create the worktree: branch already exists")
+        );
+        {
+            let pending = view.pending.borrow();
+            let other = &pending["other"][0];
+            assert!(other.held && other.waiting == "failed", "another chat's row is left as it was");
+        }
+
+        view.follow_held(Some("c"), &[]);
+        view.publish_messages();
+        let shown = rows();
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert_eq!(field(&shown[0], "waiting").as_deref(), Some("sending"), "on its way again after a retry");
+        assert!(shown[0].field("failure").is_none_or(|f| matches!(f, Value::Nil)));
     }
 
     #[test]

@@ -110,6 +110,8 @@ mod transcript_paint_tests;
 #[cfg(test)]
 mod long_thread_tests;
 #[cfg(test)]
+mod first_message_tests;
+#[cfg(test)]
 mod editor_scroll_tests;
 #[cfg(test)]
 mod i18n_tests;

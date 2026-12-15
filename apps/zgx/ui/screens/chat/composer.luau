@@ -669,6 +669,13 @@ local function Composer(): Node
 			ZeroniumCommands.run(zeronium, session_id:peek())
 			return
 		end
+		-- An empty box with chips that write nothing (one still being captured, a chat link that
+		-- can't be made) would reach the agent as an empty message: keep the draft and say so.
+		local ahead = Carried.pack(shared.cargo:peek(), text, text)
+		if not Carried.sends_something(Invocations.encode(if ahead.typed ~= "" then ahead.typed else text), ahead) then
+			own_notice:set { tone = "warning", key = "chat.composer.nothing_to_send", dismissable = true }
+			return
+		end
 		local typed, carried, raw_draft, raw_atoms = shared.take()
 		local pack = Carried.pack(carried, typed, text)
 		local attachments = pack.attachments
@@ -812,7 +819,23 @@ local function Composer(): Node
 				store.open(id)
 				slide_to = id
 				route.open_session(id)
-				store.send(req):after(function() end, function(_e: any) end)
+				store.send(req):after(function() end, function(_e: any)
+					-- The new chat is open now: give the draft back there, as a send in an
+					-- existing chat does, so the words are never only in a failed row. The notice is
+					-- the new chat's, so the switch to it doesn't clear it.
+					notice_for:set(id)
+					own_notice:set { tone = "danger", key = "chat.composer.didnt_send", dismissable = true }
+					local draft = if #raw_atoms > 0 then raw_draft else text_out
+					if shared.showing() == id then
+						if shared.text:peek() == "" then
+							ComposerAtoms.apply(shared.text, shared.atoms, draft, raw_atoms)
+						end
+					elseif shared.peek_text_of(id) == "" then
+						shared.set_draft_of(id, "text", draft)
+						shared.set_draft_of(id, "atoms", raw_atoms)
+					end
+					shared.restore_cargo_of(id, carried)
+				end)
 			end, function()
 				if warmed then
 					store.unwarm(warmed)

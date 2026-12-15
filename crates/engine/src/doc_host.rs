@@ -106,6 +106,29 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+fn sent_message_id(entry: &SessionCommandEntry) -> Option<&str> {
+    match &entry.payload {
+        SessionCommandPayload::Run { message_id, .. } => Some(message_id),
+        SessionCommandPayload::Steer { message_id, .. } => message_id.as_deref(),
+        _ => None,
+    }
+}
+
+const NOT_TAKEN_IN_TIME: &str = "The chat's device didn't take it in time.";
+
+fn undelivered_reason(entry: &SessionCommandEntry) -> String {
+    entry
+        .resolution
+        .as_deref()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| match entry.status {
+            SessionCommandStatus::Expired => NOT_TAKEN_IN_TIME.to_owned(),
+            _ => "It was refused.".to_owned(),
+        })
+}
+
 fn command_transfers(entry: &SessionCommandEntry) -> Vec<crate::uploads::AttachmentTransfer> {
     let refs: Vec<String> = match &entry.payload {
         SessionCommandPayload::Run { request, .. } => request
@@ -570,6 +593,39 @@ impl ChatDocHandle {
             .append_error_part(&id, &format!("{id}-note"), note)?;
         self.publish_messages();
         Ok(())
+    }
+
+    /// Answers a message that reached the transcript but whose turn never started, so it doesn't
+    /// sit there unanswered with no sign of what went wrong.
+    pub fn note_refused_send(&self, message_id: &str, reason: &str) -> Result<bool, DocError> {
+        let entries = self.doc.read_entries_shared()?;
+        let Some(at) = entries.iter().position(|entry| entry.id == message_id) else {
+            return Ok(false);
+        };
+        if entries[at + 1..]
+            .iter()
+            .any(|entry| entry.role == MessageRole::Assistant)
+        {
+            return Ok(false);
+        }
+        let id = format!("{message_id}-refused");
+        self.doc.push_message(&SessionMessageEntry {
+            id: id.clone(),
+            role: MessageRole::Assistant,
+            parts: Vec::new(),
+            created_at: now_ms(),
+            device_id: self.device_id.clone(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        })?;
+        self.doc.append_error_part(
+            &id,
+            &format!("{id}-note"),
+            &format!("This message couldn't start a turn: {reason}"),
+        )?;
+        self.publish_messages();
+        Ok(true)
     }
 
     pub(crate) fn publish_messages(&self) {
@@ -1376,49 +1432,83 @@ impl DocHost {
         chat_id: &str,
     ) -> Result<Vec<zeronium_proto::WaitingMessage>, EngineError> {
         let handle = self.open(chat_id)?;
-        let pending: Vec<_> = handle
-            .doc
-            .read_commands()?
-            .into_iter()
-            .filter(|c| c.status == SessionCommandStatus::Pending)
+        let commands = handle.doc.read_commands()?;
+        // A send that every attempt failed to deliver (rejected, or expired before the host took
+        // it) never reaches the transcript, so it is reported here with its reason; otherwise the
+        // sender would keep showing it as "sending" forever. Any pending or applied attempt for the
+        // same message means it is still on its way (a retry re-issues a dead one).
+        let mut on_its_way: HashSet<&str> = HashSet::new();
+        let mut dead: HashMap<&str, &SessionCommandEntry> = HashMap::new();
+        for c in &commands {
+            let Some(message_id) = sent_message_id(c) else {
+                continue;
+            };
+            match c.status {
+                SessionCommandStatus::Pending | SessionCommandStatus::Applied => {
+                    on_its_way.insert(message_id);
+                }
+                SessionCommandStatus::Rejected | SessionCommandStatus::Expired => {
+                    let latest = dead.entry(message_id).or_insert(c);
+                    if c.issued_at > latest.issued_at {
+                        *latest = c;
+                    }
+                }
+                SessionCommandStatus::Superseded | SessionCommandStatus::Cancelled => {}
+            }
+        }
+        let candidates: Vec<(&SessionCommandEntry, Option<String>)> = commands
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c.payload,
+                    SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
+                )
+            })
+            .filter_map(|c| match c.status {
+                SessionCommandStatus::Pending => Some((c, None)),
+                SessionCommandStatus::Rejected | SessionCommandStatus::Expired => {
+                    let id = sent_message_id(c)?;
+                    (!on_its_way.contains(id)
+                        && dead.get(id).is_some_and(|latest| latest.id == c.id))
+                    .then(|| (c, Some(undelivered_reason(c))))
+                }
+                _ => None,
+            })
             .collect();
-        let landed: HashSet<String> = if pending.is_empty() {
+        let (landed, newest): (HashSet<String>, i64) = if candidates.is_empty() {
             Default::default()
         } else {
-            handle
-                .doc
-                .read_entries_shared()
-                .unwrap_or_default()
-                .iter()
-                .map(|entry| entry.id.clone())
-                .collect()
+            let entries = handle.doc.read_entries_shared().unwrap_or_default();
+            let newest = entries.iter().map(|entry| entry.created_at).max().unwrap_or(0);
+            (entries.iter().map(|entry| entry.id.clone()).collect(), newest)
         };
-        let waiting = pending
+        let waiting = candidates
             .into_iter()
-            .filter_map(|c| {
-                let (message_id, prompt) = match &c.payload {
-                    SessionCommandPayload::Run {
-                        request,
-                        message_id,
-                    } => (Some(message_id.clone()), request.prompt.clone()),
-                    SessionCommandPayload::Steer { prompt, message_id } => {
-                        (message_id.clone(), prompt.clone())
-                    }
-                    _ => return None,
-                };
-                if message_id.as_ref().is_some_and(|id| landed.contains(id)) {
+            .filter_map(|(c, failure)| {
+                let message_id = sent_message_id(c);
+                if message_id.is_some_and(|id| landed.contains(id)) {
                     return None;
                 }
+                // The chat went on without it (a later message was answered): it no longer
+                // belongs at the end of the transcript.
+                if failure.is_some() && newest > c.issued_at {
+                    return None;
+                }
+                let prompt = match &c.payload {
+                    SessionCommandPayload::Run { request, .. } => request.prompt.clone(),
+                    SessionCommandPayload::Steer { prompt, .. } => prompt.clone(),
+                    _ => return None,
+                };
                 Some(zeronium_proto::WaitingMessage {
                     expires_at: Some(c.effective_expiry()),
-                    id: c.id,
+                    id: c.id.clone(),
                     chat_id: chat_id.to_string(),
-                    message_id,
+                    message_id: message_id.map(str::to_owned),
                     prompt,
-                    issued_by: c.issued_by,
+                    issued_by: c.issued_by.clone(),
                     sent_at: c.issued_at,
                     held: false,
-                    failure: None,
+                    failure,
                 })
             })
             .collect();
@@ -3020,6 +3110,19 @@ impl DocHost {
                         Err(err) => (SessionCommandStatus::Rejected, Some(err.to_string())),
                     };
                     self.resolve_command(handle, &entry.id, status, resolution.as_deref());
+                    if status == SessionCommandStatus::Rejected
+                        && let Some(message_id) = sent_message_id(&entry)
+                    {
+                        let reason = undelivered_reason(&SessionCommandEntry {
+                            status,
+                            resolution: resolution.clone(),
+                            ..entry.clone()
+                        });
+                        tracing::warn!(chat = %handle.chat_id, command = %entry.id, %reason, "send refused");
+                        if let Err(err) = handle.note_refused_send(message_id, &reason) {
+                            tracing::warn!(chat = %handle.chat_id, error = %err, "refused-send note failed");
+                        }
+                    }
                 }
             }
             lock(&self.inner.executing).remove(&entry.id);

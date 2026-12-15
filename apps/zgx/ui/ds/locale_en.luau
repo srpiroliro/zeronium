@@ -621,6 +621,7 @@ return {
 	["ds.user_message.appshot_label"] = "{app} Appshot: {title}",
 	["ds.user_message.appshot"] = "{app} · Appshot",
 	["ds.user_message.you"] = "You",
+	["ds.user_message.empty"] = "Empty message",
 	["ds.user_message.collapse"] = "Collapse message",
 	["ds.user_message.expand"] = "Expand message",
 	["ds.user_message.show_less"] = "Show less",
