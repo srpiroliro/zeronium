@@ -76,6 +76,14 @@ final class TerminalViewController: UIViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         app.client?.warmDirect(chatId: chatId)
+        terminal?.wake()
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        // Off screen, the chat's terminals stop streaming into the phone;
+        // showing one again reattaches it with the host's replay.
+        app.terminals.park(chatId: chatId)
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -145,6 +153,7 @@ final class TerminalViewController: UIViewController {
     func show(_ tab: TerminalTab) {
         let wasFocused = terminal?.isFirstResponder ?? false
         terminal?.removeFromSuperview()
+        if let previous = current, previous !== tab { previous.park() }
         current = tab
         let t = TerminalView(tab: tab)
         t.translatesAutoresizingMaskIntoConstraints = false

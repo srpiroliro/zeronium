@@ -68,6 +68,14 @@ impl ConnectivityTracker {
             || self.grace_deadline_ms.is_some_and(|at| now >= at)
     }
 
+    /// A degradation is still inside its grace: the state flips when it
+    /// ends, so the client's clock must tick until then.
+    pub fn awaiting_grace(&self, now: i64) -> bool {
+        self.degraded_since
+            .values()
+            .any(|since| now - since < DEGRADE_GRACE_MS)
+    }
+
     pub fn compute(&mut self, raw: &RawConnectivity, now: i64) -> Connectivity {
         let mut next_deadline: Option<i64> = None;
         let mut track = |deadline: Option<i64>| {

@@ -252,6 +252,7 @@ mod tests {
             repository_id: Some(repo.into()),
             github_repo: None,
             created_at: now,
+            kind: Default::default(),
         };
         doc.upsert_space(&make_space("s1", "github.com/o/r")).unwrap();
         doc.upsert_space(&make_space("s2", "github.com/o/r")).unwrap();

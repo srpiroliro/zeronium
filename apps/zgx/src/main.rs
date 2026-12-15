@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, feature = "beta"), windows_subsystem = "windows")]
 
 mod about;
+mod bots;
 mod acp_registry;
 mod agents;
 mod appshots;
@@ -678,6 +679,7 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         appshots::install(cx, &host);
         terminal::install(cx, &host);
         session_home::install(&host);
+        bots::install(cx, &host);
         engine_update::install(cx, &host);
         chat::install(cx, &host);
         dictation::install(cx, &host);

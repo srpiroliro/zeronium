@@ -25,6 +25,7 @@ for _, module in {
 	"@app/screens/shell/title_bar",
 	"@app/screens/shell/palette",
 	"@app/screens/shell/add_project",
+	"@app/screens/shell/new_bot",
 	"@app/screens/shell/settings",
 	"@app/screens/settings",
 	"@app/screens/chat",
@@ -544,6 +545,9 @@ return function(): Node
 			end),
 			boundary.screen(boundary.named("shell.boundary.screen.new_project"), "@app/screens/shell/add_project", function(AddProject): Node
 				return AddProject()
+			end),
+			boundary.screen(boundary.named("shell.boundary.screen.new_bot"), "@app/screens/shell/new_bot", function(NewBot): Node
+				return NewBot()
 			end),
 			boundary.screen(boundary.named("shell.boundary.screen.lan_pairing"), "@app/screens/shell/lan_pairing_prompt", function(LanPairingPrompt): Node
 				return LanPairingPrompt()

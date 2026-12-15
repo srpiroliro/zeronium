@@ -237,6 +237,17 @@ pub trait ExternalMcpPool: Send + Sync {
 
     fn ready_server_names(&self) -> Vec<String>;
 
+    /// The servers (by id) a chat may use, when its project limits them; `None`
+    /// when it may use every server. The pool itself refuses the others' tools.
+    fn scope_for(&self, _chat_id: Option<&str>) -> Option<std::collections::HashSet<String>> {
+        None
+    }
+
+    /// [`Self::ready_server_names`], only those the chat may use.
+    fn ready_server_names_for(&self, _chat_id: Option<&str>) -> Vec<String> {
+        self.ready_server_names()
+    }
+
     fn list_tools(
         &self,
         scope: &SessionScope,

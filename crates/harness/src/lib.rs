@@ -493,6 +493,7 @@ pub mod process;
 mod scratch;
 pub mod shell_env;
 pub(crate) mod skills;
+pub use skills::read_skill_file;
 #[cfg(windows)]
 pub mod windows_process;
 

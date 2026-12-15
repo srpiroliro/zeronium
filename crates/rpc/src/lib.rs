@@ -256,6 +256,12 @@ pub mod methods {
     pub const DISCONNECT_MCP_AUTH: &str = "DisconnectMcpAuth";
     pub const REFRESH_MCP_SERVERS: &str = "RefreshMcpServers";
 
+    pub const CREATE_BOT_PROJECT: &str = "CreateBotProject";
+    pub const GET_PROJECT_PROFILE: &str = "GetProjectProfile";
+    pub const UPDATE_PROJECT_PROFILE: &str = "UpdateProjectProfile";
+    pub const LIST_SKILL_LIBRARY: &str = "ListSkillLibrary";
+    pub const UPDATE_SKILL_LIBRARY: &str = "UpdateSkillLibrary";
+
     pub const PEER_INFO: &str = "PeerInfo";
     pub const CREATE_PAIRING: &str = "CreatePairing";
     pub const REVOKE_PAIRING: &str = "RevokePairing";
@@ -421,6 +427,10 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::LIST_MCP_SERVERS
             | methods::REQUEST_MCP_CHANGE
             | methods::GET_MCP_REQUEST
+            | methods::CREATE_BOT_PROJECT
+            | methods::GET_PROJECT_PROFILE
+            | methods::UPDATE_PROJECT_PROFILE
+            | methods::LIST_SKILL_LIBRARY
             | methods::LIST_THEMES
             | methods::GET_THEME
             | methods::CREATE_THEME
@@ -598,6 +608,21 @@ mod tests {
                 other => Err(RpcError::UnknownMethod(other.into())),
             }
         }
+    }
+
+    #[test]
+    fn agents_set_up_projects_but_never_the_global_skill_library() {
+        for method in [
+            methods::CREATE_BOT_PROJECT,
+            methods::GET_PROJECT_PROFILE,
+            methods::UPDATE_PROJECT_PROFILE,
+            methods::LIST_SKILL_LIBRARY,
+        ] {
+            assert!(agent_allowed(method), "{method}");
+            assert!(!local_only(method), "{method}");
+        }
+        assert!(!agent_allowed(methods::UPDATE_SKILL_LIBRARY));
+        assert!(!local_only(methods::UPDATE_SKILL_LIBRARY));
     }
 
     #[test]

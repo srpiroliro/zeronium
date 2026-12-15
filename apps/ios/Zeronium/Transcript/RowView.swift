@@ -140,21 +140,27 @@ final class RowView: UIView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    /// The streaming veil (each new tail fading in) draws the row twice per
+    /// applied frame and keeps the screen redrawing for its whole fade, so a
+    /// streaming reply never let the render server rest. Off: streamed text
+    /// lands with the frame, new rows still fade in once (TranscriptListView).
+    static var streamingVeil = false
+
+    /// Rows taller than this skip the streaming fade even when it's on.
+    private static let fadeMaxHeight: CGFloat = 480
+
     func configure(_ model: RowModel, kind: RowKind) {
         if self.model === model && self.kind == kind { return }
         let previous = self.model?.display
-        let grew = previous.map {
-            $0.key == model.display.key
-                && model.display.text.utf8.count > $0.text.utf8.count
-                && model.display.text.hasPrefix($0.text)
-        } ?? false
+        let d = model.display
+        let fades = Self.streamingVeil && CGFloat(d.height) <= Self.fadeMaxHeight && !PowerPolicy.calmNow
+        let grew = fades && (previous.map { $0.key == d.key && d.text.utf8.count > $0.text.utf8.count && d.text.hasPrefix($0.text) } ?? false)
         let veilFrom = grew ? UInt32((previous?.text ?? "").utf16.count) : 0
         self.model = model
         self.kind = kind
-        let d = model.display
         let bounds = CGRect(x: 0, y: 0, width: CGFloat(d.width), height: CGFloat(d.height))
         canvas.frame = bounds
-        if grew, !UIAccessibility.isReduceMotionEnabled {
+        if grew {
             canvas.pass = .settled(veilFrom: veilFrom)
             fresh.frame = bounds
             fresh.pass = .fresh(veilFrom: veilFrom)
@@ -162,7 +168,7 @@ final class RowView: UIView {
             fresh.isHidden = false
             fresh.layer.removeAllAnimations()
             fresh.alpha = 0
-            UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+            UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .allowUserInteraction, .preferredFramesPerSecond30]) {
                 self.fresh.alpha = 1
             } completion: { [weak self] done in
                 guard done, let self, self.model === model else { return }
@@ -634,6 +640,7 @@ final class WorkingIndicatorView: UIView {
         guard window != nil else { return }
         tick()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+        timer?.tolerance = 0.2
     }
 
     override func layoutSubviews() {

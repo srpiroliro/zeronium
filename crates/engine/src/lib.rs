@@ -10,6 +10,7 @@ use zeronium_sync::DocsStore;
 
 pub mod acp_registry;
 pub mod agent_accounts;
+pub mod bot_projects;
 
 pub fn build_id() -> &'static str {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -195,6 +196,7 @@ pub struct EngineCore {
     pub viewport_focus: desktop_notify::ViewportFocus,
     pub plugins: plugins::Plugins,
     pub mcp_servers: Arc<mcp_servers::McpServers>,
+    pub bot_projects: bot_projects::BotProjects,
     workspace_scope: WorkspaceScope,
     links: std::sync::Mutex<Option<Arc<zeronium_rpc::LinkCache>>>,
     peer_node: std::sync::Mutex<Option<zeronium_peer::PeerNode>>,
@@ -290,6 +292,17 @@ impl EngineCore {
         sessions.set_plugins(plugins.clone());
         let mcp_servers = mcp_servers::McpServers::new(&profile, data_dir, &device_id);
         sessions.set_mcp_servers(mcp_servers.clone());
+        let bot_projects = bot_projects::BotProjects::open(
+            data_dir,
+            profile.store_root(),
+            &device_id,
+            workspace.clone(),
+        );
+        {
+            let bots = bot_projects.clone();
+            mcp_servers.set_project_scope(Arc::new(move |chat_id| bots.mcp_scope(chat_id)));
+        }
+        sessions.set_bot_projects(bot_projects.clone());
         if let Some(bin_dir) = managed::ensure_cli_shim(data_dir) {
             zeronium_harness::set_zeronium_cli_bin_dir(bin_dir);
             sessions.set_cli_shim_ready(true);
@@ -400,6 +413,7 @@ impl EngineCore {
             device_id,
             plugins,
             mcp_servers,
+            bot_projects,
             workspace_scope: profile.scope(),
             links: std::sync::Mutex::new(None),
             peer_node: std::sync::Mutex::new(None),
@@ -493,7 +507,8 @@ impl EngineCore {
         .with_harness_updates(self.harness_updates.clone())
         .with_viewport_focus(self.viewport_focus.clone())
         .with_plugins(self.plugins.clone())
-        .with_mcp_servers(self.mcp_servers.clone());
+        .with_mcp_servers(self.mcp_servers.clone())
+        .with_bot_projects(self.bot_projects.clone());
         if let Some(links) = self.links() {
             rpc = rpc.with_links(links);
         }

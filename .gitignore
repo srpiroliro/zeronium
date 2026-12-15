@@ -16,3 +16,4 @@ edge/public/
 .dev.vars.*
 .alchemy/
 .refs/
+.direnv/

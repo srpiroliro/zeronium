@@ -1,7 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -41,11 +41,20 @@ use crate::tcp_mux::TcpMux;
 
 const DIAL_TIMEOUT: Duration = Duration::from_secs(4);
 const TCP_FALLBACK_DELAY: Duration = Duration::from_millis(200);
+/// Desktop heartbeat, and what a peer that doesn't advertise `heartbeat_ms` sends.
 const PING_INTERVAL: Duration = Duration::from_secs(5);
 const PING_SILENCE_LIMIT: Duration = Duration::from_secs(15);
 const RETRY_BASE: Duration = Duration::from_millis(250);
 const RETRY_MAX: Duration = Duration::from_secs(30);
 const BETTER_ROUTE_INTERVAL: Duration = Duration::from_secs(15);
+/// Phone heartbeat: one `Ping` per 20 s keeps the link (and any UDP NAT binding, usually
+/// ≥ 30 s) alive while letting the cellular/Wi-Fi radio sleep between beats.
+const MOBILE_HEARTBEAT: Duration = Duration::from_secs(20);
+const MOBILE_RETRY_MAX: Duration = Duration::from_secs(60);
+/// How long a forced liveness check (foreground, retry) waits for any frame back.
+const LIVENESS_DEADLINE: Duration = Duration::from_secs(3);
+/// Bursts of network-change signals (path updates, foreground, online) collapse into one.
+const NETWORK_CHANGE_COALESCE: Duration = Duration::from_millis(100);
 
 #[derive(Debug, thiserror::Error)]
 pub enum PeerError {
@@ -75,6 +84,19 @@ pub struct PeerNodeConfig {
     pub extra_advertised_routes: Vec<PeerRoute>,
     /// Override better-route probe interval (useful for fast failover tests).
     pub better_route_interval: Option<Duration>,
+    /// Accept inbound peer links (QUIC + TCP listeners). Thin mobile clients only dial out.
+    pub accept_inbound: bool,
+    /// Advertise local routes (interfaces, mDNS) to peers. Pointless without `accept_inbound`.
+    pub advertise_routes: bool,
+    /// How often this node sends `Ping` on a link; advertised in `Hello.heartbeat_ms`.
+    pub heartbeat_interval: Duration,
+    /// Probe alternate routes on a timer while connected. When off, alternates are probed
+    /// only when the supervisor is woken (network change, foreground, retry).
+    pub periodic_route_probe: bool,
+    /// Reconnect backoff cap.
+    pub retry_max: Duration,
+    /// Thin mobile client (`peer-mobile-v1`): desktops never dial, probe or ping it.
+    pub mobile: bool,
 }
 
 impl PeerNodeConfig {
@@ -91,7 +113,81 @@ impl PeerNodeConfig {
             disable_quic: false,
             extra_advertised_routes: Vec::new(),
             better_route_interval: None,
+            accept_inbound: true,
+            advertise_routes: true,
+            heartbeat_interval: PING_INTERVAL,
+            periodic_route_probe: true,
+            retry_max: RETRY_MAX,
+            mobile: false,
         }
+    }
+
+    /// The phone: a remote control that always dials out. No listeners, no mDNS, no
+    /// advertised routes, a 20 s heartbeat that desktops answer instead of matching,
+    /// route probes only when woken, and a 60 s reconnect cap (foreground, network
+    /// changes and retries still reconnect at once).
+    pub fn apply_mobile_profile(&mut self) {
+        self.port = 0;
+        self.enable_discovery = false;
+        self.enable_lan_pairing = false;
+        self.accept_inbound = false;
+        self.advertise_routes = false;
+        self.heartbeat_interval = MOBILE_HEARTBEAT;
+        self.periodic_route_probe = false;
+        self.retry_max = MOBILE_RETRY_MAX;
+        self.mobile = true;
+    }
+
+    fn client_quic_timers(&self) -> crate::identity::QuicTimers {
+        if self.mobile {
+            crate::identity::QuicTimers::MOBILE_CLIENT
+        } else {
+            crate::identity::QuicTimers::DESKTOP_CLIENT
+        }
+    }
+}
+
+/// Platforms that run the thin client (they dial out and never accept inbound links).
+pub fn is_mobile_platform(platform: &str) -> bool {
+    matches!(platform, "ios" | "ipados" | "android")
+}
+
+/// One link's heartbeat: who pings, how often, and how long silence is tolerated.
+///
+/// Both sides advertise their interval in `Hello`. The slower side pings at its own
+/// interval and the faster side only answers (equal intervals: both ping, as desktops
+/// always did). A peer that advertises nothing is an older build that pings every 5 s.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Heartbeat {
+    local: Duration,
+    peer: Option<Duration>,
+}
+
+impl Heartbeat {
+    fn i_ping(&self) -> bool {
+        self.peer.is_none_or(|peer| self.local >= peer)
+    }
+
+    fn ping_interval(&self) -> Duration {
+        self.peer.map_or(self.local, |peer| self.local.max(peer))
+    }
+
+    /// Longest normal gap between frames heard on the Ctrl stream.
+    fn expected_gap(&self) -> Duration {
+        match self.peer {
+            // Legacy peer pings every 5 s; our own pings bring pongs too.
+            None => self.local.min(PING_INTERVAL),
+            Some(peer) => self.local.max(peer),
+        }
+    }
+
+    fn silence_limit(&self) -> Duration {
+        PING_SILENCE_LIMIT.max(self.expected_gap().saturating_mul(3))
+    }
+
+    /// How often to look at the silence clock.
+    fn check_interval(&self) -> Duration {
+        self.ping_interval().min(self.silence_limit() / 3)
     }
 }
 
@@ -220,12 +316,17 @@ struct ActiveLink {
     initiated_locally: bool,
     rtt_ms: Arc<AtomicU64>,
     connected_since_ms: i64,
+    /// Ask the Ctrl task to ping now and drop the link unless something comes back within
+    /// `LIVENESS_DEADLINE` (foreground after a background, explicit retry).
+    check_now: Arc<Notify>,
 }
+
+type RouteHealthMap = Arc<Mutex<HashMap<String, RouteHealth>>>;
 
 struct PeerHandle {
     wake: Arc<Notify>,
     stop: CancellationToken,
-    health: Arc<Mutex<HashMap<String, RouteHealth>>>,
+    health: RouteHealthMap,
 }
 
 struct IncomingPairingEntry {
@@ -271,6 +372,18 @@ struct NodeInner {
     mdns: Mutex<Option<MdnsService>>,
     generation_seq: AtomicU64,
     stop: CancellationToken,
+    /// Mesh paused (phone in the background): no links, no dialing, until `resume`.
+    paused: watch::Sender<bool>,
+    /// The OS reports a usable network path; while false, supervisors park instead of dialing.
+    path_online: watch::Sender<bool>,
+    network_change_pending: AtomicBool,
+    /// Peers that said `peer-mobile-v1` in their `Hello` (besides mobile platforms).
+    mobile_peers: Mutex<HashSet<String>>,
+    /// The runtime the node started on. Sync entry points (network changes, wake-doc
+    /// pings, previews, new supervisors) are called from FFI threads with no Tokio
+    /// context — e.g. the iOS main thread on an NWPath update — so they spawn here
+    /// instead of with `tokio::spawn`, which would panic outside a runtime.
+    runtime: tokio::runtime::Handle,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -279,6 +392,10 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
+}
+
+fn duration_ms(d: Duration) -> u32 {
+    d.as_millis().min(u32::MAX as u128) as u32
 }
 
 #[derive(Clone)]
@@ -294,28 +411,7 @@ impl PeerNode {
         let (tcp_listener, bound_port, quic_endpoint) =
             bind_listeners(&config, &identity, store.clone()).await?;
 
-        let mut local_routes = if config.enable_discovery {
-            discover_local_routes(bound_port).await
-        } else {
-            Vec::new()
-        };
-        for extra in &config.extra_advertised_routes {
-            let mut r = extra.clone();
-            if r.port == 0 {
-                r = PeerRoute::new(r.kind, r.addr, bound_port, r.learned);
-            }
-            if !local_routes.iter().any(|existing| existing.id == r.id) {
-                local_routes.push(r);
-            }
-        }
-        if local_routes.is_empty() {
-            local_routes.push(PeerRoute::new(
-                RouteKind::Loopback,
-                "127.0.0.1",
-                bound_port,
-                true,
-            ));
-        }
+        let local_routes = build_local_routes(&config, bound_port).await;
 
         let (statuses_tx, _) = watch::channel(HashMap::new());
         let (snapshots_tx, _) = watch::channel(Vec::new());
@@ -349,6 +445,11 @@ impl PeerNode {
                 mdns: Mutex::new(None),
                 generation_seq: AtomicU64::new(1),
                 stop: CancellationToken::new(),
+                paused: watch::channel(false).0,
+                path_online: watch::channel(true).0,
+                network_change_pending: AtomicBool::new(false),
+                mobile_peers: Mutex::new(HashSet::new()),
+                runtime: tokio::runtime::Handle::current(),
             }),
         };
 
@@ -361,7 +462,7 @@ impl PeerNode {
         }
 
         // Spawn TCP/TLS fallback accept loop
-        {
+        if let Some(tcp_listener) = tcp_listener {
             let accept_node = node.clone();
             let tls_cfg = node.inner.identity.server_tls_config(
                 node.inner.store.clone(),
@@ -379,7 +480,11 @@ impl PeerNode {
         }
 
         // Start active RFC 6762 mDNS LAN discovery (`_zeronium._udp.local.`) if enabled.
-        if node.inner.config.enable_discovery && bound_port > 0 {
+        if node.inner.config.enable_discovery
+            && node.inner.config.accept_inbound
+            && node.inner.config.advertise_routes
+            && bound_port > 0
+        {
             let ann = node.build_mdns_announcement();
             let mdns_node = node.clone();
             let changed_node = node.clone();
@@ -685,7 +790,7 @@ impl PeerNode {
         let node = self.clone();
         let device_id = device_id.to_string();
         let chat_id = chat_id.to_string();
-        tokio::spawn(async move {
+        self.inner.runtime.spawn(async move {
             let _ = node.send_ctrl(&device_id, CtrlMessage::WakeDoc { chat_id }).await;
         });
     }
@@ -698,7 +803,7 @@ impl PeerNode {
             .filter(|l| !l.conn.is_closed())
             .map(|l| l.ctrl_tx.clone())
             .collect();
-        tokio::spawn(async move {
+        self.inner.runtime.spawn(async move {
             for tx in senders {
                 let _ = tx
                     .send(CtrlMessage::PreviewCatalog {
@@ -711,28 +816,11 @@ impl PeerNode {
 
     /// Re-discover local LAN/Tailscale interfaces and broadcast updated routes to connected peers.
     pub async fn refresh_local_routes(&self) {
-        let mut routes = if self.inner.config.enable_discovery {
-            discover_local_routes(self.inner.bound_port).await
-        } else {
-            Vec::new()
-        };
-        for extra in &self.inner.config.extra_advertised_routes {
-            let mut r = extra.clone();
-            if r.port == 0 {
-                r = PeerRoute::new(r.kind, r.addr, self.inner.bound_port, r.learned);
-            }
-            if !routes.iter().any(|existing| existing.id == r.id) {
-                routes.push(r);
-            }
+        if !self.inner.config.advertise_routes {
+            // Nothing to advertise (dial-out-only node): no interface scan, no broadcast.
+            return;
         }
-        if routes.is_empty() {
-            routes.push(PeerRoute::new(
-                RouteKind::Loopback,
-                "127.0.0.1",
-                self.inner.bound_port,
-                true,
-            ));
-        }
+        let routes = build_local_routes(&self.inner.config, self.inner.bound_port).await;
         *lock(&self.inner.local_routes) = routes.clone();
         let ann = self.build_mdns_announcement();
         if let Some(mdns) = lock(&self.inner.mdns).as_ref() {
@@ -754,22 +842,110 @@ impl PeerNode {
 
     /// Called on OS network path changes or wake from sleep: resets all route cooldowns
     /// and immediately wakes every peer supervisor to reconnect or probe faster routes.
+    ///
+    /// Signals arriving together (a path update, the online flip and a foreground kick)
+    /// collapse into one pass after `NETWORK_CHANGE_COALESCE`.
     pub fn notify_network_changed(&self) {
+        if self.inner.network_change_pending.swap(true, Ordering::AcqRel) {
+            return;
+        }
         let node = self.clone();
-        tokio::spawn(async move {
+        self.inner.runtime.spawn(async move {
+            tokio::time::sleep(NETWORK_CHANGE_COALESCE).await;
+            node.inner.network_change_pending.store(false, Ordering::Release);
             node.refresh_local_routes().await;
-            let handles: Vec<(Arc<Notify>, Arc<Mutex<HashMap<String, RouteHealth>>>)> =
-                lock(&node.inner.supervisors)
-                    .values()
-                    .map(|h| (h.wake.clone(), h.health.clone()))
-                    .collect();
-            for (wake, health) in handles {
-                for h in lock(&health).values_mut() {
-                    h.reset_backoff();
-                }
-                wake.notify_one();
-            }
+            node.reset_and_wake_supervisors();
         });
+    }
+
+    fn reset_and_wake_supervisors(&self) {
+        let handles: Vec<(Arc<Notify>, RouteHealthMap)> = lock(&self.inner.supervisors)
+            .values()
+            .map(|h| (h.wake.clone(), h.health.clone()))
+            .collect();
+        for (wake, health) in handles {
+            for h in lock(&health).values_mut() {
+                h.reset_backoff();
+            }
+            wake.notify_one();
+        }
+    }
+
+    /// Stop all peer traffic until [`resume`](Self::resume): close every link gracefully
+    /// and park every supervisor. For a phone going to the background, where iOS would
+    /// otherwise freeze half-open sockets and later wake to dead links.
+    pub fn pause(&self) {
+        if self.inner.paused.send_replace(true) {
+            return;
+        }
+        tracing::info!("peer mesh paused");
+        let links: Vec<Arc<ActiveLink>> = lock(&self.inner.active).values().cloned().collect();
+        for link in links {
+            link.conn.close("paused");
+        }
+        for handle in lock(&self.inner.supervisors).values() {
+            handle.wake.notify_one();
+        }
+    }
+
+    /// Undo [`pause`](Self::pause): every supervisor dials at once (fresh backoffs).
+    /// When the mesh wasn't paused, verify that live links still answer (a quick ping that
+    /// drops a link silent for `LIVENESS_DEADLINE`) and retry peers that are offline.
+    pub fn resume(&self) {
+        if self.inner.paused.send_replace(false) {
+            tracing::info!("peer mesh resumed");
+            self.reset_and_wake_supervisors();
+            return;
+        }
+        self.check_links();
+        let offline: Vec<String> = lock(&self.inner.supervisors)
+            .keys()
+            .filter(|id| !self.is_online(id))
+            .cloned()
+            .collect();
+        for id in offline {
+            self.retry_peer(&id);
+        }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        *self.inner.paused.borrow()
+    }
+
+    /// The OS network path (NWPathMonitor). While offline, supervisors park instead of
+    /// redialing every route on a timer; coming back online is a network change.
+    pub fn set_path_online(&self, online: bool) {
+        let was = self.inner.path_online.send_replace(online);
+        if online && !was {
+            self.notify_network_changed();
+        }
+    }
+
+    pub fn path_online(&self) -> bool {
+        *self.inner.path_online.borrow()
+    }
+
+    /// Ask every live link to prove it's alive within `LIVENESS_DEADLINE`.
+    pub fn check_links(&self) {
+        for link in lock(&self.inner.active).values() {
+            if !link.conn.is_closed() {
+                link.check_now.notify_one();
+            }
+        }
+    }
+
+    /// Whether a peer is a thin mobile client: a mobile platform, or it said so in `Hello`.
+    pub fn peer_is_mobile(&self, device_id: &str) -> bool {
+        lock(&self.inner.mobile_peers).contains(device_id)
+            || self
+                .inner
+                .store
+                .get(device_id)
+                .is_some_and(|p| is_mobile_platform(&p.platform))
+    }
+
+    fn is_mobile_peer(&self, peer: &TrustedPeer) -> bool {
+        is_mobile_platform(&peer.platform) || lock(&self.inner.mobile_peers).contains(&peer.device_id)
     }
 
     pub fn retry_peer(&self, device_id: &str) {
@@ -1627,7 +1803,7 @@ impl PeerNode {
 
         let node = self.clone();
         let peer_id = device_id.to_string();
-        tokio::spawn(async move {
+        self.inner.runtime.spawn(async move {
             node.run_peer_supervisor(peer_id, wake, stop, health).await;
         });
     }
@@ -2294,6 +2470,10 @@ impl PeerNode {
             .config
             .better_route_interval
             .unwrap_or(BETTER_ROUTE_INTERVAL);
+        let mut paused = self.inner.paused.subscribe();
+        let mut path = self.inner.path_online.subscribe();
+        // A retry asked for while the OS reports no network still gets one dial.
+        let mut forced = false;
 
         loop {
             if stop.is_cancelled() {
@@ -2310,6 +2490,23 @@ impl PeerNode {
                 }
             }
 
+            // Paused (phone in the background): no links, no dials, until resumed.
+            if *paused.borrow_and_update() {
+                attempt = 0;
+                tokio::select! {
+                    _ = stop.cancelled() => return,
+                    res = paused.changed() => {
+                        if res.is_err() {
+                            return;
+                        }
+                        continue;
+                    }
+                }
+            }
+
+            // Phones always dial out (and never listen): a desktop never dials or probes them.
+            let passive = !self.inner.config.mobile && self.is_mobile_peer(&peer);
+
             // If already connected (either outbound or inbound), monitor & probe better routes.
             let active_opt = lock(&self.inner.active)
                 .get(&device_id)
@@ -2317,25 +2514,77 @@ impl PeerNode {
                 .cloned();
             if let Some(active) = active_opt {
                 attempt = 0;
+                let periodic = (!passive && self.inner.config.periodic_route_probe)
+                    .then_some(better_interval);
                 tokio::select! {
                     _ = stop.cancelled() => return,
-                    _ = wake.notified() => {
-                        if !active.conn.is_closed() {
-                            let _ = self
-                                .maybe_promote_better_route(&peer, &active, &health, better_interval)
-                                .await;
+                    res = paused.changed() => {
+                        if res.is_err() {
+                            return;
                         }
                     }
-                    _ = tokio::time::sleep(better_interval) => {
+                    _ = wake.notified() => {
+                        if !passive && !active.conn.is_closed() {
+                            let _ = self.maybe_promote_better_route(&peer, &active, &health).await;
+                        }
+                    }
+                    _ = sleep_or_forever(periodic) => {
                         if !active.conn.is_closed() {
-                            let _ = self
-                                .maybe_promote_better_route(&peer, &active, &health, better_interval)
-                                .await;
+                            let _ = self.maybe_promote_better_route(&peer, &active, &health).await;
                         }
                     }
                 }
                 continue;
             }
+
+            if passive {
+                attempt = 0;
+                if self.inner.statuses_tx.borrow().get(&device_id).is_some_and(|s| {
+                    !matches!(s, PeerStatus::Offline { .. })
+                }) {
+                    self.set_status(
+                        &device_id,
+                        PeerStatus::Offline {
+                            last_seen_ms: peer.last_seen_ms,
+                            last_error: None,
+                        },
+                    );
+                }
+                tokio::select! {
+                    _ = stop.cancelled() => return,
+                    _ = wake.notified() => continue,
+                }
+            }
+
+            // No network path (NWPathMonitor): park instead of redialing every route on a
+            // timer. Coming back online is a network change, which wakes us with fresh
+            // backoffs; an explicit retry still gets one attempt.
+            if !*path.borrow_and_update() && !forced {
+                attempt = 0;
+                self.set_status(
+                    &device_id,
+                    PeerStatus::Offline {
+                        last_seen_ms: peer.last_seen_ms,
+                        last_error: Some("no network".into()),
+                    },
+                );
+                tokio::select! {
+                    _ = stop.cancelled() => return,
+                    res = path.changed() => {
+                        if res.is_err() {
+                            return;
+                        }
+                    }
+                    res = paused.changed() => {
+                        if res.is_err() {
+                            return;
+                        }
+                    }
+                    _ = wake.notified() => forced = true,
+                }
+                continue;
+            }
+            forced = false;
 
             // Need to dial!
             attempt = attempt.saturating_add(1);
@@ -2379,6 +2628,10 @@ impl PeerNode {
                 .await
             {
                 Ok((conn, won_route)) => {
+                    if self.is_paused() {
+                        conn.close("paused");
+                        continue;
+                    }
                     let handshake_rtt_ms = dial_start.elapsed().as_millis().min(u32::MAX as u128) as u32;
                     let rtt_ms = conn.quic_rtt_ms().unwrap_or(handshake_rtt_ms);
                     lock(&health)
@@ -2414,6 +2667,16 @@ impl PeerNode {
                         attempt = 0;
                         continue;
                     }
+                    if self.inner.config.mobile {
+                        // Every candidate failed: cool each one down so the next reconnect
+                        // skips routes that are dead while others still answer (when all are
+                        // cooling, all are dialed). Network changes reset this.
+                        let fail_now = Instant::now();
+                        let mut map = lock(&health);
+                        for r in &candidates {
+                            map.entry(r.id.clone()).or_default().record_failure(fail_now);
+                        }
+                    }
                     let err_msg = err.to_string();
                     self.record_dial_failure(&device_id, &peer, attempt, &err_msg, &wake, &stop)
                         .await;
@@ -2431,8 +2694,7 @@ impl PeerNode {
         wake: &Notify,
         stop: &CancellationToken,
     ) {
-        let exp = 1u32 << attempt.saturating_sub(1).min(7);
-        let delay = (RETRY_BASE * exp).min(RETRY_MAX);
+        let delay = retry_delay(attempt, self.inner.config.retry_max, self.inner.config.mobile);
         // After 3 quick retries, transition display state to Offline while keeping background retry loop.
         let status = if attempt <= 3 {
             PeerStatus::Reconnecting {
@@ -2447,10 +2709,15 @@ impl PeerNode {
             }
         };
         self.set_status(device_id, status);
+        let mut paused = self.inner.paused.subscribe();
+        let mut path = self.inner.path_online.subscribe();
         tokio::select! {
             _ = stop.cancelled() => {}
             _ = wake.notified() => {}
             _ = tokio::time::sleep(delay) => {}
+            // Pausing or losing the network ends the wait so the supervisor parks at once.
+            _ = paused.changed() => {}
+            _ = path.changed() => {}
         }
     }
 
@@ -2459,10 +2726,20 @@ impl PeerNode {
         peer: &TrustedPeer,
         active: &Arc<ActiveLink>,
         health: &Arc<Mutex<HashMap<String, RouteHealth>>>,
-        better_interval: Duration,
     ) -> bool {
+        if self.is_paused() {
+            return false;
+        }
         let active_is_quic = active.transport == PeerTransport::Quic;
-        let active_rtt = active.rtt_ms.load(Ordering::Relaxed).min(u32::MAX as u64) as u32;
+        // Compare like with like: a candidate's RTT is QUIC's path estimate (or the TCP+TLS
+        // handshake time), so use QUIC's estimate for a live QUIC link too rather than the
+        // app-level ping average, which also carries both sides' scheduling delay.
+        let app_rtt = active.rtt_ms.load(Ordering::Relaxed).min(u32::MAX as u64) as u32;
+        let active_rtt = if active_is_quic {
+            active.conn.quic_rtt_ms().unwrap_or(app_rtt)
+        } else {
+            app_rtt
+        };
         // Skip probing if already on a fast local QUIC route (< 15ms).
         if active_is_quic && active.route_kind.is_local_network() && active_rtt < 15 {
             return false;
@@ -2470,24 +2747,32 @@ impl PeerNode {
         let Ok(pubkey) = peer.public_key() else {
             return false;
         };
-        let active_remote_ip = active.conn.remote_addr().ip();
         let now = Instant::now();
-        let alternates: Vec<PeerRoute> = {
+        let candidates: Vec<PeerRoute> = {
             let map = lock(health);
             peer.routes
                 .iter()
                 .filter(|r| {
-                    let is_same = active_is_quic
-                        && (r.id == active.route_id
-                            || r.addr.parse::<IpAddr>().ok() == Some(active_remote_ip));
-                    let cooled = map
+                    let is_same = r.id == active.route_id && active_is_quic;
+                    let resting = map
                         .get(&r.id)
-                        .is_some_and(|h| h.is_cooled_down(now) || h.is_probe_cooled_down(now));
-                    !is_same && !cooled
+                        .is_some_and(|h| h.is_cooled_down(now) || h.probe_deferred(now));
+                    !is_same && !resting
                 })
                 .cloned()
                 .collect()
         };
+        // A route that reaches the live QUIC link's address is the same path: nothing to win.
+        // (Inbound links are named `inbound:<addr>`, so ids alone never matched them.)
+        let active_ip = active.conn.remote_addr().ip().to_canonical();
+        let mut alternates = Vec::with_capacity(candidates.len());
+        for route in candidates {
+            if active_is_quic && route_reaches(&route, active_ip).await {
+                lock(health).entry(route.id.clone()).or_default().defer_probe(now);
+                continue;
+            }
+            alternates.push(route);
+        }
         if alternates.is_empty() {
             return false;
         }
@@ -2505,6 +2790,10 @@ impl PeerNode {
                     .entry(won_route.id.clone())
                     .or_default()
                     .record_success(candidate_rtt);
+                if self.is_paused() {
+                    conn.close("paused");
+                    return false;
+                }
 
                 if should_promote_route(
                     active.route_kind,
@@ -2538,18 +2827,12 @@ impl PeerNode {
                         return true;
                     }
                 }
-                let same_peer_ip = active_is_quic
-                    && candidate_is_quic
-                    && conn.remote_addr().ip() == active_remote_ip;
-                let cooldown = if same_peer_ip {
-                    (better_interval.saturating_mul(20)).min(Duration::from_secs(300))
-                } else {
-                    (better_interval.saturating_mul(4)).min(Duration::from_secs(60))
-                };
+                // It works but isn't better: leave it alone for a while (it stays a failover
+                // candidate) instead of re-handshaking it on every probe tick forever.
                 lock(health)
-                    .entry(won_route.id)
+                    .entry(won_route.id.clone())
                     .or_default()
-                    .record_probe_cooldown(Instant::now(), cooldown);
+                    .defer_probe(Instant::now());
                 conn.close("probe-not-faster");
                 false
             }
@@ -2576,11 +2859,16 @@ impl PeerNode {
         initiated_locally: bool,
         initial_rtt_ms: Option<u32>,
     ) {
+        if self.is_paused() {
+            conn.close("paused");
+            return;
+        }
         let generation = self.inner.generation_seq.fetch_add(1, Ordering::Relaxed);
         let transport = conn.transport();
         let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<CtrlMessage>(64);
         let rtt_atomic = Arc::new(AtomicU64::new(initial_rtt_ms.unwrap_or(0) as u64));
         let connected_since = now_ms();
+        let check_now = Arc::new(Notify::new());
 
         let new_link = Arc::new(ActiveLink {
             generation,
@@ -2593,6 +2881,7 @@ impl PeerNode {
             initiated_locally,
             rtt_ms: rtt_atomic.clone(),
             connected_since_ms: connected_since,
+            check_now: check_now.clone(),
         });
 
         let mut was_online = false;
@@ -2633,15 +2922,25 @@ impl PeerNode {
         }
 
         // Send Hello + current PreviewCatalog immediately over Ctrl stream.
+        let mut capabilities = zeronium_proto::capabilities::current();
+        if self.inner.config.mobile {
+            capabilities.push(zeronium_proto::capabilities::PEER_MOBILE_V1.to_string());
+        }
         let hello = CtrlMessage::Hello {
             device_id: self.inner.identity.device_id.clone(),
             name: self.inner.config.device_name.clone(),
             platform: self.inner.config.platform.clone(),
             version: env!("CARGO_PKG_VERSION").to_string(),
-            capabilities: zeronium_proto::capabilities::current(),
+            capabilities,
             routes: lock(&self.inner.local_routes).clone(),
+            heartbeat_ms: Some(duration_ms(self.inner.config.heartbeat_interval)),
         };
         let _ = ctrl_tx.send(hello).await;
+        if !self.inner.config.advertise_routes {
+            // We take no inbound links: have the peer forget routes it learned for us
+            // earlier, so older desktops stop dialing and probing them.
+            let _ = ctrl_tx.send(CtrlMessage::RoutesUpdate { routes: Vec::new() }).await;
+        }
         let previews = lock(&self.inner.local_previews).clone();
         if !previews.is_empty() {
             let _ = ctrl_tx
@@ -2724,14 +3023,29 @@ impl PeerNode {
         let peer_id = device_id.clone();
         tokio::spawn(async move {
             let (mut reader, mut writer) = tokio::io::split(ctrl_stream);
-            let mut ping_tick = tokio::time::interval(PING_INTERVAL);
-            ping_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut hb = Heartbeat {
+                local: node.inner.config.heartbeat_interval,
+                peer: None,
+            };
+            // First ping goes out at once (early RTT sample), as it always did.
+            let mut next_ping = tokio::time::Instant::now();
+            let mut next_check = next_ping + hb.check_interval();
+            let mut liveness_deadline: Option<tokio::time::Instant> = None;
             let mut last_heard = Instant::now();
             let mut ping_nonce = 0u64;
             let mut last_ping: Option<(u64, Instant)> = None;
             let mut frame_reader = FrameReader::new();
 
             let reason = loop {
+                let wake_at = [
+                    Some(next_check),
+                    hb.i_ping().then_some(next_ping),
+                    liveness_deadline,
+                ]
+                .into_iter()
+                .flatten()
+                .min()
+                .unwrap_or(next_check);
                 tokio::select! {
                     _ = node.inner.stop.cancelled() => break "shutdown".to_string(),
                     out = ctrl_rx.recv() => match out {
@@ -2746,11 +3060,32 @@ impl PeerNode {
                     inc = frame_reader.read_frame(&mut reader) => match inc {
                         Ok(bytes) => {
                             last_heard = Instant::now();
+                            liveness_deadline = None;
                             let Ok(msg) = serde_json::from_slice::<CtrlMessage>(&bytes) else {
                                 continue;
                             };
                             match msg {
-                                CtrlMessage::Hello { name, platform, routes, .. } => {
+                                CtrlMessage::Hello { name, platform, routes, capabilities, heartbeat_ms, .. } => {
+                                    if capabilities
+                                        .iter()
+                                        .any(|c| c == zeronium_proto::capabilities::PEER_MOBILE_V1)
+                                    {
+                                        lock(&node.inner.mobile_peers).insert(peer_id.clone());
+                                    }
+                                    let peer_hb = heartbeat_ms
+                                        .filter(|ms| *ms > 0)
+                                        .map(|ms| Duration::from_millis(u64::from(ms)));
+                                    if peer_hb != hb.peer {
+                                        hb.peer = peer_hb;
+                                        next_check = tokio::time::Instant::now() + hb.check_interval();
+                                        tracing::debug!(
+                                            peer = %peer_id,
+                                            ping = hb.i_ping(),
+                                            interval_ms = duration_ms(hb.ping_interval()),
+                                            silence_ms = duration_ms(hb.silence_limit()),
+                                            "peer heartbeat negotiated"
+                                        );
+                                    }
                                     if !routes.is_empty() {
                                         lock(&node.inner.last_advertised_routes)
                                             .insert(peer_id.clone(), routes.clone());
@@ -2842,17 +3177,44 @@ impl PeerNode {
                         }
                         Err(err) => break format!("ctrl-read-failed: {err}"),
                     },
-                    _ = ping_tick.tick() => {
-                        if last_heard.elapsed() > PING_SILENCE_LIMIT {
+                    _ = check_now.notified() => {
+                        if liveness_deadline.is_none() {
+                            let now = tokio::time::Instant::now();
+                            liveness_deadline = Some(now + LIVENESS_DEADLINE);
+                            if hb.i_ping() {
+                                next_ping = now + hb.ping_interval();
+                            }
+                            ping_nonce = ping_nonce.wrapping_add(1);
+                            last_ping = Some((ping_nonce, Instant::now()));
+                            let msg = CtrlMessage::Ping { nonce: ping_nonce, sent_ms: now_ms() };
+                            if let Ok(bytes) = serde_json::to_vec(&msg)
+                                && write_frame(&mut writer, &bytes).await.is_err()
+                            {
+                                break "ping-write-failed".to_string();
+                            }
+                        }
+                    }
+                    _ = tokio::time::sleep_until(wake_at) => {
+                        let now = tokio::time::Instant::now();
+                        if liveness_deadline.is_some_and(|due| now >= due) {
+                            break "liveness-timeout".to_string();
+                        }
+                        if last_heard.elapsed() > hb.silence_limit() {
                             break "heartbeat-timeout".to_string();
                         }
-                        ping_nonce = ping_nonce.wrapping_add(1);
-                        last_ping = Some((ping_nonce, Instant::now()));
-                        let msg = CtrlMessage::Ping { nonce: ping_nonce, sent_ms: now_ms() };
-                        if let Ok(bytes) = serde_json::to_vec(&msg)
-                            && write_frame(&mut writer, &bytes).await.is_err()
-                        {
-                            break "ping-write-failed".to_string();
+                        if now >= next_check {
+                            next_check = now + hb.check_interval();
+                        }
+                        if hb.i_ping() && now >= next_ping {
+                            next_ping = now + hb.ping_interval();
+                            ping_nonce = ping_nonce.wrapping_add(1);
+                            last_ping = Some((ping_nonce, Instant::now()));
+                            let msg = CtrlMessage::Ping { nonce: ping_nonce, sent_ms: now_ms() };
+                            if let Ok(bytes) = serde_json::to_vec(&msg)
+                                && write_frame(&mut writer, &bytes).await.is_err()
+                            {
+                                break "ping-write-failed".to_string();
+                            }
                         }
                     }
                 }
@@ -3038,7 +3400,12 @@ impl PeerNode {
         let client_cfg =
             self.inner
                 .identity
-                .client_quic_config(expected_pubkey, alpn, clamp_mtu_1200)?;
+                .client_quic_config(
+                    expected_pubkey,
+                    alpn,
+                    clamp_mtu_1200,
+                    self.inner.config.client_quic_timers(),
+                )?;
         let connecting = endpoint.connect_with(client_cfg, addr, "peer.zeronium.local")?;
         let conn = tokio::time::timeout(DIAL_TIMEOUT, connecting)
             .await
@@ -3145,6 +3512,7 @@ impl PeerNode {
             expected_fingerprint,
             alpn,
             clamp_mtu_1200,
+            self.inner.config.client_quic_timers(),
         )?;
         let connecting = endpoint.connect_with(client_cfg, addr, "peer.zeronium.local")?;
         let conn = tokio::time::timeout(DIAL_TIMEOUT, connecting)
@@ -3210,11 +3578,94 @@ fn select_dial_candidates(
     }
 }
 
+/// Reconnect delay for the `attempt`-th consecutive failure: 250 ms doubling to `max`.
+///
+/// Dial-out-only nodes (phones) round the retry up to the next 5 s boundary of the wall
+/// clock, so supervisors for several desktops that fail together also retry together and
+/// the radio wakes once per round instead of once per peer.
+fn retry_delay(attempt: u32, max: Duration, align: bool) -> Duration {
+    let exp = 1u32 << attempt.saturating_sub(1).min(8);
+    let delay = RETRY_BASE.saturating_mul(exp).min(max);
+    if !align || delay < RETRY_ALIGN {
+        return delay;
+    }
+    let wall_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let step = RETRY_ALIGN.as_millis();
+    let due = wall_ms + delay.as_millis();
+    let aligned = due.div_ceil(step) * step;
+    delay + Duration::from_millis((aligned - due) as u64)
+}
+
+const RETRY_ALIGN: Duration = Duration::from_secs(5);
+
+async fn sleep_or_forever(after: Option<Duration>) {
+    match after {
+        Some(after) => tokio::time::sleep(after).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Whether `route` points at `ip` (literal address, or a hostname resolving to it).
+async fn route_reaches(route: &PeerRoute, ip: IpAddr) -> bool {
+    if let Ok(addr) = route.addr.parse::<IpAddr>() {
+        return addr.to_canonical() == ip;
+    }
+    match tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::net::lookup_host(route.socket_host_port()),
+    )
+    .await
+    {
+        Ok(Ok(mut addrs)) => addrs.any(|a| a.ip().to_canonical() == ip),
+        _ => false,
+    }
+}
+
+/// The routes this node advertises: discovered interfaces plus configured extras, or a
+/// loopback route as a last resort. Dial-out-only nodes advertise nothing.
+async fn build_local_routes(config: &PeerNodeConfig, bound_port: u16) -> Vec<PeerRoute> {
+    if !config.advertise_routes {
+        return Vec::new();
+    }
+    let mut routes = if config.enable_discovery {
+        discover_local_routes(bound_port).await
+    } else {
+        Vec::new()
+    };
+    for extra in &config.extra_advertised_routes {
+        let mut r = extra.clone();
+        if r.port == 0 {
+            r = PeerRoute::new(r.kind, r.addr, bound_port, r.learned);
+        }
+        if !routes.iter().any(|existing| existing.id == r.id) {
+            routes.push(r);
+        }
+    }
+    if routes.is_empty() {
+        routes.push(PeerRoute::new(RouteKind::Loopback, "127.0.0.1", bound_port, true));
+    }
+    routes
+}
+
 async fn bind_listeners(
     config: &PeerNodeConfig,
     identity: &PeerIdentity,
     store: Arc<PeerStore>,
-) -> anyhow::Result<(TcpListener, u16, Option<quinn::Endpoint>)> {
+) -> anyhow::Result<(Option<TcpListener>, u16, Option<quinn::Endpoint>)> {
+    if !config.accept_inbound {
+        // Dial-out only: a client-only QUIC socket on an ephemeral port, no TCP listener.
+        // Nothing can connect in, so stale routes a peer still holds fail at the kernel.
+        if config.disable_quic {
+            return Ok((None, 0, None));
+        }
+        let endpoint = quinn::Endpoint::client(SocketAddr::new(config.listen_addr, 0))?;
+        let port = endpoint.local_addr()?.port();
+        return Ok((None, port, Some(endpoint)));
+    }
+
     let server_quic = if config.disable_quic {
         None
     } else {
@@ -3229,7 +3680,7 @@ async fn bind_listeners(
         } else {
             None
         };
-        return Ok((tcp, config.port, quic));
+        return Ok((Some(tcp), config.port, quic));
     }
 
     // Ephemeral port: bind TCP on :0, then bind QUIC UDP on the exact same port (retrying on rare collision).
@@ -3239,11 +3690,11 @@ async fn bind_listeners(
         if let Some(cfg) = &server_quic {
             let udp_addr = SocketAddr::new(config.listen_addr, port);
             if let Ok(ep) = quinn::Endpoint::server(cfg.clone(), udp_addr) {
-                return Ok((tcp, port, Some(ep)));
+                return Ok((Some(tcp), port, Some(ep)));
             }
             continue;
         }
-        return Ok((tcp, port, None));
+        return Ok((Some(tcp), port, None));
     }
     anyhow::bail!("could not bind matching TCP and UDP ephemeral peer port")
 }
@@ -3252,6 +3703,38 @@ async fn bind_listeners(
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// The iOS app calls these from its main thread (NWPath updates, foreground), which
+    /// has no Tokio context: they must spawn on the node's runtime, not panic.
+    #[test]
+    fn sync_entry_points_work_from_a_thread_without_a_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut cfg = PeerNodeConfig::new(dir.path().into(), "ios-1".into(), "iPhone".into(), "ios".into());
+        cfg.apply_mobile_profile();
+        let node = runtime.block_on(PeerNode::start(cfg)).unwrap();
+
+        let caller = node.clone();
+        std::thread::spawn(move || {
+            assert!(tokio::runtime::Handle::try_current().is_err());
+            caller.notify_network_changed();
+            caller.set_path_online(false);
+            caller.set_path_online(true);
+            caller.send_wake_doc("dev-missing", "chat-1");
+            caller.publish_local_previews(Vec::new());
+            caller.pause();
+            caller.resume();
+        })
+        .join()
+        .expect("sync peer entry points panicked outside a runtime");
+
+        runtime.block_on(async { tokio::time::sleep(NETWORK_CHANGE_COALESCE * 2).await });
+        node.shutdown();
+    }
 
     #[tokio::test]
     async fn pair_and_exchange_multiplexed_streams_over_quic() {
@@ -3773,5 +4256,247 @@ mod tests {
 
         node_a.shutdown();
         node_b.shutdown();
+    }
+
+    // ---- Mobile transport profile ------------------------------------------------------
+
+    fn local_cfg(dir: &std::path::Path, id: &str, name: &str, platform: &str) -> PeerNodeConfig {
+        let mut cfg = PeerNodeConfig::new(dir.to_path_buf(), id.into(), name.into(), platform.into());
+        cfg.listen_addr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        cfg.port = 0;
+        cfg.enable_discovery = false;
+        cfg
+    }
+
+    fn phone_cfg(dir: &std::path::Path, id: &str) -> PeerNodeConfig {
+        let mut cfg = local_cfg(dir, id, "iPhone", "ios");
+        cfg.apply_mobile_profile();
+        cfg
+    }
+
+    async fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < deadline {
+            if cond() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("timed out waiting for: {what}");
+    }
+
+    #[test]
+    fn heartbeat_negotiation_covers_every_old_and_new_pairing() {
+        let s = Duration::from_secs;
+        // New desktop <-> new desktop: both ping every 5 s, 15 s silence, as before.
+        let hb = Heartbeat { local: s(5), peer: Some(s(5)) };
+        assert!(hb.i_ping());
+        assert_eq!((hb.ping_interval(), hb.silence_limit(), hb.check_interval()), (s(5), s(15), s(5)));
+        // New desktop <-> old peer (no heartbeat advertised): unchanged 5 s / 15 s.
+        let hb = Heartbeat { local: s(5), peer: None };
+        assert!(hb.i_ping());
+        assert_eq!((hb.ping_interval(), hb.silence_limit(), hb.check_interval()), (s(5), s(15), s(5)));
+        // New desktop facing a new phone: it only answers; silence allowed for 3 phone beats.
+        let hb = Heartbeat { local: s(5), peer: Some(MOBILE_HEARTBEAT) };
+        assert!(!hb.i_ping());
+        assert_eq!((hb.silence_limit(), hb.check_interval()), (s(60), s(20)));
+        // New phone facing a new desktop: one ping every 20 s, 60 s silence.
+        let hb = Heartbeat { local: MOBILE_HEARTBEAT, peer: Some(s(5)) };
+        assert!(hb.i_ping());
+        assert_eq!((hb.ping_interval(), hb.silence_limit(), hb.check_interval()), (s(20), s(60), s(20)));
+        // New phone facing an old desktop (which still pings every 5 s): the phone pings at
+        // 20 s, answers the desktop's pings, and still notices silence after 15 s.
+        let hb = Heartbeat { local: MOBILE_HEARTBEAT, peer: None };
+        assert!(hb.i_ping());
+        assert_eq!((hb.ping_interval(), hb.silence_limit(), hb.check_interval()), (s(20), s(15), s(5)));
+    }
+
+    #[test]
+    fn hello_heartbeat_field_round_trips_with_older_builds() {
+        // What a build from before `heartbeat_ms` understands.
+        #[derive(Deserialize)]
+        #[serde(tag = "type", rename_all = "camelCase")]
+        enum OldCtrl {
+            Hello {
+                device_id: String,
+                #[serde(default)]
+                capabilities: Vec<String>,
+            },
+        }
+        let new_hello = CtrlMessage::Hello {
+            device_id: "phone".into(),
+            name: "iPhone".into(),
+            platform: "ios".into(),
+            version: "0".into(),
+            capabilities: vec![zeronium_proto::capabilities::PEER_MOBILE_V1.into()],
+            routes: Vec::new(),
+            heartbeat_ms: Some(20_000),
+        };
+        let json = serde_json::to_string(&new_hello).unwrap();
+        assert!(json.contains("\"heartbeat_ms\":20000"), "{json}");
+        let OldCtrl::Hello { device_id, capabilities } = serde_json::from_str(&json).unwrap();
+        assert_eq!(device_id, "phone");
+        assert_eq!(capabilities.len(), 1);
+
+        // An older peer's Hello has no heartbeat: parsed as None (legacy 5 s pinger).
+        let old_json = r#"{"type":"hello","device_id":"mac","name":"Mac","platform":"macos","version":"0"}"#;
+        match serde_json::from_str::<CtrlMessage>(old_json).unwrap() {
+            CtrlMessage::Hello { heartbeat_ms, capabilities, routes, .. } => {
+                assert_eq!(heartbeat_ms, None);
+                assert!(capabilities.is_empty() && routes.is_empty());
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn retry_backoff_keeps_desktop_schedule_and_caps_phones_at_a_minute() {
+        let desktop: Vec<u64> = (1..=10)
+            .map(|a| retry_delay(a, RETRY_MAX, false).as_millis() as u64)
+            .collect();
+        assert_eq!(desktop, vec![250, 500, 1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000]);
+        for attempt in 1..=12 {
+            let d = retry_delay(attempt, MOBILE_RETRY_MAX, true);
+            let plain = retry_delay(attempt, MOBILE_RETRY_MAX, false);
+            assert!(d >= plain && d < plain + RETRY_ALIGN, "attempt {attempt}: {d:?} vs {plain:?}");
+            assert!(d <= MOBILE_RETRY_MAX + RETRY_ALIGN);
+        }
+        assert_eq!(retry_delay(12, MOBILE_RETRY_MAX, false), MOBILE_RETRY_MAX);
+    }
+
+    #[test]
+    fn not_faster_probe_defers_probing_but_keeps_route_for_failover() {
+        let now = Instant::now();
+        let mut h = RouteHealth::default();
+        h.record_success(40);
+        h.defer_probe(now);
+        assert!(h.probe_deferred(now + Duration::from_secs(59)));
+        assert!(!h.probe_deferred(now + Duration::from_secs(61)));
+        h.defer_probe(now);
+        assert!(h.probe_deferred(now + Duration::from_secs(119)));
+        for _ in 0..10 {
+            h.defer_probe(now);
+        }
+        assert!(!h.probe_deferred(now + crate::routes::PROBE_DEFER_MAX + Duration::from_secs(1)));
+        // Deferred, not failed: still dialed on reconnect.
+        assert!(!h.is_cooled_down(now));
+        let route = PeerRoute::new(RouteKind::TailscaleIp, "100.100.1.1", 27655, false);
+        let health = Mutex::new(HashMap::from([(route.id.clone(), h.clone())]));
+        assert_eq!(
+            select_dial_candidates(std::slice::from_ref(&route), &health, now),
+            vec![route]
+        );
+        // A network change gives it a fresh chance to be probed.
+        h.reset_backoff();
+        assert!(!h.probe_deferred(now));
+    }
+
+    #[tokio::test]
+    async fn phone_dials_out_only_and_survives_drop_pause_and_resume() {
+        let dir_phone = tempfile::tempdir().unwrap();
+        let dir_desk = tempfile::tempdir().unwrap();
+        let phone = PeerNode::start(phone_cfg(dir_phone.path(), "phone")).await.unwrap();
+        let desk = PeerNode::start(local_cfg(dir_desk.path(), "desk", "Desk", "macos"))
+            .await
+            .unwrap();
+
+        // No listener and nothing advertised on the phone.
+        assert!(phone.local_info().routes.is_empty());
+        assert!(
+            TcpStream::connect(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), phone.port()))
+                .await
+                .is_err(),
+            "a dial-out-only node must not accept TCP"
+        );
+
+        let bundle = desk.create_pairing(None, None).await.unwrap();
+        phone.redeem_pairing(&bundle).await.unwrap();
+        wait_until("phone <-> desk online", || phone.is_online("desk") && desk.is_online("phone")).await;
+        assert!(desk.peer_is_mobile("phone"));
+        assert!(!phone.peer_is_mobile("desk"));
+        // The desktop holds no routes it could dial the phone on.
+        assert!(desk.store().get("phone").unwrap().routes.is_empty());
+
+        // A healthy link passes a liveness check.
+        phone.check_links();
+        tokio::time::sleep(LIVENESS_DEADLINE + Duration::from_millis(300)).await;
+        assert!(phone.is_online("desk"), "live link must survive a liveness check");
+
+        // The desktop drops the link: only the phone redials, and it does so on its own.
+        desk.drop_active_connection("phone");
+        wait_until("phone redials the desktop", || phone.is_online("desk") && desk.is_online("phone")).await;
+
+        // Pause closes every link and stops dialing.
+        phone.pause();
+        assert!(phone.is_paused());
+        wait_until("links closed on pause", || !phone.is_online("desk") && !desk.is_online("phone")).await;
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        assert!(!phone.is_online("desk"), "a paused phone must not redial");
+
+        // Resume redials at once.
+        phone.resume();
+        wait_until("phone back online after resume", || phone.is_online("desk") && desk.is_online("phone")).await;
+
+        phone.shutdown();
+        desk.shutdown();
+    }
+
+    #[tokio::test]
+    async fn desktop_never_dials_a_mobile_peer_even_when_it_listens() {
+        // An older iOS build listens and advertises a route; a desktop still must not dial it.
+        let dir_phone = tempfile::tempdir().unwrap();
+        let dir_desk = tempfile::tempdir().unwrap();
+        let phone = PeerNode::start(local_cfg(dir_phone.path(), "old-phone", "iPhone", "ios"))
+            .await
+            .unwrap();
+        let desk = PeerNode::start(local_cfg(dir_desk.path(), "desk", "Desk", "macos"))
+            .await
+            .unwrap();
+
+        let bundle = desk.create_pairing(None, None).await.unwrap();
+        phone.redeem_pairing(&bundle).await.unwrap();
+        wait_until("online", || phone.is_online("desk") && desk.is_online("old-phone")).await;
+        assert!(!desk.store().get("old-phone").unwrap().routes.is_empty(), "desk knows a dialable route");
+
+        // Take away the phone's only way to dial back, then cut the link.
+        for route in phone.store().get("desk").unwrap().routes {
+            phone.remove_peer_route("desk", &route.id).unwrap();
+        }
+        wait_until("link down", || !phone.is_online("desk") && !desk.is_online("old-phone")).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(!desk.is_online("old-phone"), "desktop must not dial a phone");
+        assert!(matches!(desk.status("old-phone"), PeerStatus::Offline { .. }));
+
+        phone.shutdown();
+        desk.shutdown();
+    }
+
+    #[tokio::test]
+    async fn phone_parks_while_the_network_path_is_down() {
+        let dir_phone = tempfile::tempdir().unwrap();
+        let dir_desk = tempfile::tempdir().unwrap();
+        let phone = PeerNode::start(phone_cfg(dir_phone.path(), "phone")).await.unwrap();
+        let desk = PeerNode::start(local_cfg(dir_desk.path(), "desk", "Desk", "macos"))
+            .await
+            .unwrap();
+        let bundle = desk.create_pairing(None, None).await.unwrap();
+        phone.redeem_pairing(&bundle).await.unwrap();
+        wait_until("online", || phone.is_online("desk")).await;
+
+        phone.set_path_online(false);
+        desk.drop_active_connection("phone");
+        wait_until("phone notices the drop", || !phone.is_online("desk")).await;
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        assert!(!phone.is_online("desk"), "no redial without a network path");
+        assert!(matches!(
+            phone.status("desk"),
+            PeerStatus::Offline { last_error: Some(ref e), .. } if e == "no network"
+        ));
+
+        phone.set_path_online(true);
+        wait_until("redial once the path is back", || phone.is_online("desk")).await;
+
+        phone.shutdown();
+        desk.shutdown();
     }
 }

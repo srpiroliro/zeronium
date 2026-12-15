@@ -127,11 +127,33 @@ final class StatusGlyph: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil { restyle() }
+        restyle()
+        if window != nil, policyToken == nil {
+            policyToken = NotificationCenter.default.addObserver(forName: PowerPolicy.changed, object: nil, queue: .main) { [weak self] _ in
+                guard let self, self.kind == .spinner || self.kind == .trailer else { return }
+                self.restyle()
+            }
+        }
+    }
+
+    override var isHidden: Bool {
+        didSet { if isHidden != oldValue { restyle() } }
+    }
+
+    private var policyToken: NSObjectProtocol?
+
+    deinit {
+        if let policyToken { NotificationCenter.default.removeObserver(policyToken) }
+    }
+
+    /// Spinners animate only while on screen and while the power policy allows
+    /// motion; otherwise they hold a still frame of the same pattern.
+    private var animates: Bool {
+        window != nil && !isHidden && !PowerPolicy.calmNow
     }
 
     private func restyle() {
-        let reduce = UIAccessibility.isReduceMotionEnabled
+        let still = !animates
         switch kind {
         case .none:
             break
@@ -151,15 +173,8 @@ final class StatusGlyph: UIView {
                 let phase = spinner ? Double(Self.ring[row][col]) / 6 : Double(2 - row + abs(col - 1)) / 4
                 cell.removeAllAnimations()
                 cell.opacity = Float(Self.opacity(phase))
-                guard !reduce else { continue }
-                let a = CAKeyframeAnimation(keyPath: "opacity")
-                a.values = [1, 0.1, 0.1, 1]
-                a.keyTimes = [0, 0.45, 0.92, 1]
-                a.duration = 0.75
-                a.repeatCount = .infinity
-                a.timeOffset = phase * 0.75
-                a.isRemovedOnCompletion = false
-                cell.add(a, forKey: "spin")
+                guard !still else { continue }
+                cell.add(SteppedLoop.opacity(period: 0.75) { Self.opacity($0 + phase) }, forKey: "spin")
             }
         }
     }

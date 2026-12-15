@@ -264,7 +264,7 @@ final class VoiceStageViewController: UIViewController {
         previousCaption.isHidden = frame.previous == nil
         if frame.animating, captionLink == nil {
             let link = CADisplayLink(target: CaptionLinkProxy(self), selector: #selector(CaptionLinkProxy.tick))
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
             link.add(to: .main, forMode: .common)
             captionLink = link
         } else if !frame.animating {

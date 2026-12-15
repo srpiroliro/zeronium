@@ -73,6 +73,15 @@ final class TerminalView: UIScrollView, UIKeyInput, UITextInputTraits, UIScrollV
 
     private var followingBottom = true
 
+    /// Shown again after its tab was parked: reattach, resend the grid size,
+    /// and paint what the host replays.
+    func wake() {
+        guard !tab.isAttached else { return }
+        lastGrid = nil
+        refresh()
+        setNeedsLayout()
+    }
+
     private func refresh() {
         let frame: TerminalFrame
         if let latest = tab.latestFrame, latest.revision == session.revision() {
@@ -163,7 +172,7 @@ final class TerminalView: UIScrollView, UIKeyInput, UITextInputTraits, UIScrollV
             guard let self else { return }
             let g = self.grid
             self.lastGrid = (g.cols, g.rows)
-            self.session.resize(cols: g.cols, rows: g.rows)
+            self.tab.resize(cols: g.cols, rows: g.rows)
         }
         resizeWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + (lastGrid == nil ? 0 : 0.08), execute: work)

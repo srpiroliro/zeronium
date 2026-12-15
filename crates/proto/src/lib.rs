@@ -15,6 +15,7 @@ pub mod plan_usage;
 pub mod preview;
 pub mod program_status;
 pub mod projectless;
+pub mod projects;
 pub mod redact;
 pub mod providers;
 pub mod run_errors;

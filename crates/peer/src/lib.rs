@@ -11,8 +11,8 @@ pub mod tcp_mux;
 
 pub use discovery::discover_local_routes;
 pub use identity::{
-    ALPN_PAIR, ALPN_PAIR_LAN, ALPN_PEER, PeerIdentity, decode_public_key, encode_public_key,
-    format_fingerprint,
+    ALPN_PAIR, ALPN_PAIR_LAN, ALPN_PEER, PeerIdentity, QuicTimers, decode_public_key,
+    encode_public_key, format_fingerprint,
 };
 pub use lan_pair::{
     IncomingLanPairing, LAN_PAIRING_MAX_ATTEMPTS, LAN_PAIRING_TTL, OutgoingLanPairing,

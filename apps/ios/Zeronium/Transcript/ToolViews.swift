@@ -238,31 +238,23 @@ final class ToolRailView: UIView {
     }
 }
 
+/// A running tool's label "breathes": a brighter copy of its text pulses in
+/// and out over the row's own text, in a few discrete steps a second (no
+/// animated mask, so nothing renders offscreen every frame). Still under
+/// Reduce Motion, Low Power Mode, heat, or when off screen.
 final class ShimmerView: UIView {
     private let text = ShimmerText()
-    private let sweepMask = CAGradientLayer()
-    private var maskSize: CGSize = .zero
+    private var policyToken: NSObjectProtocol?
 
     init(model: RowModel, rect: CGRect) {
         super.init(frame: rect)
         isUserInteractionEnabled = false
         addSubview(text)
-        sweepMask.startPoint = CGPoint(x: 0, y: 0.5)
-        sweepMask.endPoint = CGPoint(x: 1, y: 0.5)
-        let half = 0.36 / 9
-        var locations: [NSNumber] = []
-        var colors: [CGColor] = []
-        for k in 0..<3 {
-            let c = (1.5 + 3 * Double(k)) / 9
-            for (dx, a) in [(-half, 0.0), (0, 1.0), (half, 0.0)] {
-                locations.append(NSNumber(value: c + dx))
-                colors.append(UIColor.black.withAlphaComponent(a).cgColor)
-            }
-        }
-        sweepMask.colors = colors
-        sweepMask.locations = locations
-        layer.mask = sweepMask
+        text.layer.opacity = 0
         update(model: model, rect: rect)
+        policyToken = NotificationCenter.default.addObserver(forName: PowerPolicy.changed, object: nil, queue: .main) { [weak self] _ in
+            self?.restart()
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -273,42 +265,23 @@ final class ShimmerView: UIView {
         text.origin = rect.origin
         text.frame = CGRect(origin: .zero, size: rect.size)
         if modelChanged { text.setNeedsDisplay() }
-        if UIAccessibility.isReduceMotionEnabled {
-            isHidden = true
-            return
-        }
-        isHidden = false
-        if maskSize != rect.size || sweepMask.animation(forKey: "sweep") == nil {
-            maskSize = rect.size
-            let w = max(rect.width, 1)
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            sweepMask.frame = CGRect(x: -6 * w, y: 0, width: 9 * w, height: rect.height)
-            CATransaction.commit()
-            sweepMask.removeAnimation(forKey: "sweep")
-            let sweep = CABasicAnimation(keyPath: "position.x")
-            sweep.fromValue = -6 * w + 4.5 * w
-            sweep.toValue = 4.5 * w
-            sweep.duration = 3.4
-            sweep.repeatCount = .infinity
-            sweep.timingFunction = CAMediaTimingFunction(name: .linear)
-            sweep.isRemovedOnCompletion = false
-            sweepMask.add(sweep, forKey: "sweep")
-        }
+    }
+
+    deinit {
+        if let policyToken { NotificationCenter.default.removeObserver(policyToken) }
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil, sweepMask.animation(forKey: "sweep") == nil, !UIAccessibility.isReduceMotionEnabled {
-            let w = max(bounds.width, 1)
-            let sweep = CABasicAnimation(keyPath: "position.x")
-            sweep.fromValue = -6 * w + 4.5 * w
-            sweep.toValue = 4.5 * w
-            sweep.duration = 3.4
-            sweep.repeatCount = .infinity
-            sweep.isRemovedOnCompletion = false
-            sweepMask.add(sweep, forKey: "sweep")
-        }
+        restart()
+    }
+
+    private func restart() {
+        text.layer.removeAnimation(forKey: "pulse")
+        guard window != nil, !PowerPolicy.calmNow else { return }
+        text.layer.add(SteppedLoop.opacity(period: 2) { t in
+            0.85 * (0.5 - 0.5 * cos(2 * .pi * t))
+        }, forKey: "pulse")
     }
 }
 

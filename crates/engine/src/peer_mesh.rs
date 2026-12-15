@@ -27,6 +27,10 @@ use crate::terminals::Terminals;
 use crate::workspace_host::WorkspaceHost;
 
 const PRESENCE_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
+/// Minimum spacing of chat-doc pushes to a phone (~11 Hz). Every push is a radio wake-up,
+/// a decrypt, a Loro import and a re-layout there, and a streaming agent changes the doc
+/// per token; a burst inside the gap goes out as one merged update, never > 90 ms late.
+const MOBILE_DOC_PUSH_GAP: Duration = Duration::from_millis(90);
 const REGISTRY_FALLBACK_DELAY: Duration = Duration::from_millis(350);
 
 const DOC_FRAME_VV: u8 = 0x01;
@@ -209,6 +213,14 @@ impl PeerMesh {
         &self.inner.node
     }
 
+    /// Phones get a chat's changes at most ~11 times a second; desktops get every one.
+    fn doc_push_gap(&self, peer_id: &str) -> Option<Duration> {
+        self.inner
+            .node
+            .peer_is_mobile(peer_id)
+            .then_some(MOBILE_DOC_PUSH_GAP)
+    }
+
     pub fn shutdown(&self) {
         self.inner.stop.cancel();
         for (_, (_, tok)) in lock(&self.inner.registry_streams).drain() {
@@ -254,12 +266,14 @@ impl PeerMesh {
                 }
             };
             if let Some(stream) = stream {
+                let gap = mesh.doc_push_gap(&peer_id);
                 run_doc_sync_stream(
                     mesh.inner.doc_host.clone(),
                     peer_id.clone(),
                     chat.clone(),
                     stream,
                     token.clone(),
+                    gap,
                 )
                 .await;
             }
@@ -412,6 +426,7 @@ impl PeerMesh {
             }
         }
         let mesh = self.clone();
+        let gap = self.doc_push_gap(&peer_id);
         tokio::spawn(async move {
             run_doc_sync_stream(
                 mesh.inner.doc_host.clone(),
@@ -419,6 +434,7 @@ impl PeerMesh {
                 chat_id,
                 stream,
                 token,
+                gap,
             )
             .await;
             let mut map = lock(&mesh.inner.doc_streams);
@@ -647,6 +663,7 @@ async fn run_doc_sync_stream(
     chat_id: String,
     stream: PeerStream,
     stop: CancellationToken,
+    min_push_gap: Option<Duration>,
 ) {
     let doc_host_open = doc_host.clone();
     let chat_open = chat_id.clone();
@@ -681,14 +698,20 @@ async fn run_doc_sync_stream(
     }
 
     let mut peer_vv: Option<loro::VersionVector> = None;
+    // Toward phones, local changes (an agent streaming tokens) go out at most once per
+    // `min_push_gap`: the first change after a quiet spell is sent at once, the rest of a
+    // burst rides along in one merged update when the gap ends. Replies to the phone's own
+    // frames are never held back.
+    let mut last_push: Option<tokio::time::Instant> = None;
+    let mut deferred_push: Option<tokio::time::Instant> = None;
 
     async fn push_if_ahead<W: tokio::io::AsyncWrite + Unpin>(
         handle: &crate::doc_host::ChatDocHandle,
         peer_vv: &mut Option<loro::VersionVector>,
         tx: &mut W,
-    ) -> std::io::Result<()> {
+    ) -> std::io::Result<bool> {
         let Some(pvv) = peer_vv.as_mut() else {
-            return Ok(());
+            return Ok(false);
         };
         let doc = handle.doc_ref().clone();
         let pvv_snapshot = pvv.clone();
@@ -709,19 +732,19 @@ async fn run_doc_sync_stream(
         .await;
         let (current, frame) = match exported {
             Ok(Ok(Some(pair))) => pair,
-            Ok(Ok(None)) => return Ok(()),
+            Ok(Ok(None)) => return Ok(false),
             Ok(Err(err)) => {
                 tracing::warn!(error = ?err, "doc sync: loro export failed");
-                return Ok(());
+                return Ok(false);
             }
             Err(err) => {
                 tracing::warn!(error = %err, "doc sync: loro export task failed");
-                return Ok(());
+                return Ok(false);
             }
         };
         write_frame(tx, &frame).await?;
         pvv.merge(&current);
-        Ok(())
+        Ok(true)
     }
 
     let mut frames = FrameReader::new();
@@ -740,8 +763,13 @@ async fn run_doc_sync_stream(
                                             Some(existing) => existing.merge(&vv),
                                             None => peer_vv = Some(vv),
                                         }
-                                        if push_if_ahead(&handle, &mut peer_vv, &mut tx).await.is_err() {
-                                            break;
+                                        match push_if_ahead(&handle, &mut peer_vv, &mut tx).await {
+                                            Ok(true) => {
+                                                last_push = Some(tokio::time::Instant::now());
+                                                deferred_push = None;
+                                            }
+                                            Ok(false) => {}
+                                            Err(_) => break,
                                         }
                                     }
                                     Err(err) => {
@@ -812,8 +840,13 @@ async fn run_doc_sync_stream(
                                         }
                                     }
                                 }
-                                if push_if_ahead(&handle, &mut peer_vv, &mut tx).await.is_err() {
-                                    break;
+                                match push_if_ahead(&handle, &mut peer_vv, &mut tx).await {
+                                    Ok(true) => {
+                                        last_push = Some(tokio::time::Instant::now());
+                                        deferred_push = None;
+                                    }
+                                    Ok(false) => {}
+                                    Err(_) => break,
                                 }
                             }
                             other => {
@@ -834,13 +867,40 @@ async fn run_doc_sync_stream(
                     break;
                 }
                 let _ = *changes.borrow_and_update();
-                if push_if_ahead(&handle, &mut peer_vv, &mut tx).await.is_err() {
-                    break;
+                let now = tokio::time::Instant::now();
+                if let (Some(gap), Some(at)) = (min_push_gap, last_push)
+                    && now < at + gap
+                {
+                    deferred_push.get_or_insert(at + gap);
+                    continue;
+                }
+                match push_if_ahead(&handle, &mut peer_vv, &mut tx).await {
+                    Ok(true) => {
+                        last_push = Some(now);
+                        deferred_push = None;
+                    }
+                    Ok(false) => {}
+                    Err(_) => break,
+                }
+            }
+            _ = sleep_until_or_never(deferred_push), if deferred_push.is_some() => {
+                deferred_push = None;
+                match push_if_ahead(&handle, &mut peer_vv, &mut tx).await {
+                    Ok(true) => last_push = Some(tokio::time::Instant::now()),
+                    Ok(false) => {}
+                    Err(_) => break,
                 }
             }
         }
     }
     let _ = tx.shutdown().await;
+}
+
+async fn sleep_until_or_never(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
 }
 
 async fn serve_blob_stream(doc_host: DocHost, blob_ref: String, mut stream: PeerStream) {

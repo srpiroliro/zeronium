@@ -28,13 +28,58 @@ use crate::connectivity::{ConnectivityState, SendState, send_state};
 use crate::error::{ClientError, Result};
 use crate::{lock, now_ms, read, write};
 
-const REFRESH_FRAME: std::time::Duration = std::time::Duration::from_millis(16);
+use std::time::Duration;
+
 const LOAD_PATIENCE_MS: i64 = 20_000;
+
+/// How long a chat keeps syncing after nobody needs it any more (its view
+/// closed, its sends landed): bouncing between chats reuses the stream.
+#[cfg(not(test))]
+const ROOM_GRACE: Duration = Duration::from_secs(12);
+#[cfg(test)]
+const ROOM_GRACE: Duration = Duration::from_millis(300);
+/// A local write is checked with a fresh handshake this long after it was
+/// pushed, when the host hasn't confirmed it by writing back.
+#[cfg(not(test))]
+const RESYNC_DELAY: Duration = Duration::from_secs(2);
+#[cfg(test)]
+const RESYNC_DELAY: Duration = Duration::from_millis(50);
+/// How often an unconfirmed write is re-checked while nobody needs the chat.
+#[cfg(not(test))]
+const RESYNC_RETRY: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const RESYNC_RETRY: Duration = Duration::from_millis(400);
+
+/// The pace of push-driven refreshes. Each refresh decodes the changed
+/// entries and rebuilds the snapshot every consumer diffs, so a viewed chat
+/// streaming a reply refreshes at ~12 Hz (5 Hz when saving energy) — the
+/// rate the iOS transcript paints at — rather than per token; the first
+/// change after a quiet spell is immediate.
+fn refresh_frame(viewed: bool) -> Duration {
+    if viewed {
+        crate::energy::pick(Duration::from_millis(80), Duration::from_millis(200))
+    } else {
+        crate::energy::pick(Duration::from_millis(250), Duration::from_millis(500))
+    }
+}
 
 impl Drop for SessionCore {
     fn drop(&mut self) {
         self.tasks.cancel();
+        if let Some(room) = lock(&self.room).take() {
+            room.mesh.unregister_doc(&self.chat_id);
+            room.cancel.cancel();
+        }
     }
+}
+
+/// A chat's live link to its host: the doc stream (registered with the mesh)
+/// and the persister saving what arrives. It exists only while someone needs
+/// the chat (`SessionCore::wants_room`).
+struct Room {
+    mesh: Arc<crate::live::peer::ClientPeerMesh>,
+    persister: Arc<crate::live::persister::Persister>,
+    cancel: tokio_util::sync::CancellationToken,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -147,7 +192,18 @@ struct CoreState {
 pub(crate) struct SessionCore {
     pub(crate) chat_id: String,
     client: Weak<ClientInner>,
-    peer_mesh: Mutex<Option<Arc<crate::live::peer::ClientPeerMesh>>>,
+    room: Mutex<Option<Room>>,
+    keeper_wake: Arc<tokio::sync::Notify>,
+    sync: Arc<crate::live::doc_sync::DocSync>,
+    /// Serializes "a local write happened" against "the host confirmed it".
+    delivery: Mutex<()>,
+    /// Local writes the host hasn't confirmed yet: the room stays open.
+    unsynced: AtomicBool,
+    write_seq: std::sync::atomic::AtomicU64,
+    last_write_ms: std::sync::atomic::AtomicI64,
+    /// A push-driven refresh was skipped because nobody was watching; the
+    /// next read or view attach catches up.
+    deferred: AtomicBool,
     attached_at_ms: std::sync::atomic::AtomicI64,
     refresh_wake: Arc<tokio::sync::Notify>,
     tasks: tokio_util::sync::CancellationToken,
@@ -177,11 +233,19 @@ impl SessionCore {
         }));
         let composer = Arc::new(empty_composer(chat_id));
         let refresh_wake = Arc::new(tokio::sync::Notify::new());
+        let keeper_wake = Arc::new(tokio::sync::Notify::new());
         let tasks = client.cancel.child_token();
         let core = Arc::new(Self {
             chat_id: chat_id.to_owned(),
             client: Arc::downgrade(client),
-            peer_mesh: Mutex::new(None),
+            room: Mutex::new(None),
+            keeper_wake: keeper_wake.clone(),
+            sync: crate::live::doc_sync::DocSync::new(keeper_wake.clone()),
+            delivery: Mutex::new(()),
+            unsynced: AtomicBool::new(false),
+            write_seq: std::sync::atomic::AtomicU64::new(0),
+            last_write_ms: std::sync::atomic::AtomicI64::new(0),
+            deferred: AtomicBool::new(false),
             attached_at_ms: std::sync::atomic::AtomicI64::new(0),
             refresh_wake: refresh_wake.clone(),
             tasks: tasks.clone(),
@@ -212,18 +276,27 @@ impl SessionCore {
             touched_ms: std::sync::atomic::AtomicI64::new(now_ms()),
         });
         let weak = Arc::downgrade(&core);
+        let refresh_tasks = tasks.clone();
         crate::runtime::shared().spawn(async move {
             loop {
                 tokio::select! {
-                    _ = tasks.cancelled() => return,
+                    _ = refresh_tasks.cancelled() => return,
                     _ = refresh_wake.notified() => {}
                 }
                 let Some(core) = weak.upgrade() else { return };
-                core.refresh();
+                if !core.refresh() {
+                    continue;
+                }
+                let frame = refresh_frame(core.view_attached());
                 drop(core);
-                tokio::time::sleep(REFRESH_FRAME).await;
+                tokio::select! {
+                    _ = refresh_tasks.cancelled() => return,
+                    _ = tokio::time::sleep(frame) => {}
+                }
             }
         });
+        let weak = Arc::downgrade(&core);
+        crate::runtime::shared().spawn(keep_room(weak, keeper_wake, tasks));
         core
     }
 
@@ -231,15 +304,109 @@ impl SessionCore {
         self.refresh_wake.notify_one();
     }
 
-    pub(crate) fn close_room(&self) {
-        if let Some(mesh) = lock(&self.peer_mesh).take() {
-            mesh.unregister_doc(&self.chat_id);
+    /// Re-check whether this chat still needs its live link (a view came or
+    /// went, a send landed, the host asked a question, the registry moved).
+    pub(crate) fn wake_keeper(&self) {
+        self.keeper_wake.notify_one();
+    }
+
+    /// Someone is looking at or waiting on this chat, so it syncs live and
+    /// refreshes as changes arrive.
+    fn interested(&self, client: &ClientInner) -> bool {
+        if self.view_attached() {
+            return true;
+        }
+        {
+            let st = lock(&self.state);
+            if !st.pending.is_empty() || !st.queue_actions_pending.is_empty() {
+                return true;
+            }
+        }
+        // A question from the host (often a delegated agent asking for
+        // approval) is answered from outside the chat's view.
+        client
+            .workspace
+            .snapshot()
+            .session(&self.chat_id)
+            .is_some_and(|row| row.host_indicator == ChatIndicator::AwaitingInput)
+    }
+
+    /// Whether the chat needs its doc stream: someone is interested, or a
+    /// local write hasn't been confirmed by the host yet.
+    pub(crate) fn wants_room(&self, client: &ClientInner) -> bool {
+        self.note_delivery();
+        self.unsynced.load(Ordering::Acquire) || self.interested(client)
+    }
+
+    pub(crate) fn has_room(&self) -> bool {
+        lock(&self.room).is_some()
+    }
+
+    /// Local writes that the host hasn't confirmed.
+    pub(crate) fn unsynced(&self) -> bool {
+        self.note_delivery();
+        self.unsynced.load(Ordering::Acquire)
+    }
+
+    fn note_local_write(&self) {
+        let _gate = lock(&self.delivery);
+        self.write_seq.fetch_add(1, Ordering::AcqRel);
+        self.last_write_ms.store(now_ms(), Ordering::Release);
+        self.unsynced.store(true, Ordering::Release);
+        self.sync.set_waiting(true);
+    }
+
+    fn note_delivery(&self) {
+        if !self.unsynced.load(Ordering::Acquire) {
+            return;
+        }
+        let _gate = lock(&self.delivery);
+        if self.unsynced.load(Ordering::Acquire) && self.sync.includes(&self.doc().doc().oplog_vv()) {
+            self.unsynced.store(false, Ordering::Release);
+            self.sync.set_waiting(false);
         }
     }
 
+    /// Stop syncing: flush what's saved, cancel the doc stream. Refused when
+    /// the chat is wanted again by the time the lock is held.
+    pub(crate) fn close_room_if_unwanted(&self, client: &ClientInner) -> bool {
+        let mut room = lock(&self.room);
+        if room.is_none() || self.wants_room(client) {
+            return false;
+        }
+        let Some(room) = room.take() else { return false };
+        tracing::debug!(chat = %self.chat_id, "chat doc sync released");
+        room.mesh.unregister_doc(&self.chat_id);
+        room.cancel.cancel();
+        true
+    }
+
+    pub(crate) fn close_room(&self) {
+        if let Some(room) = lock(&self.room).take() {
+            room.mesh.unregister_doc(&self.chat_id);
+            room.cancel.cancel();
+        }
+    }
+
+    fn resync_room(&self) {
+        let mesh = lock(&self.room).as_ref().map(|room| room.mesh.clone());
+        if let Some(mesh) = mesh {
+            mesh.resync_doc(&self.chat_id);
+        }
+    }
+
+    /// Open the chat's live link if it's wanted and not open yet.
     pub(crate) fn ensure_room(self: &Arc<Self>, client: &Arc<ClientInner>) {
+        if client.live().is_none() || self.has_room() || !self.wants_room(client) {
+            return;
+        }
+        self.open_room(client);
+    }
+
+    fn open_room(self: &Arc<Self>, client: &Arc<ClientInner>) {
         let Some(live) = client.live() else { return };
-        if lock(&self.peer_mesh).is_some() {
+        let mut room = lock(&self.room);
+        if room.is_some() {
             return;
         }
         let Some(chat) = client.workspace.chat(&self.chat_id) else {
@@ -272,9 +439,15 @@ impl SessionCore {
         let doc = self.doc();
         let persister =
             crate::live::persister::Persister::new(&doc, live.store.clone(), &self.chat_id);
-        persister.start(self.tasks.child_token());
+        let cancel = self.tasks.child_token();
+        persister.start(cancel.clone());
         lock(&self.state).hydrated = true;
-        *lock(&self.peer_mesh) = Some(mesh.clone());
+        *room = Some(Room {
+            mesh: mesh.clone(),
+            persister: persister.clone(),
+            cancel,
+        });
+        tracing::debug!(chat = %self.chat_id, "chat doc sync opened");
         mesh.register_doc(
             chat.device_id,
             self.chat_id.clone(),
@@ -283,6 +456,7 @@ impl SessionCore {
             on_applied,
             on_rebased,
             on_status,
+            self.sync.clone(),
         );
     }
 
@@ -300,8 +474,17 @@ impl SessionCore {
     }
 
     pub(crate) fn flush(&self) {
-        if let Some(mesh) = lock(&self.peer_mesh).clone() {
-            mesh.flush_doc(&self.chat_id);
+        let persister = lock(&self.room).as_ref().map(|room| room.persister.clone());
+        if let Some(persister) = persister {
+            persister.flush();
+        }
+    }
+
+    /// Save what arrived now rather than at the end of the batching window.
+    fn request_flush(&self) {
+        let persister = lock(&self.room).as_ref().map(|room| room.persister.clone());
+        if let Some(persister) = persister {
+            persister.request_flush();
         }
     }
 
@@ -318,23 +501,41 @@ impl SessionCore {
     }
 
     pub(crate) fn write<R>(
-        &self,
+        self: &Arc<Self>,
         f: impl FnOnce(&SessionDoc) -> std::result::Result<R, zeronium_doc::DocError>,
     ) -> Result<R> {
+        let client = self.client()?;
         let result = {
             let _gate = lock(&self.write_gate);
-            let client = self.client()?;
             if let Some(live) = client.live() {
-                live.persist_registry_if_dirty(&client)?;
+                // A chat created on this device must be in the saved
+                // registry before a command in its doc is (or a crash leaves
+                // a doc no row points at). Existing chats skip the save.
+                live.ensure_chat_saved(&client, &self.chat_id)?;
             }
             let doc = self.doc();
             let result = f(&doc)?;
-            if let Some(live) = client.live() {
-                live.peer_mesh().mark_doc_dirty(&self.chat_id, true);
+            if client.live().is_some() {
+                self.note_local_write();
+                // The write must reach the host: open the room if it's
+                // closed (the doc stream pushes it), save it at once.
+                if !self.has_room() {
+                    self.open_room(&client);
+                }
+                if let Some(room) = lock(&self.room).as_ref() {
+                    room.persister.dirty(true);
+                }
+                self.wake_keeper();
             }
             result
         };
-        self.refresh();
+        if client.is_demo() {
+            // Demo "host" writes stand in for remote changes.
+            self.refresh();
+        } else {
+            self.refresh_now();
+            client.wake_ticker();
+        }
         Ok(result)
     }
 
@@ -358,8 +559,38 @@ impl SessionCore {
         !lock(&self.state).pending.is_empty()
     }
 
-    pub(crate) fn refresh(&self) {
-        let Ok(client) = self.client() else { return };
+    /// Push-driven refresh (a delta arrived, the workspace moved): skipped
+    /// while nobody watches this chat, caught up on the next read or attach.
+    /// Returns whether it ran.
+    pub(crate) fn refresh(&self) -> bool {
+        let Ok(client) = self.client() else {
+            return false;
+        };
+        if !self.interested(&client) {
+            self.deferred.store(true, Ordering::Release);
+            return false;
+        }
+        self.refresh_with(&client);
+        true
+    }
+
+    /// Bring a skipped refresh up to date before someone reads.
+    pub(crate) fn catch_up(&self) {
+        if self.deferred.load(Ordering::Acquire) {
+            self.refresh_now();
+        }
+    }
+
+    /// Refresh regardless of who's watching.
+    pub(crate) fn refresh_now(&self) {
+        if let Ok(client) = self.client() {
+            self.refresh_with(&client);
+        }
+    }
+
+    fn refresh_with(&self, client: &Arc<ClientInner>) {
+        self.deferred.store(false, Ordering::Release);
+        let client = client.clone();
         let dirty = std::mem::take(&mut *lock(&self.dirty));
         let now = now_ms();
         let degraded = client.chat_delivery_degraded(&self.chat_id);
@@ -374,6 +605,7 @@ impl SessionCore {
             });
         drop(workspace);
         let mut transcript_event = None;
+        let mut turn_ended = false;
         let send_before;
         let send_after;
         {
@@ -413,9 +645,13 @@ impl SessionCore {
             {
                 st.transcript_revision += 1;
                 let snapshot = build_snapshot(&self.chat_id, &st, change, live, &previous);
+                turn_ended = previous.streaming && !snapshot.streaming;
                 transcript_event = Some(snapshot.revision);
                 self.transcript_tx.send_replace(Arc::new(snapshot));
             }
+        }
+        if turn_ended {
+            self.request_flush();
         }
         if let Some(revision) = transcript_event {
             client.events.session(&self.chat_id, revision);
@@ -423,6 +659,9 @@ impl SessionCore {
         self.recompute_composer(&client);
         if send_before != send_after {
             client.recompute_workspace();
+            if send_after.is_none() {
+                self.wake_keeper();
+            }
         }
     }
 
@@ -546,12 +785,16 @@ impl SessionCore {
             .map(|e| e.id.clone())
     }
 
-    fn queue_command(&self, device_id: &str, payload: SessionCommandPayload) -> Result<String> {
+    fn queue_command(
+        self: &Arc<Self>,
+        device_id: &str,
+        payload: SessionCommandPayload,
+    ) -> Result<String> {
         self.queue_command_as(crate::new_id(), device_id, payload)
     }
 
     fn queue_command_as(
-        &self,
+        self: &Arc<Self>,
         id: String,
         device_id: &str,
         payload: SessionCommandPayload,
@@ -596,6 +839,83 @@ impl SessionCore {
 
     pub(crate) fn touched_ms(&self) -> i64 {
         self.touched_ms.load(Ordering::Acquire)
+    }
+}
+
+/// Opens a chat's room when it's wanted and closes it once it hasn't been
+/// for `ROOM_GRACE` — never while a local write is unconfirmed (it asks the
+/// host with a fresh handshake instead, and waits for the answer).
+async fn keep_room(
+    weak: Weak<SessionCore>,
+    wake: Arc<tokio::sync::Notify>,
+    cancel: tokio_util::sync::CancellationToken,
+) {
+    let mut idle_since: Option<tokio::time::Instant> = None;
+    let mut resynced_seq = 0u64;
+    let mut last_resync: Option<tokio::time::Instant> = None;
+    let mut next: Option<tokio::time::Instant> = None;
+    loop {
+        let deadline = next;
+        tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = wake.notified() => {}
+            _ = async {
+                match deadline {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            } => {}
+        }
+        let Some(core) = weak.upgrade() else { return };
+        let Ok(client) = core.client() else { return };
+        next = None;
+        if core.interested(&client) {
+            idle_since = None;
+            core.ensure_room(&client);
+            continue;
+        }
+        let unsynced = core.unsynced();
+        if unsynced {
+            core.ensure_room(&client);
+        }
+        if !core.has_room() {
+            idle_since = None;
+            continue;
+        }
+        let now = tokio::time::Instant::now();
+        let release_at = *idle_since.get_or_insert(now) + ROOM_GRACE;
+        if unsynced {
+            let wrote_ago = Duration::from_millis(
+                (now_ms() - core.last_write_ms.load(Ordering::Acquire)).max(0) as u64,
+            );
+            let resync_at = (now + RESYNC_DELAY.saturating_sub(wrote_ago)).max(release_at);
+            let seq = core.write_seq.load(Ordering::Acquire);
+            let retry_at = last_resync.map(|at| at + RESYNC_RETRY);
+            let due = now >= resync_at
+                && (seq != resynced_seq || retry_at.is_none_or(|at| now >= at));
+            if due {
+                resynced_seq = seq;
+                last_resync = Some(now);
+                core.resync_room();
+                next = Some(now + RESYNC_RETRY);
+            } else {
+                let mut at = resync_at;
+                if seq == resynced_seq
+                    && let Some(retry) = retry_at
+                {
+                    at = at.max(retry);
+                }
+                next = Some(at);
+            }
+            continue;
+        }
+        if now >= release_at {
+            if core.close_room_if_unwanted(&client) {
+                idle_since = None;
+            }
+            continue;
+        }
+        next = Some(release_at);
     }
 }
 
@@ -906,10 +1226,12 @@ impl SessionHandle {
     }
 
     pub fn snapshot(&self) -> Arc<SessionSnapshot> {
+        self.core.catch_up();
         self.core.snapshot()
     }
 
     pub fn subscribe(&self) -> watch::Receiver<Arc<SessionSnapshot>> {
+        self.core.catch_up();
         self.core.subscribe()
     }
 
@@ -933,19 +1255,31 @@ impl SessionHandle {
     }
 
     pub fn composer(&self) -> Arc<ComposerState> {
+        self.core.catch_up();
         self.core.composer()
     }
 
+    /// A view shows this chat (or stopped showing it). Only chats someone is
+    /// looking at (or waiting on) sync live and refresh per change; others
+    /// rest on their last saved copy and catch up when opened again.
     pub fn set_view_attached(&self, attached: bool) {
         let was = self.core.view_attached.swap(attached, Ordering::AcqRel);
         self.core.touch();
         if attached && !was {
             self.core.attached_at_ms.store(now_ms(), Ordering::Release);
+            if let Ok(client) = self.core.client() {
+                self.core.ensure_room(&client);
+                client.wake_ticker();
+            }
+            self.core.catch_up();
         }
         if attached != was
             && let Ok(client) = self.core.client()
         {
             self.core.recompute_composer(&client);
+        }
+        if attached != was {
+            self.core.wake_keeper();
         }
         if attached && !was {
             self.mark_seen();
@@ -1422,5 +1756,241 @@ impl SessionHandle {
         client.after_command(&self.core, true);
         client.kick_room(&self.core.chat_id);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod room_tests {
+    //! A chat's live doc sync (its "room") follows who needs it.
+
+    use std::time::Instant;
+
+    use super::*;
+    use crate::{Client, ClientConfig, Credentials};
+
+    const HOST: &str = "host-desk";
+
+    fn live_client() -> (Client, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let config = ClientConfig::peer(dir.path());
+        let client = Client::new(
+            config,
+            Credentials::Peer,
+            Arc::new(crate::events::NullListener),
+        )
+        .unwrap();
+        (client, dir)
+    }
+
+    fn add_chat(client: &Client, id: &str) {
+        let chat = zeronium_proto::Chat {
+            id: id.to_owned(),
+            device_id: HOST.to_owned(),
+            title: Some(id.to_owned()),
+            archived: false,
+            cwd: Some("/tmp".into()),
+            branch: None,
+            checkout_id: None,
+            source_context: None,
+            config: None,
+            last_message_preview: None,
+            last_message_at: None,
+            created_at: chrono::Utc::now(),
+            harness_session_id: None,
+            harness_session_cwd: None,
+            harness_session_harness: None,
+            space_id: None,
+            last_seen_at: None,
+            room_gen: Some(2),
+            parent_chat_id: None,
+            child_kind: None,
+            sleep: None,
+        };
+        client
+            .inner
+            .registry_write(|doc| doc.upsert_chat(&chat))
+            .unwrap();
+    }
+
+    fn registered(client: &Client, chat: &str) -> bool {
+        client.inner.live().unwrap().peer_mesh().is_doc_registered(chat)
+    }
+
+    fn wait_for(what: &str, timeout: Duration, mut f: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !f() {
+            assert!(start.elapsed() < timeout, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn hold(what: &str, period: Duration, mut f: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while start.elapsed() < period {
+            assert!(f(), "{what} stopped holding");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn confirm_all(handle: &SessionHandle) {
+        let vv = handle.core.doc().doc().oplog_vv();
+        handle.core.sync.confirm(&vv);
+    }
+
+    fn message(id: &str, role: MessageRole, device: &str, text: &str) -> SessionMessageEntry {
+        SessionMessageEntry {
+            id: id.to_owned(),
+            role,
+            parts: vec![MessagePart::Text {
+                id: "t0".into(),
+                text: text.into(),
+            }],
+            created_at: now_ms(),
+            device_id: device.to_owned(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        }
+    }
+
+    #[test]
+    fn an_opened_chat_rests_on_its_saved_copy_until_viewed() {
+        let (client, _dir) = live_client();
+        add_chat(&client, "c1");
+        let handle = client.open_session("c1").unwrap();
+        assert!(!handle.core.has_room());
+        assert!(!registered(&client, "c1"));
+        handle.set_view_attached(true);
+        assert!(handle.core.has_room());
+        assert!(registered(&client, "c1"));
+    }
+
+    #[test]
+    fn a_detached_chat_stops_syncing_after_the_grace() {
+        let (client, _dir) = live_client();
+        add_chat(&client, "c1");
+        let handle = client.open_session("c1").unwrap();
+        handle.set_view_attached(true);
+        handle.set_view_attached(false);
+        assert!(registered(&client, "c1"), "kept through the grace");
+        wait_for("release", Duration::from_secs(3), || !registered(&client, "c1"));
+        assert!(!handle.core.has_room());
+    }
+
+    #[test]
+    fn coming_back_within_the_grace_keeps_the_stream() {
+        let (client, _dir) = live_client();
+        add_chat(&client, "c1");
+        let handle = client.open_session("c1").unwrap();
+        handle.set_view_attached(true);
+        handle.set_view_attached(false);
+        std::thread::sleep(ROOM_GRACE / 3);
+        handle.set_view_attached(true);
+        hold("room", ROOM_GRACE * 2, || registered(&client, "c1"));
+    }
+
+    #[test]
+    fn a_local_write_keeps_the_room_until_the_host_confirms_it() {
+        let (client, _dir) = live_client();
+        add_chat(&client, "c1");
+        let handle = client.open_session("c1").unwrap();
+        handle.interrupt().unwrap();
+        assert!(registered(&client, "c1"), "a write opens the room");
+        assert!(handle.core.unsynced());
+        hold("unconfirmed write keeps the room", ROOM_GRACE * 3, || {
+            registered(&client, "c1")
+        });
+        confirm_all(&handle);
+        assert!(!handle.core.unsynced());
+        wait_for("release", Duration::from_secs(3), || !registered(&client, "c1"));
+    }
+
+    #[test]
+    fn a_pending_send_keeps_the_room_until_its_message_lands() {
+        let (client, _dir) = live_client();
+        add_chat(&client, "c1");
+        let handle = client.open_session("c1").unwrap();
+        let SendOutcome::Started { message_id } =
+            handle.send(SendRequest::text("hello")).unwrap()
+        else {
+            panic!("an idle chat starts a run");
+        };
+        assert!(handle.core.has_pending_sends());
+        confirm_all(&handle);
+        hold("pending send keeps the room", ROOM_GRACE * 3, || {
+            registered(&client, "c1")
+        });
+        // The host applies the run: the user message lands in the transcript.
+        let device = client.device_id().to_owned();
+        handle
+            .core
+            .doc()
+            .push_message(&message(&message_id, MessageRole::User, &device, "hello"))
+            .unwrap();
+        confirm_all(&handle);
+        handle.core.schedule_refresh();
+        wait_for("send lands", Duration::from_secs(3), || {
+            !handle.core.has_pending_sends()
+        });
+        wait_for("release", Duration::from_secs(3), || !registered(&client, "c1"));
+    }
+
+    #[test]
+    fn an_unwatched_chat_defers_refreshes_until_read() {
+        let (client, _dir) = live_client();
+        add_chat(&client, "c1");
+        let handle = client.open_session("c1").unwrap();
+        let before = handle.core.snapshot().revision;
+        handle
+            .core
+            .doc()
+            .push_message(&message("a1", MessageRole::Assistant, HOST, "from the host"))
+            .unwrap();
+        handle.core.schedule_refresh();
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(
+            handle.core.snapshot().revision,
+            before,
+            "nobody watches: no refresh work"
+        );
+        let snap = handle.snapshot();
+        assert!(snap.entries.iter().any(|e| e.id == "a1"), "a read catches up");
+    }
+
+    #[test]
+    fn evicting_a_chat_stops_its_sync() {
+        let (client, _dir) = live_client();
+        add_chat(&client, "first");
+        let first = client.open_session("first").unwrap();
+        first.set_view_attached(true);
+        first.set_view_attached(false);
+        assert!(registered(&client, "first"));
+        drop(first);
+        for i in 0..(crate::WARM_SESSION_CAP + 1) {
+            let id = format!("other-{i}");
+            add_chat(&client, &id);
+            std::thread::sleep(Duration::from_millis(2));
+            client.open_session(&id).unwrap();
+        }
+        assert!(client.session("first").is_none(), "the oldest idle chat is evicted");
+        assert!(!registered(&client, "first"), "its doc stream is gone with it");
+        assert_eq!(
+            client.inner.live().unwrap().peer_mesh().registered_doc_count(),
+            0
+        );
+    }
+
+    #[test]
+    fn reopening_replaces_a_stream_left_from_an_earlier_registration() {
+        let (client, _dir) = live_client();
+        add_chat(&client, "c1");
+        let mesh = client.inner.live().unwrap().peer_mesh().clone();
+        let stale = mesh.fake_doc_stream(HOST, "c1");
+        let handle = client.open_session("c1").unwrap();
+        handle.set_view_attached(true);
+        assert!(
+            stale.is_cancelled(),
+            "a stream bound to an older doc must not stand in for the new one"
+        );
     }
 }

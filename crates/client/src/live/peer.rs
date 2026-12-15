@@ -22,6 +22,7 @@ use zeronium_preview::mux::BoxIo;
 use zeronium_term_link::remote::Direct;
 
 use crate::client::ClientInner;
+use crate::live::doc_sync::DocSync;
 use crate::live::persister::Persister;
 use crate::{lock, now_ms};
 
@@ -113,6 +114,7 @@ struct RegisteredDoc {
     on_applied: Arc<dyn Fn() + Send + Sync>,
     on_rebased: Arc<dyn Fn(Arc<SessionDoc>) + Send + Sync>,
     on_status: Arc<dyn Fn() + Send + Sync>,
+    sync: Arc<DocSync>,
 }
 
 pub(crate) struct ClientPeerMesh {
@@ -137,10 +139,10 @@ impl ClientPeerMesh {
             inner.config.device_name.clone(),
             inner.config.platform.clone(),
         );
-        // Mobile clients use an ephemeral listening port to avoid conflicts and OS restrictions,
-        // and pair exclusively via QR code / pairing URI (no LAN code pairing).
-        cfg.port = 0;
-        cfg.enable_lan_pairing = false;
+        // The phone is a remote control: it dials out only (no listeners, no mDNS, no
+        // advertised routes), pairs by QR code / pairing URI, sends one heartbeat every 20 s
+        // that desktops answer instead of pinging, and probes routes only when woken.
+        cfg.apply_mobile_profile();
 
         // Start PeerNode on the client's dedicated background runtime so Client::new
         // works safely both from synchronous FFI threads and from inside a Tokio runtime.
@@ -185,7 +187,9 @@ impl ClientPeerMesh {
             });
         }
 
-        // Periodic presence heartbeat for connected peers.
+        // Keep connected peers' presence fresh (it expires after 45 s) while someone can see
+        // it: in the background or while paused this re-derived the workspace for no one,
+        // and `resume` refreshes it at once.
         {
             let mesh_hb = mesh.clone();
             let stop = mesh.stop.child_token();
@@ -196,7 +200,9 @@ impl ClientPeerMesh {
                     tokio::select! {
                         _ = stop.cancelled() => break,
                         _ = tick.tick() => {
-                            mesh_hb.refresh_presence();
+                            if mesh_hb.presence_visible() {
+                                mesh_hb.refresh_presence();
+                            }
                         }
                     }
                 }
@@ -227,6 +233,31 @@ impl ClientPeerMesh {
 
     pub(crate) fn kick(&self) {
         self.node.notify_network_changed();
+    }
+
+    /// Background: close every link and stop dialing until [`resume`](Self::resume).
+    pub(crate) fn pause(&self) {
+        self.node.pause();
+    }
+
+    /// Foreground: redial everything after a pause; otherwise make live links prove they're
+    /// alive (a link iOS froze in the background is dropped within 3 s and redialed) and
+    /// retry offline peers. Presence is refreshed right away either way.
+    pub(crate) fn resume(&self) {
+        self.node.resume();
+        self.refresh_presence();
+    }
+
+    pub(crate) fn set_path_online(&self, online: bool) {
+        self.node.set_path_online(online);
+    }
+
+    fn presence_visible(&self) -> bool {
+        !self.node.is_paused()
+            && self
+                .weak_inner
+                .upgrade()
+                .is_some_and(|inner| inner.is_foreground())
     }
 
     pub(crate) fn warm_peer(&self, device_id: &str) {
@@ -280,6 +311,7 @@ impl ClientPeerMesh {
         self.node.shutdown();
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn register_doc(
         self: &Arc<Self>,
         host_device: String,
@@ -289,6 +321,7 @@ impl ClientPeerMesh {
         on_applied: Arc<dyn Fn() + Send + Sync>,
         on_rebased: Arc<dyn Fn(Arc<SessionDoc>) + Send + Sync>,
         on_status: Arc<dyn Fn() + Send + Sync>,
+        sync: Arc<DocSync>,
     ) {
         {
             let mut map = lock(&self.registered_docs);
@@ -301,14 +334,33 @@ impl ClientPeerMesh {
                     on_applied,
                     on_rebased,
                     on_status,
+                    sync,
                 },
             );
         }
+        // A stream still running belongs to an earlier registration (its doc,
+        // persister and callbacks): replace it, or the new doc never syncs.
+        self.cancel_doc_streams(&chat_id);
         self.ensure_doc_sync(&host_device, &chat_id);
     }
 
     pub(crate) fn unregister_doc(&self, chat_id: &str) {
         lock(&self.registered_docs).remove(chat_id);
+        self.cancel_doc_streams(chat_id);
+    }
+
+    /// Restart a registered doc's stream: the new handshake returns the
+    /// host's version vector, which confirms (or re-sends) local writes.
+    pub(crate) fn resync_doc(self: &Arc<Self>, chat_id: &str) {
+        let host = lock(&self.registered_docs)
+            .get(chat_id)
+            .map(|d| d.host_device.clone());
+        let Some(host) = host else { return };
+        self.cancel_doc_streams(chat_id);
+        self.ensure_doc_sync(&host, chat_id);
+    }
+
+    fn cancel_doc_streams(&self, chat_id: &str) {
         let mut streams = lock(&self.doc_streams);
         let keys: Vec<(String, String)> = streams
             .keys()
@@ -322,19 +374,26 @@ impl ClientPeerMesh {
         }
     }
 
-    pub(crate) fn mark_doc_dirty(&self, chat_id: &str, urgent: bool) {
-        if let Some(reg) = lock(&self.registered_docs).get(chat_id) {
-            reg.persister.dirty(urgent);
-        }
+    #[cfg(test)]
+    pub(crate) fn registered_doc_count(&self) -> usize {
+        lock(&self.registered_docs).len()
     }
 
-    pub(crate) fn flush_doc(&self, chat_id: &str) {
-        let persister = lock(&self.registered_docs)
-            .get(chat_id)
-            .map(|r| r.persister.clone());
-        if let Some(persister) = persister {
-            persister.flush();
-        }
+    /// Stand in for a doc stream that is still running.
+    #[cfg(test)]
+    pub(crate) fn fake_doc_stream(&self, host_device: &str, chat_id: &str) -> CancellationToken {
+        let token = self.stop.child_token();
+        let id = self.stream_gen.fetch_add(1, Ordering::Relaxed);
+        lock(&self.doc_streams).insert(
+            (host_device.to_owned(), chat_id.to_owned()),
+            (id, token.clone()),
+        );
+        token
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_doc_registered(&self, chat_id: &str) -> bool {
+        lock(&self.registered_docs).contains_key(chat_id)
     }
 
     pub(crate) fn ensure_doc_sync(self: &Arc<Self>, host_device: &str, chat_id: &str) {
@@ -707,10 +766,11 @@ impl ClientPeerMesh {
                     d.on_applied.clone(),
                     d.on_rebased.clone(),
                     d.on_status.clone(),
+                    d.sync.clone(),
                 )
             })
         };
-        let Some((mut doc, persister, on_applied, on_rebased, on_status)) = reg else {
+        let Some((mut doc, persister, on_applied, on_rebased, on_status, sync)) = reg else {
             return;
         };
 
@@ -784,6 +844,7 @@ impl ClientPeerMesh {
                             let Ok(vv) = loro::VersionVector::decode(&bytes[1..]) else {
                                 break;
                             };
+                            sync.confirm(&vv);
                             match peer_vv.as_mut() {
                                 Some(existing) => existing.merge(&vv),
                                 None => peer_vv = Some(vv),
@@ -804,6 +865,7 @@ impl ClientPeerMesh {
                             let Ok(sender_vv) = loro::VersionVector::decode(&bytes[5..5 + vv_len]) else {
                                 break;
                             };
+                            sync.confirm(&sender_vv);
                             match peer_vv.as_mut() {
                                 Some(existing) => existing.merge(&sender_vv),
                                 None => peer_vv = Some(sender_vv),

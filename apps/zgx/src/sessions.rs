@@ -1090,6 +1090,7 @@ impl Sessions {
                     ("repository", p["repositoryId"].as_str().filter(|r| !r.is_empty()).map_or(Value::Nil, Value::from)),
                     ("created", p["createdAt"].as_str().and_then(unix_seconds).map_or(Value::Nil, |at| Value::from(at as f64))),
                     ("icon", project_icon(&p["icon"])),
+                    ("kind", Value::from(if p["kind"].as_str() == Some("bot") { "bot" } else { "folder" })),
                 ]))
             })
             .collect();

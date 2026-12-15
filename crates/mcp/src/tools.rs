@@ -18,6 +18,7 @@ mod commands;
 mod delegation;
 mod mcp_servers;
 mod plugins;
+mod projects;
 mod themes;
 pub use plugins::ListedTool;
 pub(crate) use plugins::is_plugin_tool_name;
@@ -135,7 +136,7 @@ fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "list_projects",
-            description: "Projects: folders on specific devices. Filter by device (id or name); omit for all projects. Use ids when names or paths repeat.",
+            description: "Projects on specific devices. `kind` is folder (a folder the person picked) or bot (a project Zeronium keeps, set up through instructions, knowledge, memory, skills and MCP servers: get_project). Filter by device (id or name); omit for all projects. Use ids when names or paths repeat.",
             input_schema: json!({ "type": "object", "properties": { "device": device_schema() } }),
         },
         ToolDef {
@@ -402,6 +403,7 @@ fn catalog() -> Vec<ToolDef> {
     tools.extend(themes::catalog());
     tools.extend(commands::catalog());
     tools.extend(mcp_servers::catalog());
+    tools.extend(projects::catalog());
     tools
 }
 
@@ -1165,9 +1167,10 @@ impl Tools {
     }
 
     pub fn external_server_names(&self) -> Vec<String> {
+        let chat_id = self.zeronium.origin().chat_id.clone();
         self.pool
             .as_ref()
-            .map(|p| p.ready_server_names())
+            .map(|p| p.ready_server_names_for(chat_id.as_deref()))
             .unwrap_or_default()
     }
 
@@ -1333,6 +1336,9 @@ impl Tools {
             }
             tool if mcp_servers::NAMES.contains(&tool) => {
                 return self.mcp_servers(tool, args).await;
+            }
+            tool if projects::NAMES.contains(&tool) => {
+                return self.projects(tool, args).await;
             }
             plugin if is_plugin_tool_name(plugin) => {
                 return self.call_plugin_tool(plugin, args).await;
@@ -1621,6 +1627,7 @@ impl Tools {
                 "deviceId": s.device_id,
                 "deviceName": device_name(&s.device_id),
                 "git": s.git_detected,
+                "kind": s.kind.as_str(),
             })).collect::<Vec<_>>()
         }))
     }

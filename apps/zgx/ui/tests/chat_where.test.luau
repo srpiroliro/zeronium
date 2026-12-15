@@ -21,16 +21,29 @@ local function home(app: any)
 	settle(app)
 end
 
+local function close(app: any)
+	app:key("Escape")
+	app:key("Escape")
+	settle(app)
+end
+
+-- The branch chip's menu: the checkout, then the branches.
 local function panel(app: any)
-	if not showing(app, 'role:menuitem "Device"') then
+	if not showing(app, 'role:textbox "Search branches…"') then
 		app:click('role:button "Branch"')
 		settle(app)
 	end
 end
 
+-- A new chat's device and project are chips of their own; the checkout is a row of the branch's menu.
 local function pick_in(app: any, row: string, option: string)
-	panel(app)
-	app:click(`role:menuitem "{row}"`)
+	if row == "Checkout" then
+		panel(app)
+		app:click('role:menuitem "Checkout"')
+	else
+		close(app)
+		app:click(`role:button "{row}"`)
+	end
 	settle(app)
 	app:click(`role:option ~"{option}"`)
 	settle(app)
@@ -38,31 +51,24 @@ end
 
 local function chosen(app: any, row: string): string
 	rested(app)
-	local words = {}
-	for line in app:tree(`role:menuitem "{row}"`):gmatch("[^\n]+") do
-		local t = line:match('text "([^"]*)"')
-		if t then
-			table.insert(words, t)
-		end
-	end
-	return table.concat(words, " ")
+	return app:text(if row == "Device" then "#composer-pick-device[1]" else "#composer-pick-project[1]")
 end
 
 local function chip(app: any): string
 	rested(app)
-	if app:has('role:button "Branch" >> #composer-place-branch') then
-		return app:text('role:button "Branch" >> #composer-place-branch[1]')
-	end
-	return app:text('role:button "Branch" >> #composer-place-project[1]')
+	return app:text('role:button "Branch" >> #composer-place-branch[1]')
 end
 
 local function send(app: any, words: string)
-	app:key("Escape")
-	app:key("Escape")
-	settle(app)
+	close(app)
 	app:type('role:textbox "Message"', words)
 	app:key("Enter")
 	settle(app)
+end
+
+local function left(app: any, sel: string): number
+	local first = string.match(app:tree(sel), "[^\n]+") or ""
+	return tonumber(string.match(first, " (%-?%d+),%-?%d+ ")) or 0
 end
 
 test("a new chat names the project's current branch, read from git where it is", function()
@@ -87,13 +93,11 @@ test("another device brings its projects and their branches", function()
 	expect(chosen(app, "Project")).to_contain("Borealis")
 	expect(app:state("calls")).to_contain("refs:/srv/borealis:box")
 	expect(chip(app)).to_be("trunk")
-	panel(app)
-	app:click('role:menuitem "Project"')
+	app:click('role:button "Project"')
 	settle(app)
 	expect(app:has('role:option ~"Borealis"')).to_be(true)
 	expect(app:has('role:option ~"Atlas"')).to_be(false)
-	app:key("Escape")
-	settle(app)
+	close(app)
 	pick_in(app, "Device", "MacBook Pro")
 	expect(chosen(app, "Project")).to_contain("Atlas")
 	expect(chip(app)).to_be("main")
@@ -102,8 +106,7 @@ end)
 test("a device out of reach shows why, and can't be picked", function()
 	local app = mount("chat_fixture.luau")
 	home(app)
-	panel(app)
-	app:click('role:menuitem "Device"')
+	app:click('role:button "Device"')
 	settle(app)
 	expect(app:has('role:option ~"Old laptop" >> ~"Offline · last seen"')).to_be(true)
 	app:click('role:option ~"Old laptop"')
@@ -142,9 +145,8 @@ test("a folder with no git runs in place, though a worktree was picked", functio
 	home(app)
 	pick_in(app, "Checkout", "Worktree An isolated")
 	pick_in(app, "Project", "Notes")
-	expect(showing(app, 'role:menuitem "Checkout"')).to_be(false)
-	expect(app:has("#composer-place-lead >> .place-lead-folder")).to_be(true)
-	expect(app:has("#composer-place-lead >> .place-lead-worktree")).to_be(false)
+	rested(app)
+	expect(showing(app, 'role:button "Branch"')).to_be(false)
 	send(app, "Tidy the notes")
 	local calls = app:state("calls")
 	expect(calls).to_contain("made:notes|-|-|/tmp/notes")
@@ -192,42 +194,44 @@ end)
 test("no project: made on the device chosen, no ref", function()
 	local app = mount("chat_fixture.luau")
 	home(app)
-	panel(app)
-	app:click('role:menuitem "Project"')
+	app:click('role:button "Project"')
 	settle(app)
 	app:click('~"Don\'t work in a project"')
 	settle(app)
-	expect(chip(app)).to_contain("No project")
+	expect(chosen(app, "Project")).to_contain("No project")
+	expect(showing(app, 'role:button "Branch"')).to_be(false)
 	send(app, "Just a question")
 	local calls = app:state("calls")
 	expect(calls).to_contain("made:-|mac|-|-")
 	expect(calls).to_contain("run:-|local|-")
 end)
 
-test("picking a device leaves the panel open, on to its project", function()
+test("a new chat picks its device and project on chips of their own, not in the branch's menu", function()
 	local app = mount("chat_fixture.luau")
 	home(app)
-	pick_in(app, "Device", "Build box")
-	expect(chosen(app, "Device")).to_contain("Build box")
-	expect(showing(app, 'role:menuitem "Device"')).to_be(true)
-	expect(showing(app, 'role:menuitem "Project"')).to_be(true)
-	expect(showing(app, 'role:option ~"Build box"')).to_be(false)
-	app:click('role:menuitem "Project"')
+	expect(showing(app, 'role:button "Device"')).to_be(true)
+	expect(showing(app, 'role:button "Project"')).to_be(true)
+	panel(app)
+	expect(showing(app, 'role:menuitem "Checkout"')).to_be(true)
+	expect(showing(app, 'role:menuitem "Device"')).to_be(false)
+	expect(showing(app, 'role:menuitem "Project"')).to_be(false)
+	expect(app:has('~"Don\'t work in a project"')).to_be(false)
+	close(app)
+	app:click('role:button "Project"')
 	settle(app)
-	expect(showing(app, 'role:menuitem "Project"')).to_be(true)
+	expect(app:has('~"New project"')).to_be(true)
+	expect(app:has('role:textbox "Search projects…"')).to_be(true)
 end)
 
-test("the device comes first: on top of the panel, and first on the chip", function()
+test("the device comes first: device, then project, then branch", function()
 	local app = mount("chat_fixture.luau")
 	home(app)
-	expect(app:text("#composer-place-device[1]")).to_contain("MacBook Pro")
-	panel(app)
-	local function top(sel: string): number
-		local first = string.match(app:tree(sel), "[^\n]+") or ""
-		return tonumber(string.match(first, " %-?%d+,(%-?%d+) ")) or 0
-	end
-	expect(top('role:menuitem "Device"') < top('role:menuitem "Project"')).to_be(true)
+	expect(chosen(app, "Device")).to_contain("MacBook Pro")
+	local device, project, branch = left(app, 'role:button "Device"'), left(app, 'role:button "Project"'), left(app, 'role:button "Branch"')
+	expect(device < project).to_be(true)
+	expect(project < branch).to_be(true)
 	pick_in(app, "Device", "Build box")
-	app:wait('#composer-place-device >> ~"Build"', { timeout_ms = 2000 })
-	expect(string.find(app:tree("#composer-place-device[1]"), "Build", 1, true) ~= nil).to_be(true)
+	app:wait('#composer-pick-device >> ~"Build"', { timeout_ms = 2000 })
+	expect(string.find(app:tree("#composer-pick-device[1]"), "Build", 1, true) ~= nil).to_be(true)
+	expect(showing(app, 'role:option ~"Build box"')).to_be(false)
 end)

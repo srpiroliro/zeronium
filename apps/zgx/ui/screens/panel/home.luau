@@ -14,6 +14,7 @@ local Dock = require("@app/screens/chat/dock")
 local api = require("@app/screens/panel/home_api")
 local Previews = require("@app/screens/panel/previews")
 local lanes_seen = require("@app/screens/panel/lanes_seen")
+local Bot = require("@app/screens/panel/bot")
 
 local M = {}
 
@@ -1084,8 +1085,28 @@ end
 
 type Choice = { id: string, icon: Icon.Name, label: string, key: string, run: () -> () }
 
+-- A bot project's page, built once its project is known (screens/panel/bot).
+local BotHost = ui.component(function(props: { project: () -> sessions.Project? }): Node
+	local project = props.project()
+	if not project then
+		return ui.div {}
+	end
+	return Bot.Page { project = project }
+end)
+
 M.Page = ui.component(function(props: Props): Node
 	local sid = props.session
+	-- A bot project's panel is its setup, not files, changes and terminals.
+	local function bot_project(): sessions.Project?
+		local p: sessions.Project? = nil
+		if sid then
+			local c = chat_of(sid)
+			p = if c then project_of(c.project) else nil
+		elseif string.sub(props.key, 1, 8) == "project:" then
+			p = project_of(string.sub(props.key, 9))
+		end
+		return if Bot.is_bot(p) then p else nil
+	end
 	local choices: { Choice } = {
 		{ id = "panel-open-browser", icon = "global", label = "panel.empty.browser", key = "B", run = function()
 			props.open_kind("browser")
@@ -1117,7 +1138,9 @@ M.Page = ui.component(function(props: Props): Node
 	end
 	local mine: Live = {
 		letters = letters,
-		showing = props.showing,
+		showing = function(): boolean
+			return props.showing() and bot_project() == nil
+		end,
 		pass = function(letter: string)
 			passed:set({ key = letter, n = passed:peek().n + 1 })
 		end,
@@ -1161,7 +1184,30 @@ M.Page = ui.component(function(props: Props): Node
 		local spare = room:get() - (block.height or 0)
 		return ui.raw(math.clamp(2 * lift, 0, math.max(spare, 0)), "the composer's lift, as room under the block")
 	end
-	return ui.scroll {
+	local bot_view = ui.scroll {
+		id = "panel-bot",
+		role = "group",
+		label = locale.t("bots.page.label"),
+		w_full = true,
+		grow = 1,
+		min_h = 0,
+		overscroll = "contain",
+		fade = { 24, 24 },
+		fade_overflow = true,
+		ui.column {
+			w_full = true,
+			items = "center",
+			ui.column {
+				w_full = true,
+				max_w = ui.theme.get("zeronium.form.list") :: number?,
+				px = "$space.4",
+				pt = ui.raw((props.above or 0) + 16, "under the panel's tab band"),
+				pb = "$space.6",
+				BotHost { project = bot_project },
+			},
+		},
+	}
+	local home_view = ui.scroll {
 		ref = view,
 		id = "panel-empty",
 		role = "group",
@@ -1198,6 +1244,9 @@ M.Page = ui.component(function(props: Props): Node
 			},
 		},
 	}
+	return ui.switch(function(): string
+		return if bot_project() then "bot" else "home"
+	end, { bot = bot_view, home = home_view })
 end)
 
 return M

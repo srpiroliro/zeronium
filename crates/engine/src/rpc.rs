@@ -1,4 +1,5 @@
 mod agent_gate;
+mod bot_projects;
 mod device_stats;
 mod remote_plugins;
 mod voice_chat;
@@ -888,6 +889,7 @@ pub struct EngineRpc {
     viewport_focus: crate::desktop_notify::ViewportFocus,
     plugins: Option<crate::plugins::Plugins>,
     mcp_servers: Option<std::sync::Arc<crate::mcp_servers::McpServers>>,
+    bot_projects: Option<crate::bot_projects::BotProjects>,
     engine_info: EngineInfo,
 }
 
@@ -948,8 +950,14 @@ impl EngineRpc {
             viewport_focus: Default::default(),
             plugins: None,
             mcp_servers: None,
+            bot_projects: None,
             engine_info,
         }
+    }
+
+    pub fn with_bot_projects(mut self, bot_projects: crate::bot_projects::BotProjects) -> Self {
+        self.bot_projects = Some(bot_projects);
+        self
     }
 
     pub fn with_plugins(mut self, plugins: crate::plugins::Plugins) -> Self {
@@ -1681,7 +1689,11 @@ impl EngineRpc {
                 }
             }
             MutateParams::DeleteSpace { space_id } => {
+                let space = self.workspace.space(&space_id).ok().flatten();
                 let deleted = self.workspace.delete_space(&space_id).map_err(failed)?;
+                if let (Some(bots), Some(space)) = (self.bot_projects.clone(), space) {
+                    tokio::task::spawn_blocking(move || bots.forget(&space));
+                }
                 let sessions = self.sessions.clone();
                 let doc_host = self.doc_host.clone();
                 let chat_ids = deleted.chat_ids;
@@ -2105,6 +2117,11 @@ fn forwardable(method: &str) -> bool {
             | methods::UPSERT_PROJECT_ACTION
             | methods::DELETE_PROJECT_ACTION
             | methods::RUN_PROJECT_ACTION
+            | methods::CREATE_BOT_PROJECT
+            | methods::GET_PROJECT_PROFILE
+            | methods::UPDATE_PROJECT_PROFILE
+            | methods::LIST_SKILL_LIBRARY
+            | methods::UPDATE_SKILL_LIBRARY
             | methods::STOP_BACKGROUND_TASK
             | methods::READ_BACKGROUND_TASK_OUTPUT
             | methods::STOP_WAITING
@@ -2743,6 +2760,9 @@ impl RpcService for EngineRpc {
                 return Err(RpcError::Failed("MCP servers aren't available here".into()));
             };
             return Box::pin(async move { mcp_servers.handle_rpc(method, params).await }).await;
+        }
+        if bot_projects::handles(method) {
+            return Box::pin(self.bot_project_rpc(method, params)).await;
         }
         if crate::acp_registry::handles(method) {
             return Box::pin(crate::acp_registry::dispatch(

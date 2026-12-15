@@ -68,6 +68,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     @MainActor private func showOnboardingIfNeeded(animated: Bool = true) {
         let args = ProcessInfo.processInfo.arguments
         let forced = args.firstIndex(of: "-onboarding")
+        // The transcript lab is a developer harness, not the app: never cover it.
+        guard !args.contains("-lab") else { return }
         guard app.isSignedIn, forced != nil || OnboardingViewController.shouldShow(for: app) else { return }
         var step = OnboardingViewController.Step.appearance
         if let i = forced, i + 1 < args.count {
@@ -144,6 +146,14 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             }
         }
         return true
+    }
+
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        PowerPolicy.shared.setActive(true)
+    }
+
+    func sceneWillResignActive(_ scene: UIScene) {
+        PowerPolicy.shared.setActive(false)
     }
 
     func sceneDidEnterBackground(_ scene: UIScene) {

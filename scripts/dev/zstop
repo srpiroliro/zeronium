@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# zstop  — stop dev engines started from this checkout.
+source "$(dirname "$(readlink -f "$0")")/_lib.sh"
+
+if [ -z "$(checkout_engines)" ]; then
+  say "no dev engine running"
+else
+  stop_engines
+  say "stopped"
+fi

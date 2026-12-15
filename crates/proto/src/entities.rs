@@ -101,6 +101,45 @@ pub struct Space {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<SpaceIcon>,
     pub created_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "SpaceKind::is_folder")]
+    pub kind: SpaceKind,
+}
+
+/// What a project is. `Folder` is a folder the person picked (code, notes, anything).
+/// `Bot` is a project Zeronium made and keeps for them: its folder is hidden, and
+/// it is set up through its instructions, knowledge, memory, skills and MCP servers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SpaceKind {
+    Bot,
+    /// Last, so that a kind this build doesn't know reads as a plain folder.
+    #[default]
+    #[serde(other)]
+    Folder,
+}
+
+impl SpaceKind {
+    pub fn is_folder(&self) -> bool {
+        matches!(self, SpaceKind::Folder)
+    }
+
+    pub fn is_bot(&self) -> bool {
+        matches!(self, SpaceKind::Bot)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SpaceKind::Folder => "folder",
+            SpaceKind::Bot => "bot",
+        }
+    }
+
+    pub fn parse(value: &str) -> SpaceKind {
+        match value {
+            "bot" => SpaceKind::Bot,
+            _ => SpaceKind::Folder,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

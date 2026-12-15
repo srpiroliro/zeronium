@@ -84,6 +84,45 @@ fn a_damaged_page_is_found_and_the_rest_is_kept() {
 }
 
 #[test]
+fn a_deferring_client_checks_only_after_a_run_that_did_not_end_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    store_with_data(dir.path());
+    let store = DocsStore::open_deferring_check(dir.path()).unwrap();
+    assert!(!store.previous_run_unclean(), "no deferring client ran before");
+    drop(store);
+    let store = DocsStore::open_deferring_check(dir.path()).unwrap();
+    assert!(store.previous_run_unclean(), "killed while active");
+    store.mark_clean();
+    drop(store);
+    let store = DocsStore::open_deferring_check(dir.path()).unwrap();
+    assert!(!store.previous_run_unclean(), "suspended after saving everything");
+    store.mark_clean();
+    store.mark_running();
+    drop(store);
+    let store = DocsStore::open_deferring_check(dir.path()).unwrap();
+    assert!(store.previous_run_unclean(), "active again, then killed");
+    assert_eq!(store.load_snapshot("chat-3").unwrap(), Some(vec![3u8; 300]));
+}
+
+#[test]
+fn damage_found_by_the_deferred_check_is_rebuilt_on_the_next_open() {
+    let dir = tempfile::tempdir().unwrap();
+    store_with_data(dir.path());
+    let path = dir.path().join("docs.sqlite3");
+    smash_page(&path, pages(&path) - 5);
+
+    let store = DocsStore::open_deferring_check(dir.path()).unwrap();
+    assert!(store.recovery().is_none(), "nothing scanned the file at open");
+    assert!(store.background_check().is_some(), "the deferred check finds it");
+    assert!(zeronium_sync::store_check_marker(&path).exists());
+    drop(store);
+
+    let store = DocsStore::open_deferring_check(dir.path()).unwrap();
+    assert!(store.recovery().is_some(), "an asked-for check runs even when deferring");
+    assert_eq!(store.load_snapshot("chat-1").unwrap(), Some(vec![1u8; 300]));
+}
+
+#[test]
 fn a_file_that_isnt_a_database_any_more_starts_fresh() {
     let dir = tempfile::tempdir().unwrap();
     store_with_data(dir.path());

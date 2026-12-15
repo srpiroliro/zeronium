@@ -2337,6 +2337,9 @@ fn entry_from_json(v: serde_json::Value) -> Result<SessionMessageEntry, DocError
         #[serde(default)]
         duration_ms: Option<i64>,
     }
+    // Deserialize from a borrow: `v` is only needed again to salvage a
+    // malformed entry, and cloning it first copied every streaming entry
+    // (up to 256 KB) once more per refresh.
     match RawEntry::deserialize(&v) {
         Ok(raw) => Ok(SessionMessageEntry {
             id: raw.id,

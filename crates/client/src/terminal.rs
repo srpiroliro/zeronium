@@ -34,6 +34,15 @@ pub enum TerminalUpdate {
 
 pub trait TerminalSink: Send + Sync {
     fn update(&self, update: TerminalUpdate);
+
+    /// Output numbered by the host (`seq` grows by one per chunk). A sink
+    /// that keeps its screen while unattached overrides this to remember the
+    /// last chunk it applied, so it can attach again after it (see
+    /// [`Client::attach_terminal`]'s `after_seq`) without replaying the rest.
+    fn output(&self, seq: u64, bytes: Vec<u8>) {
+        let _ = seq;
+        self.update(TerminalUpdate::Output(bytes));
+    }
 }
 
 struct ClientRelay(Weak<ClientInner>);
@@ -297,7 +306,7 @@ async fn follow(
                                         continue;
                                     }
                                     last_seq = seq;
-                                    sink.update(TerminalUpdate::Output(bytes));
+                                    sink.output(seq, bytes);
                                 }
                                 RawTerminalEvent::Exit { exit_code, signal, .. } => {
                                     sink.update(TerminalUpdate::Exited {
@@ -326,7 +335,9 @@ async fn follow(
         });
         tokio::select! {
             _ = cancel.cancelled() => return,
-            _ = tokio::time::sleep(backoff) => backoff = (backoff * 2).min(Duration::from_secs(5)),
+            _ = tokio::time::sleep(backoff) => {
+                backoff = (backoff * 2).min(crate::energy::pick(Duration::from_secs(5), Duration::from_secs(30)));
+            }
             _ = wake.notified() => backoff = Duration::from_millis(400),
         }
     }

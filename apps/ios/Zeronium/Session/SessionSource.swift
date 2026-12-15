@@ -74,6 +74,8 @@ protocol SessionSource: AnyObject {
     var onChange: (() -> Void)? { get set }
     func attach(_ engine: TranscriptView)
     func detach()
+    /// Covered by another screen; `reattach` resumes.
+    func pause()
     func reattach()
     @discardableResult
     func send(text: String, images: [StagedImage], mode: DeliveryMode) -> Bool
@@ -89,6 +91,10 @@ protocol SessionSource: AnyObject {
     func loadImage(_ reference: String, into view: UIImageView)
     func image(_ reference: String) async -> UIImage?
     func searchFiles(_ query: String) async -> [FileMatch]
+}
+
+extension SessionSource {
+    func pause() {}
 }
 
 enum QueueAction {

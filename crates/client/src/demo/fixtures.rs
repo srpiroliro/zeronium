@@ -383,6 +383,7 @@ pub(crate) fn spaces(now: i64) -> Vec<Space> {
             github_repo: None,
             icon: None,
             created_at: ms(now - ago),
+            kind: Default::default(),
         };
     let zeronium = |mut space: Space| {
         space.repository_id = Some("github.com/srpiroliro/zeronium".into());

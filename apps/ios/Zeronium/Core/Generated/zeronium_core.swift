@@ -1130,6 +1130,13 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     
     func sessionRow(chatId: String)  -> SessionRow?
     
+    /**
+     * Low Power Mode, a hot device or an inactive app: every rate the core
+     * picks (transcript refresh, layout passes, visual frames, disk writes)
+     * drops to its saving value until this is turned off again.
+     */
+    func setEnergySaver(on: Bool) 
+    
     func setNetworkOnline(online: Bool) 
     
     func setSectionCollapsed(sectionId: String, collapsed: Bool) throws 
@@ -1182,6 +1189,10 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     
     func startVoice(hostDeviceId: String, voice: String?, media: VoiceMediaListener, listener: VoiceSessionListener)  -> VoiceCall
     
+    /**
+     * Attaches a terminal's view. One detached a little while ago comes
+     * back with its screen and only fetches the output it missed.
+     */
     func attachTerminal(terminal: TerminalRef, cols: UInt16, rows: UInt16, listener: TerminalListener)  -> TerminalSession
     
     func openTerminal(chatId: String, cols: UInt16, rows: UInt16, listener: TerminalListener) async throws  -> TerminalSession
@@ -1872,6 +1883,20 @@ open func sessionRow(chatId: String) -> SessionRow?  {
 })
 }
     
+    /**
+     * Low Power Mode, a hot device or an inactive app: every rate the core
+     * picks (transcript refresh, layout passes, visual frames, disk writes)
+     * drops to its saving value until this is turned off again.
+     */
+open func setEnergySaver(on: Bool)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeronium_mobile_fn_method_coreclient_set_energy_saver(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(on),uniffiCallStatus
+    )
+}
+}
+    
 open func setNetworkOnline(online: Bool)  {try! rustCall() {
         uniffiCallStatus in
     uniffi_zeronium_mobile_fn_method_coreclient_set_network_online(
@@ -2198,6 +2223,10 @@ open func startVoice(hostDeviceId: String, voice: String?, media: VoiceMediaList
 })
 }
     
+    /**
+     * Attaches a terminal's view. One detached a little while ago comes
+     * back with its screen and only fetches the output it missed.
+     */
 open func attachTerminal(terminal: TerminalRef, cols: UInt16, rows: UInt16, listener: TerminalListener) -> TerminalSession  {
     return try!  FfiConverterTypeTerminalSession_lift(try! rustCall() {
         uniffiCallStatus in
@@ -3792,6 +3821,12 @@ public protocol TerminalSessionProtocol: AnyObject, Sendable {
     
     func close() 
     
+    /**
+     * Lets go of the terminal's connection: nothing more arrives or gets
+     * parsed. Unless it was closed or has ended, its screen is kept for a
+     * while, so attaching it again (`attach_terminal`) only fetches what it
+     * missed.
+     */
     func detach() 
     
     func extendSelection(row: UInt16, col: UInt16) 
@@ -3911,6 +3946,12 @@ open func close()  {try! rustCall() {
 }
 }
     
+    /**
+     * Lets go of the terminal's connection: nothing more arrives or gets
+     * parsed. Unless it was closed or has ended, its screen is kept for a
+     * while, so attaching it again (`attach_terminal`) only fetches what it
+     * missed.
+     */
 open func detach()  {try! rustCall() {
         uniffiCallStatus in
     uniffi_zeronium_mobile_fn_method_terminalsession_detach(
@@ -18199,6 +18240,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeronium_mobile_checksum_method_coreclient_session_row() != 22155) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeronium_mobile_checksum_method_coreclient_set_energy_saver() != 8066) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeronium_mobile_checksum_method_coreclient_set_network_online() != 16288) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -18277,7 +18321,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeronium_mobile_checksum_method_coreclient_start_voice() != 42325) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_zeronium_mobile_checksum_method_coreclient_attach_terminal() != 9039) {
+    if (uniffi_zeronium_mobile_checksum_method_coreclient_attach_terminal() != 14892) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeronium_mobile_checksum_method_coreclient_open_terminal() != 48868) {
@@ -18484,7 +18528,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeronium_mobile_checksum_method_terminalsession_close() != 58555) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_zeronium_mobile_checksum_method_terminalsession_detach() != 21746) {
+    if (uniffi_zeronium_mobile_checksum_method_terminalsession_detach() != 61884) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeronium_mobile_checksum_method_terminalsession_extend_selection() != 1359) {

@@ -613,8 +613,28 @@ end
 
 local recent = ui.state("shell_add_project_recent", {} :: { string })
 
+-- First: a bot project, which needs no device or folder chosen.
+local function choices(): { Item }
+	local out = devices()
+	table.insert(out, 1, {
+		id = "new-bot",
+		label = locale.s("bots.new.menu"),
+		section = locale.s("bots.new.section"),
+		icon = "bot",
+		hint = locale.s("bots.new.menu_hint"),
+		keywords = "bot assistant agent",
+		run = function()
+			local new_bot: any = require("@app/screens/shell/boundary").load("@app/screens/shell/new_bot")
+			if new_bot then
+				new_bot.open()
+			end
+		end,
+	})
+	return out
+end
+
 local function root(): Page
-	return setmetatable({ id = "new-project", items = devices }, {
+	return setmetatable({ id = "new-project", items = choices }, {
 		__index = function(_, field: string): any
 			if field == "title" then
 				return locale.s("shell.add_project.title")

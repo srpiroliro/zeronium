@@ -1484,6 +1484,9 @@ impl RegistryDoc {
         if let Some(icon) = &space.icon {
             set.insert("icon".into(), json!(icon));
         }
+        if !space.kind.is_folder() {
+            set.insert("kind".into(), json!(space.kind.as_str()));
+        }
         self.write(KIND_SPACES, &space.id.clone(), OpKind::Upsert, set);
         Ok(())
     }

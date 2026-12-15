@@ -605,6 +605,7 @@ impl WorkspaceHost {
             github_repo: None,
             icon: None,
             created_at: Utc::now(),
+            kind: Default::default(),
         };
         self.mutate(|doc| doc.upsert_space(&space))?;
         Ok(space.id)
@@ -804,6 +805,25 @@ impl WorkspaceHost {
         name: Option<String>,
         git_detected: bool,
     ) -> Result<(), EngineError> {
+        self.create_space_of_kind(
+            space_id,
+            device_id,
+            path,
+            name,
+            git_detected,
+            zeronium_proto::SpaceKind::Folder,
+        )
+    }
+
+    pub fn create_space_of_kind(
+        &self,
+        space_id: &str,
+        device_id: &str,
+        path: &str,
+        name: Option<String>,
+        git_detected: bool,
+        kind: zeronium_proto::SpaceKind,
+    ) -> Result<(), EngineError> {
         let spaces = self.read(|doc| doc.read_spaces())?;
         if spaces
             .iter()
@@ -824,6 +844,7 @@ impl WorkspaceHost {
                 github_repo: None,
                 icon: None,
                 created_at: Utc::now(),
+                kind,
             })
         })?;
         Ok(())

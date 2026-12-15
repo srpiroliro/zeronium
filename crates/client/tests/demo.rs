@@ -412,6 +412,10 @@ fn new_sessions_are_born_on_chat2() {
 fn warm_sessions_are_capped_and_preload_follows_the_front_page() {
     let (client, _dir) = demo(fast());
     client.preload_sessions();
+    // Preloading loads saved copies off the caller's thread.
+    wait_for("preload", Duration::from_secs(5), || {
+        client.open_session_ids().len() == zeronium_client::PRELOAD_CAP
+    });
     let open = client.open_session_ids();
     assert_eq!(open.len(), zeronium_client::PRELOAD_CAP);
     for id in ["chat-veil", "chat-picker", "chat-tabs", "chat-errored"] {

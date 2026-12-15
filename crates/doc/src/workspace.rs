@@ -582,6 +582,8 @@ pub(crate) struct RawSpace {
     icon: Option<serde_json::Value>,
     #[serde(default)]
     created_at: i64,
+    #[serde(default)]
+    kind: Option<String>,
 }
 
 impl From<RawSpace> for Space {
@@ -602,6 +604,11 @@ impl From<RawSpace> for Space {
             repository_id: raw.repository_id,
             github_repo: raw.github_repo,
             created_at: dt(raw.created_at),
+            kind: raw
+                .kind
+                .as_deref()
+                .map(zeronium_proto::SpaceKind::parse)
+                .unwrap_or_default(),
         }
     }
 }
@@ -852,6 +859,7 @@ mod tests {
             github_repo: None,
             icon: None,
             created_at: ts(1_500),
+            kind: Default::default(),
         }
     }
 

@@ -59,6 +59,28 @@ impl EngineRpc {
             params["chatId"] = json!(chat);
             return Ok(params);
         }
+        if method == methods::UPDATE_PROJECT_PROFILE && params["op"] == "importNotes" {
+            return Err(refused(
+                "Adding files from the device to a project is the person's: write the note with write_project_note instead",
+            ));
+        }
+        if matches!(method, methods::CREATE_BOT_PROJECT | methods::UPDATE_PROJECT_PROFILE) {
+            // A project's own settings: any chat that may change files may change them.
+            // The skill library and the MCP servers themselves stay the person's
+            // (UPDATE_SKILL_LIBRARY isn't agent-allowed; servers go through
+            // request_mcp_change).
+            let chats = self.workspace.read_chats().unwrap_or_default();
+            let read_only = chat
+                .as_deref()
+                .and_then(|id| self.calling(id, &chats).ceiling)
+                .is_some_and(|(sandbox, _)| sandbox == SandboxLevel::ReadOnly);
+            if read_only {
+                return Err(refused(
+                    "A read-only chat can't change projects: ask the person to change it, or to give this chat write access",
+                ));
+            }
+            return Ok(params);
+        }
         let command = matches!(
             method,
             methods::RUN_COMMAND | methods::READ_COMMAND_OUTPUT | methods::STOP_COMMAND | methods::LIST_BACKGROUND_COMMANDS

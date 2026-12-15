@@ -23,12 +23,23 @@ final class OrbView: UIView {
         contentMode = .redraw
         isUserInteractionEnabled = false
         isAccessibilityElement = false
-        for name in [UIApplication.didEnterBackgroundNotification, UIApplication.didBecomeActiveNotification, UIAccessibility.reduceMotionStatusDidChangeNotification] {
-            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                self?.syncLink()
+        for name in [UIApplication.didEnterBackgroundNotification, UIApplication.didBecomeActiveNotification, PowerPolicy.changed] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                OrbView.resync()
             })
         }
+        Self.all.add(self)
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: OrbView, _) in self.setNeedsDisplay() }
+    }
+
+    /// Every orb; only the largest one on screen animates (a minimized call
+    /// shows a bar orb and a nav-bar orb at once), the others hold a still.
+    private static let all = NSHashTable<OrbView>.weakObjects()
+
+    private static func resync() {
+        let shown = all.allObjects.filter { $0.window != nil && !$0.isHidden }
+        let lead = shown.max { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }
+        for orb in all.allObjects { orb.applyLink(orb === lead && orb.shouldAnimate) }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -42,23 +53,34 @@ final class OrbView: UIView {
         renderer.setAudioLevels(microphone: microphone, speaker: speaker)
     }
 
-    override var isHidden: Bool { didSet { syncLink() } }
+    override var isHidden: Bool { didSet { if isHidden != oldValue { Self.resync() } } }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        syncLink()
+        Self.resync()
     }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if bounds.size != laidOutSize {
+            laidOutSize = bounds.size
+            Self.resync()
+        }
+    }
+
+    private var laidOutSize = CGSize.zero
+
+    /// Still under Reduce Motion, Low Power Mode, heat, or an inactive app.
     private var shouldAnimate: Bool {
-        window != nil && !isHidden && !UIAccessibility.isReduceMotionEnabled
+        window != nil && !isHidden && !PowerPolicy.calmNow
             && UIApplication.shared.applicationState != .background
     }
 
-    private func syncLink() {
-        if shouldAnimate {
+    private func applyLink(_ on: Bool) {
+        if on {
             guard link == nil else { return }
             let link = CADisplayLink(target: DisplayLinkProxy(self), selector: #selector(DisplayLinkProxy.tick))
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 30, preferred: 30)
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 20, preferred: 20)
             link.add(to: .main, forMode: .common)
             self.link = link
             redraw(animating: true)

@@ -75,7 +75,7 @@ final class RowModel: @unchecked Sendable {
     private func drawRunFlipped(_ i: Int, _ line: CTLine, in ctx: CGContext, hairline: CGFloat, lastColor: inout ColorRole?) {
         let run = display.runs[i]
         if lastColor != run.color {
-            ctx.setFillColor(Palette.color(run.color).cgColor)
+            ctx.setFillColor(Palette.cgColor(run.color))
             lastColor = run.color
         }
         ctx.textPosition = CGPoint(x: CGFloat(run.x), y: -CGFloat(run.baseline))
@@ -105,7 +105,7 @@ final class RowModel: @unchecked Sendable {
             let scale = CGFloat(batchSize) / Fonts.mathReferenceSize
             if scale > 0 {
                 ctx.saveGState()
-                ctx.setFillColor(Palette.color(batchColor).cgColor)
+                ctx.setFillColor(Palette.cgColor(batchColor))
                 ctx.scaleBy(x: scale, y: -scale)
                 ctx.textMatrix = .identity
                 ctx.textPosition = .zero
@@ -229,7 +229,7 @@ final class RowModel: @unchecked Sendable {
                 {
                     continue
                 }
-                let color = Palette.color(b.color).cgColor
+                let color = Palette.cgColor(b.color)
                 switch b.style {
                 case .fill:
                     let path = CGPath(roundedRect: rect, cornerWidth: CGFloat(b.radius), cornerHeight: CGFloat(b.radius), transform: nil)

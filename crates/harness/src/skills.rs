@@ -302,6 +302,12 @@ fn scan_root(
     Ok(())
 }
 
+/// A `SKILL.md` read the way discovery reads it (its front matter's name and
+/// description), or `None` when it isn't a skill discovery would list.
+pub fn read_skill_file(path: &Path) -> Option<Skill> {
+    read_skill(path).ok().flatten()
+}
+
 fn read_skill(path: &Path) -> Result<Option<Skill>, HarnessError> {
     use std::io::Read;
     if !std::fs::metadata(path)?.is_file() {

@@ -674,6 +674,197 @@ fn bench_layout_passes() {
     );
 }
 
+fn streaming_entry(id: &str, parts: Vec<MessagePart>, streaming: bool) -> Arc<SessionMessageEntry> {
+    Arc::new(SessionMessageEntry {
+        id: id.into(),
+        role: MessageRole::Assistant,
+        parts,
+        created_at: 0,
+        device_id: String::new(),
+        status: Some(if streaming { MessageStatus::Streaming } else { MessageStatus::Complete }),
+        continuation_of: None,
+        duration_ms: None,
+    })
+}
+
+fn live_input(entry: Arc<SessionMessageEntry>, streaming: bool) -> TranscriptInput {
+    TranscriptInput { entries: vec![entry], pending: vec![], working: streaming, working_since_ms: None, streaming, workspace: None }
+}
+
+#[test]
+fn rows_a_delta_didnt_touch_keep_their_version() {
+    let mut w = worker(390.0);
+    let tools: Vec<MessagePart> = (0..3).map(|i| bench_tool(&format!("t{i}"), &format!("/repo/f{i}.rs"))).collect();
+    let error = MessagePart::Error { id: "e".into(), message: "The model is overloaded.".into() };
+    let mut parts = tools.clone();
+    parts.push(error.clone());
+    parts.push(MessagePart::Text { id: "x".into(), text: "First paragraph.\n\nSecond".into() });
+    w.input = live_input(streaming_entry("a", parts.clone(), true), true);
+    let before = w.pass();
+    *parts.last_mut().unwrap() = MessagePart::Text { id: "x".into(), text: "First paragraph.\n\nSecond paragraph grows".into() };
+    w.input = live_input(streaming_entry("a", parts.clone(), true), true);
+    let after = w.pass();
+    assert!(after.revision() > before.revision(), "the growing paragraph is a new frame");
+    let versions = |f: &LayoutFrame| (0..f.row_count()).map(|i| (f.placement(i).unwrap().key, f.placement(i).unwrap().version)).collect::<Vec<_>>();
+    let (b, a) = (versions(&before), versions(&after));
+    assert_eq!(b.len(), a.len());
+    let changed: Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
+    // Rows: tool group, error, first paragraph, growing paragraph, "Working".
+    assert_eq!(a.len(), 5);
+    assert_eq!(changed, [3], "only the growing paragraph changed: {b:?} -> {a:?}");
+
+    parts.insert(3, bench_tool("t3", "/repo/f3.rs"));
+    w.input = live_input(streaming_entry("a", parts.clone(), true), true);
+    let grown = w.pass();
+    assert_ne!(versions(&grown)[0], versions(&after)[0], "a group that gained a call is rebuilt");
+    assert_eq!(versions(&grown)[1], versions(&after)[1], "the error row after it is the same row");
+}
+
+#[test]
+fn a_pass_that_changes_nothing_publishes_nothing() {
+    let mut w = worker(390.0);
+    let entry = streaming_entry("a", vec![MessagePart::Text { id: "x".into(), text: "Hello there.".into() }], true);
+    w.input = live_input(entry.clone(), true);
+    let first = w.pass();
+    w.input = live_input(streaming_entry("a", entry.parts.clone(), true), true);
+    let again = w.pass();
+    assert_eq!(again.revision(), first.revision());
+    assert!(Arc::ptr_eq(&again, &first));
+}
+
+#[test]
+fn the_code_block_being_written_gets_its_colours_when_it_closes() {
+    let colours = |f: &LayoutFrame| {
+        (0..f.row_count())
+            .flat_map(|i| f.display(i).unwrap().runs)
+            .filter(|r| !matches!(r.color, display::ColorRole::CodeText | display::ColorRole::Text | display::ColorRole::TextSecondary | display::ColorRole::TextTertiary | display::ColorRole::TextFaint))
+            .count()
+    };
+    let mut w = worker(390.0);
+    let code = "Fix:\n\n```rust\nfn main() { let x = 1; println!(\"{x}\"); }\n";
+    w.input = live_input(streaming_entry("a", vec![MessagePart::Text { id: "x".into(), text: code.into() }], true), true);
+    let open = w.pass();
+    assert_eq!(colours(&open), 0, "no highlighting while the block is being written");
+
+    let closed = format!("{code}```\n\nDone.");
+    w.input = live_input(streaming_entry("a", vec![MessagePart::Text { id: "x".into(), text: closed.clone() }], true), true);
+    let next = w.pass();
+    assert!(colours(&next) > 0, "a block that's no longer last is highlighted");
+
+    w.input = live_input(streaming_entry("a", vec![MessagePart::Text { id: "x".into(), text: format!("{code}```") }], false), false);
+    assert!(colours(&w.pass()) > 0, "a finished reply is highlighted");
+}
+
+#[test]
+fn streaming_passes_are_paced_and_the_last_one_always_lands() {
+    struct Count(Mutex<mpsc::Sender<u64>>);
+    impl LayoutListener for Count {
+        fn frame_ready(&self, revision: u64) {
+            let _ = self.0.lock().unwrap().send(revision);
+        }
+    }
+    let (tx, frames) = mpsc::channel();
+    let view = TranscriptView::new(text_system(), Arc::new(Count(Mutex::new(tx))));
+    view.set_viewport(390.0, 1.0);
+    let mut text = String::new();
+    let updates = 60;
+    let started = Instant::now();
+    for i in 0..updates {
+        text.push_str(&format!("word{i} "));
+        view.set_input(live_input(streaming_entry("a", vec![MessagePart::Text { id: "x".into(), text: text.clone() }], true), true));
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let sent_for = started.elapsed();
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let _ = frames.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("frames");
+        if view.frame().plain_text().contains(&format!("word{}", updates - 1)) {
+            break;
+        }
+    }
+    let published = 1 + frames.try_iter().count();
+    let ceiling = (sent_for.as_millis() / stream_interval().as_millis()) as usize + 3;
+    assert!(published <= ceiling, "{published} frames for {updates} deltas over {sent_for:?} (ceiling {ceiling})");
+
+    view.set_input(live_input(streaming_entry("a", vec![MessagePart::Text { id: "x".into(), text: format!("{text}end.") }], false), false));
+    let _ = frames.recv_timeout(std::time::Duration::from_secs(5)).expect("the finished reply right away");
+    assert!(view.frame().plain_text().ends_with("end."));
+    view.close();
+}
+
+fn bench_tool(id: &str, path: &str) -> MessagePart {
+    MessagePart::Tool {
+        id: id.into(),
+        call: zeronium_proto::ToolCall::ReadFile { path: path.into() },
+        is_error: false,
+        resolved: true,
+        output: Some("fn main() {}\n".repeat(20)),
+        diff: None,
+        output_ref: None,
+        output_bytes: None,
+        diff_ref: None,
+        diff_stats: None,
+        subagent_ref: None,
+        subagent_status: None,
+        subagent_tail: None,
+        preview_paths: Vec::new(),
+        exit_code: None,
+        output_truncated: false,
+        output_lines: None,
+        review: None,
+        chats: Vec::new(),
+        privacy_suppressed: false,
+        execution_key: None,
+    }
+}
+
+/// An agent turn shaped like real work: a long run of tool calls, then a
+/// reply streaming prose and a growing code block underneath them.
+#[test]
+#[ignore]
+fn bench_streaming_turn_with_tools_and_code() {
+    let mut w = worker(393.0);
+    let history = transcript(40).entries;
+    let mut parts: Vec<MessagePart> = Vec::new();
+    for g in 0..6 {
+        for t in 0..8 {
+            parts.push(bench_tool(&format!("t{g}_{t}"), &format!("/repo/src/module_{g}/file_{t}.rs")));
+        }
+        parts.push(MessagePart::Text { id: format!("x{g}"), text: format!("Checked group {g}; moving on to the next set of files.") });
+    }
+    let mut text = String::from("Here is the fix:\n\n```rust\n");
+    let updates = 400;
+    let mut total = std::time::Duration::ZERO;
+    let mut published = 0u64;
+    for i in 0..updates {
+        text.push_str(["let value = compute(input);\n", "if value > limit { return Err(Error::TooBig); }\n", "for item in items.iter() { total += item.cost; }\n", "// keep going\n"][i % 4]);
+        let mut live = parts.clone();
+        live.push(MessagePart::Text { id: "reply".into(), text: text.clone() });
+        let mut e = history.clone();
+        e.push(Arc::new(SessionMessageEntry {
+            id: "live".into(),
+            role: MessageRole::Assistant,
+            parts: live,
+            created_at: 0,
+            device_id: String::new(),
+            status: Some(MessageStatus::Streaming),
+            continuation_of: None,
+            duration_ms: None,
+        }));
+        w.input = TranscriptInput { entries: e, pending: vec![], working: true, working_since_ms: None, streaming: true, workspace: None };
+        let before = w.revision;
+        let t = Instant::now();
+        w.pass();
+        total += t.elapsed();
+        published += w.revision - before;
+    }
+    println!(
+        "tools+code stream/update={:?} code_lines={} frames_published={published}",
+        total / updates as u32,
+        text.lines().count()
+    );
+}
+
 #[test]
 fn user_mentions_render_as_chips() {
     let mut w = worker(390.0);
@@ -855,6 +1046,19 @@ fn visual_rows_take_the_height_their_worker_measures() {
         })],
         ..Default::default()
     });
+    let _ = frames.recv_timeout(std::time::Duration::from_secs(10)).expect("a first frame");
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(view.visuals.running(), 0, "laying a visual's row out starts nothing");
+    let row = view.frame().placement(0).expect("the visual's row");
+    assert!(row.kind == RowKind::Visual && row.height < 200.0, "a placeholder until it's shown");
+
+    struct Quiet;
+    impl crate::visual::VisualListener for Quiet {
+        fn display(&self, _: crate::visual::VisualDisplay) {}
+        fn frame(&self, _: crate::visual::SurfaceFrame) {}
+    }
+    view.visual("v1".into()).expect("a session to show").attach(Arc::new(Quiet), false, false);
+    assert_eq!(view.visuals.running(), 1, "showing it starts its worker");
     let deadline = Instant::now() + std::time::Duration::from_secs(10);
     let (frame, row) = loop {
         let _ = frames.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("a frame");

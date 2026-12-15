@@ -26,7 +26,9 @@ final class CoreSessionSource: SessionSource {
         self.client = client
         self.handle = handle
         self.chatId = chatId
-        token = app.observeSession(chatId) { [weak self] in self?.refresh() }
+        // The chrome reads only composer state and the chat's workspace row,
+        // so streamed transcript deltas needn't rebuild it.
+        token = app.observeComposer(chatId) { [weak self] in self?.refresh() }
         appToken = app.observe { [weak self] in self?.refresh() }
         refresh()
     }
@@ -44,6 +46,12 @@ final class CoreSessionSource: SessionSource {
     }
 
     func detach() {
+        handle.setViewAttached(attached: false)
+    }
+
+    /// Covered by another screen: the core may stop live-syncing this chat
+    /// until `reattach`.
+    func pause() {
         handle.setViewAttached(attached: false)
     }
 

@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# zcheck [--clippy]  — fast type-check of both workspaces (root + apps/zgx).
+source "$(dirname "$(readlink -f "$0")")/_lib.sh"
+
+cmd=check
+case "${1:-}" in
+  --clippy) cmd=clippy ;;
+  -h | --help) sed -n 2p "$0" | sed 's/^# //'; exit 0 ;;
+  "") ;;
+  *) die "unknown argument: $1 (try zcheck --help)" ;;
+esac
+
+say "cargo $cmd: root workspace"
+(cd "$ROOT" && cargo "$cmd" --workspace --all-targets)
+say "cargo $cmd: apps/zgx"
+(cd "$ROOT/apps/zgx" && cargo "$cmd" --all-targets)
+say "check passed"

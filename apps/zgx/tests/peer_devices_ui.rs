@@ -386,7 +386,14 @@ fn settings_devices_lan_pairing_routes_menu_and_clean_ui() {
 
     app.click(r#"role:menuitem "Routes…""#);
     app.frames(25);
-    let tree = app.tree();
+    let dialog_root = app.find(r#"role:dialog"#);
+    let (lines, hidden) = zgx_script::driver::tree_lines(
+        &app.ui,
+        &app.handle,
+        dialog_root,
+        &zgx_script::driver::TreeOptions { budget: 100_000, ..Default::default() },
+    );
+    let tree = zgx_script::driver::tree_lines_text(&lines, hidden);
     assert!(tree.contains("Routes for Linux-Workstation"), "Routes dialog title missing:\n{tree}");
     assert!(tree.contains("192.168.1.42:27656"), "learned route missing in Routes dialog:\n{tree}");
     assert!(tree.contains("Active"), "Active badge missing for active route:\n{tree}");

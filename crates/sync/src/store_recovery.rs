@@ -33,6 +33,14 @@ pub fn marker_path(store: &Path) -> PathBuf {
     name.into()
 }
 
+/// Present while a client that defers its integrity check is active; left
+/// behind by a crash. See `DocsStore::open_deferring_check`.
+pub fn running_marker_path(store: &Path) -> PathBuf {
+    let mut name = store.as_os_str().to_owned();
+    name.push(".running");
+    name.into()
+}
+
 pub fn request_check(store: &Path) {
     let _ = std::fs::write(marker_path(store), b"corruption reported while running\n");
 }
@@ -51,10 +59,25 @@ pub(crate) struct DamageCheck {
 }
 
 pub(crate) fn damage(path: &Path) -> DamageCheck {
+    damage_impl(path, true)
+}
+
+pub(crate) fn damage_background(path: &Path) -> Option<String> {
+    damage_impl(path, false).reason
+}
+
+fn damage_impl(path: &Path, defer_large: bool) -> DamageCheck {
     let marker = marker_path(path);
     let asked = marker.exists();
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    if !asked && size > SYNC_QUICK_CHECK_MAX_BYTES {
+    if !asked && size > CHECK_MAX_BYTES {
+        tracing::info!(size, "docs store: too large to check; skipped");
+        return DamageCheck {
+            reason: None,
+            deferred_check: false,
+        };
+    }
+    if defer_large && !asked && size > SYNC_QUICK_CHECK_MAX_BYTES {
         let probe = (|| -> Result<(), rusqlite::Error> {
             let conn = Connection::open(path)?;
             conn.busy_timeout(std::time::Duration::from_secs(5))?;
@@ -62,15 +85,10 @@ pub(crate) fn damage(path: &Path) -> DamageCheck {
             Ok(())
         })();
         return match probe {
-            Ok(()) => {
-                if size > CHECK_MAX_BYTES {
-                    tracing::info!(size, "docs store: too large to check at open; skipped");
-                }
-                DamageCheck {
-                    reason: None,
-                    deferred_check: size <= CHECK_MAX_BYTES,
-                }
-            }
+            Ok(()) => DamageCheck {
+                reason: None,
+                deferred_check: true,
+            },
             Err(err) if is_corruption(&err) => DamageCheck {
                 reason: Some(err.to_string()),
                 deferred_check: false,
@@ -79,7 +97,7 @@ pub(crate) fn damage(path: &Path) -> DamageCheck {
                 tracing::warn!(%err, "docs store: couldn't probe large database at open");
                 DamageCheck {
                     reason: None,
-                    deferred_check: size <= CHECK_MAX_BYTES,
+                    deferred_check: true,
                 }
             }
         };

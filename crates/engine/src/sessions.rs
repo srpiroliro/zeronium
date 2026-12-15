@@ -437,6 +437,7 @@ struct Inner {
     turn_listener: OnceLock<TurnListener>,
     plugins: OnceLock<crate::plugins::Plugins>,
     mcp_servers: OnceLock<Arc<crate::mcp_servers::McpServers>>,
+    bot_projects: OnceLock<crate::bot_projects::BotProjects>,
     warm: Mutex<HashMap<String, warm_start::WarmStart>>,
     warm_leases: Mutex<Option<(std::time::Duration, std::time::Duration)>>,
     delegations: OnceLock<crate::delegation::Delegations>,
@@ -631,6 +632,7 @@ impl SessionsEngine {
                 turn_listener: OnceLock::new(),
                 plugins: OnceLock::new(),
                 mcp_servers: OnceLock::new(),
+                bot_projects: OnceLock::new(),
                 warm: Mutex::new(HashMap::new()),
                 warm_leases: Mutex::new(None),
                 delegations: OnceLock::new(),
@@ -829,6 +831,10 @@ impl SessionsEngine {
 
     pub fn set_mcp_servers(&self, mcp_servers: Arc<crate::mcp_servers::McpServers>) {
         let _ = self.inner.mcp_servers.set(mcp_servers);
+    }
+
+    pub fn set_bot_projects(&self, bot_projects: crate::bot_projects::BotProjects) {
+        let _ = self.inner.bot_projects.set(bot_projects);
     }
 
     pub fn set_doc_host(&self, host: DocHost) {
@@ -1586,7 +1592,7 @@ impl SessionsEngine {
         };
         let side_chats_only = self.inner.side_chats_only(chat_id, harness_id);
         let code_mode = self.inner.registry.code_mode(harness_id);
-        let zeronium_mcp_only = self.inner.zeronium_mcp_only(harness_id);
+        let zeronium_mcp_only = self.inner.zeronium_mcp_only(chat_id, harness_id);
         let delegation = self.inner.delegation(chat_id);
 
         let mut resume_injected = false;
@@ -1715,7 +1721,7 @@ impl SessionsEngine {
                 code_mode,
                 zeronium_mcp_only,
                 delegation,
-                extra_mcp_key: self.inner.expected_extra_mcp_key(harness_id, &request),
+                extra_mcp_key: self.inner.expected_extra_mcp_key(chat_id, harness_id, &request),
                 tools_mode: self.inner.zeronium_tools_mode(harness_id, &request),
             },
         );
@@ -1876,7 +1882,7 @@ impl SessionsEngine {
         harness_id: HarnessId,
         started: bool,
     ) -> bool {
-        if started == self.inner.zeronium_mcp_only(harness_id)
+        if started == self.inner.zeronium_mcp_only(chat_id, harness_id)
             || self.turn_in_flight(chat_id)
             || self.holds_background_work(chat_id)
         {
@@ -1897,7 +1903,7 @@ impl SessionsEngine {
         if self.turn_in_flight(chat_id) || self.holds_background_work(chat_id) {
             return false;
         }
-        let current = self.inner.expected_extra_mcp_key(harness_id, request);
+        let current = self.inner.expected_extra_mcp_key(chat_id, harness_id, request);
         if &current == started {
             return false;
         }
@@ -3438,8 +3444,15 @@ impl Inner {
             .is_some_and(|handle| handle.continues_with_sent_message())
     }
 
-    pub(super) fn zeronium_mcp_only(&self, harness_id: HarnessId) -> bool {
+    /// Whether the agent gets Zeronium's MCP servers alone, none of its own config's:
+    /// as the person set for the harness, and always in a bot project, whose
+    /// servers are the ones the person attached to it.
+    pub(super) fn zeronium_mcp_only(&self, chat_id: &str, harness_id: HarnessId) -> bool {
         self.registry.zeronium_mcp_only(harness_id)
+            || self
+                .bot_projects
+                .get()
+                .is_some_and(|bots| bots.chat_project(chat_id).is_some())
     }
 
     fn side_chats_only(&self, chat_id: &str, harness_id: HarnessId) -> bool {
@@ -3482,11 +3495,17 @@ impl Inner {
         }
     }
 
-    pub(super) fn external_server_names(&self) -> Vec<String> {
+    pub(super) fn external_server_names(&self, chat_id: &str) -> Vec<String> {
         self.mcp_servers
             .get()
-            .map(|m| m.external_pool().ready_server_names())
+            .map(|m| m.external_pool().ready_server_names_for(Some(chat_id)))
             .unwrap_or_default()
+    }
+
+    /// What a bot project's chat is told about its project, or `None` outside one.
+    fn project_instructions(&self, chat_id: &str) -> Option<String> {
+        let bots = self.bot_projects.get()?;
+        bots.run_note(chat_id, &self.external_server_names(chat_id))
     }
 
     pub(super) fn zeronium_tools_mode(
@@ -3552,6 +3571,21 @@ impl Inner {
         side_chats_only: bool,
         waits: bool,
     ) -> Option<String> {
+        let cli = self.zeronium_cli_instructions(chat_id, mode, access, side_chats_only, waits);
+        match (cli, self.project_instructions(chat_id)) {
+            (Some(cli), Some(project)) => Some(format!("{cli}\n\n{project}")),
+            (cli, project) => cli.or(project),
+        }
+    }
+
+    fn zeronium_cli_instructions(
+        &self,
+        chat_id: &str,
+        mode: ZeroniumToolsMode,
+        access: zeronium_proto::AccessMode,
+        side_chats_only: bool,
+        waits: bool,
+    ) -> Option<String> {
         let sandboxed_bridge = match mode {
             ZeroniumToolsMode::CliOnly => false,
             ZeroniumToolsMode::CompactBridge => true,
@@ -3559,7 +3593,7 @@ impl Inner {
         };
         let allow_external_pool_calls = Self::allows_external_pool_calls_for(mode, access);
         let delegation = self.delegation(chat_id);
-        let external_servers = self.external_server_names();
+        let external_servers = self.external_server_names(chat_id);
         Some(zeronium_mcp::cli_instructions(
             waits,
             side_chats_only,
@@ -3630,7 +3664,7 @@ impl Inner {
                     run_file: None,
                     include_managed_external_mcp: self
                         .include_managed_external_mcp_for(ZeroniumToolsMode::None, access),
-                    system_instructions: None,
+                    system_instructions: self.project_instructions(chat_id),
                     disable_native_subagents: false,
                 },
             }
@@ -3644,7 +3678,7 @@ impl Inner {
                 run_file: None,
                 include_managed_external_mcp: self
                     .include_managed_external_mcp_for(ZeroniumToolsMode::None, access),
-                system_instructions: None,
+                system_instructions: self.project_instructions(chat_id),
                 disable_native_subagents: false,
             },
             ZeroniumToolsMode::CliOnly => {
@@ -3881,6 +3915,7 @@ impl Inner {
 
     pub(super) fn expected_extra_mcp_key(
         &self,
+        chat_id: &str,
         harness_id: HarnessId,
         request: &RunRequest,
     ) -> [u8; 32] {
@@ -3899,7 +3934,7 @@ impl Inner {
             && let Some(mcp_servers) = self.mcp_servers.get()
         {
             let endpoint = lock(&self.mcp_endpoint).clone();
-            for server in mcp_servers.extra_mcp_server_descriptors(endpoint.as_deref()) {
+            for server in mcp_servers.extra_mcp_server_descriptors(endpoint.as_deref(), Some(chat_id)) {
                 if seen.insert(server.name.clone()) {
                     out.push(server);
                 }
@@ -5934,7 +5969,7 @@ async fn drive_run(
     };
     let expected_access = request.effective_access();
     let expected_tools_mode = inner.zeronium_tools_mode_for_access(harness_id, expected_access);
-    let expected_extra_mcp_key = inner.expected_extra_mcp_key(harness_id, &request);
+    let expected_extra_mcp_key = inner.expected_extra_mcp_key(&chat_id, harness_id, &request);
     let expected_instructions = inner.zeronium_system_instructions(
         &chat_id,
         expected_tools_mode,
@@ -10249,7 +10284,7 @@ mod tests {
             assert_eq!(
                 sessions
                     .inner
-                    .expected_extra_mcp_key(HarnessId::Codex, &sandboxed_req),
+                    .expected_extra_mcp_key("", HarnessId::Codex, &sandboxed_req),
                 extra_mcp_digest(&stamped_auto),
                 "expected and stamped extra_mcp digests must match identically for restricted Codex"
             );
@@ -10266,6 +10301,7 @@ mod tests {
             );
             assert_eq!(
                 sessions.inner.expected_extra_mcp_key(
+                    "",
                     HarnessId::ClaudeCode,
                     &RunRequest {
                         prompt: "hi".into(),

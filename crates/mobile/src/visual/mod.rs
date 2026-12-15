@@ -6,7 +6,8 @@ mod palette;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use zeronium_text::WidthCache;
@@ -211,9 +212,14 @@ struct Source {
     pixel_scale: f32,
 }
 
+/// The visuals of one transcript. A visual costs nothing until Swift shows
+/// it: a layout pass only records what its worker would need, the worker
+/// (a thread with the script's Luau VM and its GPU state) starts when
+/// Swift attaches a view, and it retires a few seconds after the view
+/// goes, keeping the row's measured height so the transcript doesn't jump.
 pub(crate) struct VisualHub {
     text: Arc<TextSystem>,
-    closed: std::sync::atomic::AtomicBool,
+    closed: Arc<AtomicBool>,
     source: Mutex<Option<Source>>,
     sessions: Mutex<HashMap<String, Arc<VisualSession>>>,
     changed: Arc<dyn Fn(u64) + Send + Sync>,
@@ -223,7 +229,7 @@ impl VisualHub {
     pub fn new(text: Arc<TextSystem>, changed: Arc<dyn Fn(u64) + Send + Sync>) -> Self {
         Self {
             text,
-            closed: std::sync::atomic::AtomicBool::new(false),
+            closed: Arc::new(AtomicBool::new(false)),
             source: Mutex::new(None),
             sessions: Mutex::new(HashMap::new()),
             changed,
@@ -260,19 +266,19 @@ impl VisualHub {
             .unwrap()
             .entry(slot.id.clone())
             .or_insert_with(|| {
-                VisualSession::spawn(
-                    &self.text,
-                    slot.clone(),
+                VisualSession::new(Spec {
+                    text: self.text.clone(),
+                    slot: slot.clone(),
                     row_key,
                     source,
-                    self.changed.clone(),
-                )
+                    changed: self.changed.clone(),
+                    width,
+                    scale: text_scale,
+                    closed: self.closed.clone(),
+                })
             })
             .clone();
-        session.send(Cmd::Layout {
-            width,
-            scale: text_scale,
-        });
+        session.set_layout(width, text_scale);
     }
 
     pub fn session(&self, id: &str) -> Option<Arc<VisualSession>> {
@@ -282,8 +288,14 @@ impl VisualHub {
     pub fn shutdown(&self) {
         self.closed.store(true, Ordering::Release);
         for (_, session) in self.sessions.lock().unwrap().drain() {
-            session.send(Cmd::Shutdown);
+            session.send_live(Cmd::Shutdown);
         }
+    }
+
+    /// How many visuals have a worker running right now.
+    #[cfg(test)]
+    pub(crate) fn running(&self) -> usize {
+        self.sessions.lock().unwrap().values().filter(|s| s.running()).count()
     }
 }
 
@@ -323,42 +335,109 @@ enum Cmd {
     Shutdown,
 }
 
+/// What it takes to start a visual's worker, kept so a retired worker can
+/// be started again when its view comes back.
+struct Spec {
+    text: Arc<TextSystem>,
+    slot: Arc<VisualSlot>,
+    row_key: u64,
+    source: Source,
+    changed: Arc<dyn Fn(u64) + Send + Sync>,
+    width: f32,
+    scale: f32,
+    closed: Arc<AtomicBool>,
+}
+
+/// The way to a visual's worker. `tx` is `Some` exactly while a worker
+/// runs; a worker only retires while holding the lock and with nothing left
+/// in its queue, so a command is never sent into a worker that is leaving.
+struct Port {
+    tx: Mutex<Option<Sender<Cmd>>>,
+    spec: Mutex<Spec>,
+}
+
 #[derive(uniffi::Object)]
 pub struct VisualSession {
-    tx: Mutex<Sender<Cmd>>,
+    port: Arc<Port>,
     title: String,
 }
 
 impl VisualSession {
-    fn spawn(
-        text: &Arc<TextSystem>,
-        slot: Arc<VisualSlot>,
-        row_key: u64,
-        source: Source,
-        changed: Arc<dyn Fn(u64) + Send + Sync>,
-    ) -> Arc<Self> {
-        let (tx, rx) = mpsc::channel();
-        let title = slot.title.clone();
-        let text = text.clone();
-        std::thread::Builder::new()
-            .name("zeronium-visual".into())
-            .spawn(move || Worker::new(&text, rx, slot, row_key, source, changed).run())
-            .expect("spawn visual thread");
+    fn new(spec: Spec) -> Arc<Self> {
+        let title = spec.slot.title.clone();
         Arc::new(Self {
-            tx: Mutex::new(tx),
+            port: Arc::new(Port {
+                tx: Mutex::new(None),
+                spec: Mutex::new(spec),
+            }),
             title,
         })
     }
 
-    fn send(&self, cmd: Cmd) {
-        let _ = self.tx.lock().unwrap().send(cmd);
+    /// Sends to the running worker, if there is one; nothing starts one.
+    fn send_live(&self, cmd: Cmd) {
+        let mut tx = self.port.tx.lock().unwrap();
+        if let Some(sender) = tx.as_ref()
+            && sender.send(cmd).is_err()
+        {
+            *tx = None;
+        }
+    }
+
+    /// Sends to the worker, starting it first if the view needs one.
+    fn send_spawn(&self, cmd: Cmd) {
+        let mut tx = self.port.tx.lock().unwrap();
+        if tx.is_none() {
+            let spec = self.port.spec.lock().unwrap();
+            if spec.closed.load(Ordering::Acquire) {
+                return;
+            }
+            let (sender, rx) = mpsc::channel();
+            let _ = sender.send(Cmd::Layout {
+                width: spec.width,
+                scale: spec.scale,
+            });
+            let (text, slot, row_key, source, changed, port) = (
+                spec.text.clone(),
+                spec.slot.clone(),
+                spec.row_key,
+                spec.source.clone(),
+                spec.changed.clone(),
+                Arc::downgrade(&self.port),
+            );
+            drop(spec);
+            std::thread::Builder::new()
+                .name("zeronium-visual".into())
+                .spawn(move || Worker::new(&text, rx, slot, row_key, source, changed, port).run())
+                .expect("spawn visual thread");
+            *tx = Some(sender);
+        }
+        if let Some(sender) = tx.as_ref()
+            && sender.send(cmd).is_err()
+        {
+            *tx = None;
+        }
+    }
+
+    fn set_layout(&self, width: f32, scale: f32) {
+        {
+            let mut spec = self.port.spec.lock().unwrap();
+            spec.width = width;
+            spec.scale = scale;
+        }
+        self.send_live(Cmd::Layout { width, scale });
+    }
+
+    #[cfg(test)]
+    fn running(&self) -> bool {
+        self.port.tx.lock().unwrap().is_some()
     }
 }
 
 #[uniffi::export]
 impl VisualSession {
     pub fn attach(&self, listener: Arc<dyn VisualListener>, dark: bool, reduce_motion: bool) {
-        self.send(Cmd::Attach {
+        self.send_spawn(Cmd::Attach {
             listener,
             dark,
             reduce_motion,
@@ -366,15 +445,15 @@ impl VisualSession {
     }
 
     pub fn detach(&self) {
-        self.send(Cmd::Detach);
+        self.send_live(Cmd::Detach);
     }
 
     pub fn set_appearance(&self, dark: bool) {
-        self.send(Cmd::Appearance { dark });
+        self.send_live(Cmd::Appearance { dark });
     }
 
     pub fn pointer(&self, surface: u64, phase: PointerPhase, x: f32, y: f32) {
-        self.send(Cmd::Pointer {
+        self.send_live(Cmd::Pointer {
             surface,
             phase,
             x,
@@ -383,11 +462,11 @@ impl VisualSession {
     }
 
     pub fn activate(&self, control: u64) {
-        self.send(Cmd::Activate { control });
+        self.send_live(Cmd::Activate { control });
     }
 
     pub fn slide(&self, control: u64, fraction: f32) {
-        self.send(Cmd::Slide { control, fraction });
+        self.send_live(Cmd::Slide { control, fraction });
     }
 
     pub fn title(&self) -> String {
@@ -395,7 +474,12 @@ impl VisualSession {
     }
 }
 
-const FRAME: Duration = Duration::from_micros(16_667);
+/// Animated surfaces render at most this often: 30 fps, or not at all while
+/// the phone saves energy (a moving visual then holds its last frame).
+const FRAME: Duration = Duration::from_micros(33_333);
+
+/// How long a worker outlives its view before it retires.
+const RETIRE_AFTER: Duration = Duration::from_secs(5);
 const MAX_GPU_SCALE: f32 = 2.0;
 
 enum Load {
@@ -475,6 +559,9 @@ impl SurfaceState {
 
 struct Worker {
     rx: Receiver<Cmd>,
+    port: Weak<Port>,
+    /// Since when no view is attached (the worker retires after a while).
+    detached_at: Option<Instant>,
     slot: Arc<VisualSlot>,
     row_key: u64,
     changed: Arc<dyn Fn(u64) + Send + Sync>,
@@ -508,9 +595,12 @@ impl Worker {
         row_key: u64,
         source: Source,
         changed: Arc<dyn Fn(u64) + Send + Sync>,
+        port: Weak<Port>,
     ) -> Self {
         Self {
             rx,
+            port,
+            detached_at: Some(Instant::now()),
             slot,
             row_key,
             changed,
@@ -546,7 +636,7 @@ impl Worker {
         self.load();
         self.relayout();
         loop {
-            if self.retry.is_some_and(|(at, _)| Instant::now() >= at) {
+            if self.listener.is_some() && self.retry.is_some_and(|(at, _)| Instant::now() >= at) {
                 self.load();
                 self.relayout();
             }
@@ -562,11 +652,35 @@ impl Worker {
                     Err(_) => return,
                 },
             };
-            let cmds: Vec<Cmd> = first.into_iter().chain(self.rx.try_iter()).collect();
+            let mut cmds: Vec<Cmd> = first.into_iter().chain(self.rx.try_iter()).collect();
+            if cmds.is_empty() && self.retiring() {
+                match self.retire() {
+                    None => return,
+                    Some(queued) => cmds = queued,
+                }
+            }
             if !self.drain(cmds) {
                 return;
             }
         }
+    }
+
+    fn retiring(&self) -> bool {
+        self.listener.is_none() && self.detached_at.is_some_and(|at| at.elapsed() >= RETIRE_AFTER)
+    }
+
+    /// Leaves for good unless a command arrived meanwhile (which it returns
+    /// to handle instead). Holding the port's lock while checking the queue
+    /// means nothing can be sent between the check and the leaving.
+    fn retire(&mut self) -> Option<Vec<Cmd>> {
+        let port = self.port.upgrade()?;
+        let mut tx = port.tx.lock().unwrap();
+        let queued: Vec<Cmd> = self.rx.try_iter().collect();
+        if queued.is_empty() {
+            *tx = None;
+            return None;
+        }
+        Some(queued)
     }
 
     fn drain(&mut self, cmds: Vec<Cmd>) -> bool {
@@ -593,6 +707,7 @@ impl Worker {
                     reduce_motion,
                 } => {
                     self.listener = Some(listener);
+                    self.detached_at = None;
                     self.reduce_motion = reduce_motion;
                     if self.palette.dark != dark {
                         self.palette = Palette::new(dark);
@@ -605,6 +720,7 @@ impl Worker {
                 }
                 Cmd::Detach => {
                     self.listener = None;
+                    self.detached_at = Some(Instant::now());
                 }
                 Cmd::Appearance { dark } => {
                     if self.palette.dark != dark {
@@ -734,6 +850,12 @@ impl Worker {
         if self.width <= 0.0 {
             return;
         }
+        // A worker started again for a visual it already measured keeps the
+        // row as it was (and Swift keeps showing the last frame) until the
+        // script is back, instead of flashing "Loading visual…".
+        if matches!(self.load, Load::Loading) && self.slot.height().is_some() {
+            return;
+        }
         let mut laid = match (&self.load, &self.tree) {
             (Load::Ready, Some(tree)) => {
                 let mut ctx = TextCtx {
@@ -848,31 +970,39 @@ impl Worker {
         self.started.elapsed().as_secs_f64()
     }
 
+    /// Whether a surface keeps changing on its own. Not when motion is
+    /// reduced or the phone saves energy: then it holds the frame it has.
+    /// A shader's feedback buffers alone don't make it move; its `animate`
+    /// (on unless the script turns it off) does.
     fn moving(&self, state: &SurfaceState) -> bool {
-        if self.reduce_motion {
+        if self.reduce_motion || zeronium_client::energy::saver() {
             return false;
         }
         let dragging = state.orbit.as_ref().is_some_and(|o| o.drag.is_some());
         match &state.spec.node {
             SurfaceNode::Canvas(canvas) => canvas.animate,
             SurfaceNode::Scene(scene) => scene.animate || (scene.spin != 0.0 && !dragging),
-            SurfaceNode::Shader(shader) => {
-                shader.animate || !shader.buffers.is_empty() || (shader.spin != 0.0 && !dragging)
-            }
+            SurfaceNode::Shader(shader) => shader.animate || (shader.spin != 0.0 && !dragging),
             SurfaceNode::Chart { .. } => false,
         }
     }
 
+    /// How long to sleep: until the next animation frame or load retry while
+    /// a view is attached; until it's time to retire while none is.
     fn next_frame(&self) -> Option<Duration> {
+        if self.listener.is_none() {
+            return self
+                .detached_at
+                .map(|at| RETIRE_AFTER.saturating_sub(at.elapsed()));
+        }
         let retry = self
             .retry
             .map(|(at, _)| at.saturating_duration_since(Instant::now()));
-        let frame = self.listener.as_ref().and_then(|_| {
-            self.surfaces
-                .values()
-                .any(|s| self.moving(s))
-                .then(|| FRAME.saturating_sub(self.last_frame.elapsed()))
-        });
+        let frame = self
+            .surfaces
+            .values()
+            .any(|s| self.moving(s))
+            .then(|| FRAME.saturating_sub(self.last_frame.elapsed()));
         match (frame, retry) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),

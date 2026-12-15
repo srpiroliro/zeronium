@@ -238,6 +238,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         memoryObserver = NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
             self?.cache.removeAll()
             self?.cacheOrder.removeAll()
+            self?.newestVersion.removeAll()
             self?.pool.forEach { $0.removeFromSuperview() }
             self?.pool.removeAll()
         }
@@ -294,7 +295,10 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         guard following != value else { return }
         following = value
         onFollowChange?(value)
-        if !value { stopSpring() }
+        if !value {
+            stopSpring()
+            dropFollowAnimation()
+        }
     }
 
     @objc private func panned(_ pan: UIPanGestureRecognizer) {
@@ -368,7 +372,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
                 stopSpring()
                 contentOffset.y = maxOffsetY
             } else if !isTracking {
-                startSpring()
+                followBottom()
             }
         } else if let anchor, let i = frame.indexOf(key: anchor.key), let p = frame.placement(index: i) {
             let target = CGFloat(p.y) + anchor.delta
@@ -436,7 +440,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
                 if !knownKeys.contains(p.key) {
                     knownKeys.insert(p.key)
                     view.alpha = 0
-                    UIView.animate(withDuration: 0.28, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { view.alpha = 1 }
+                    UIView.animate(withDuration: 0.28, delay: 0, options: [.curveEaseOut, .allowUserInteraction, .preferredFramesPerSecond30]) { view.alpha = 1 }
                 }
             }
             let rect = CGRect(x: 0, y: CGFloat(p.y), width: layoutWidth, height: CGFloat(p.height))
@@ -463,7 +467,18 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         } else {
             for (view, rect) in moves { view.frame = rect }
         }
+        updateVisualVisibility()
         prefetch(frame: frame, around: y0...y1)
+    }
+
+    /// Agent visuals run (and animate) only while part of them is actually
+    /// on screen; rows in the overscan band keep their last frame.
+    private func updateVisualVisibility() {
+        guard !visuals.isEmpty else { return }
+        let shown = CGRect(x: bounds.minX, y: contentOffset.y, width: bounds.width, height: bounds.height)
+        for visual in visuals.values {
+            visual.onScreen = visual.isDescendant(of: self) && visual.convert(visual.bounds, to: self).intersects(shown)
+        }
     }
 
     private func model(for p: RowPlacement, frame: LayoutFrame) -> RowModel {
@@ -483,13 +498,29 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
     }
 
     private func store(_ m: RowModel, for k: ModelKey) {
+        // A streaming row gets a new version per applied frame; keep only the
+        // newest per row so old versions don't crowd settled rows out.
+        if let newest = newestVersion[k.key], newest.version > k.version {
+            // An older build finishing late; cache it, the cap trims it.
+        } else {
+            if let newest = newestVersion[k.key], newest != k { cache[newest] = nil }
+            newestVersion[k.key] = k
+        }
         if cache[k] == nil { cacheOrder.append(k) }
         cache[k] = m
         if cacheOrder.count > 500 {
-            for old in cacheOrder.prefix(100) { cache[old] = nil }
+            cacheOrder.removeAll { cache[$0] == nil }
+        }
+        if cacheOrder.count > 500 {
+            for old in cacheOrder.prefix(100) {
+                cache[old] = nil
+                if newestVersion[old.key] == old { newestVersion[old.key] = nil }
+            }
             cacheOrder.removeFirst(100)
         }
     }
+
+    private var newestVersion: [UInt64: ModelKey] = [:]
 
     private func upgradeAsync(_ p: RowPlacement, frame: LayoutFrame) {
         let k = ModelKey(key: p.key, version: p.version, width: frame.width())
@@ -547,10 +578,44 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         }
     }
 
+    /// Keep the newest line in view while a reply streams in.
+    ///
+    /// A glide that's already running (the jump button, the runway after a
+    /// send) keeps tracking the bottom itself. Otherwise the offset moves with
+    /// the applied frame and isn't animated: an ease outlasting the gap
+    /// between frames kept the screen redrawing at 30 fps for a whole reply,
+    /// where a step costs one redraw per applied frame.
+    private func followBottom() {
+        guard spring == nil else { return }
+        let target = maxOffsetY
+        guard abs(target - contentOffset.y) > 0.5 else { return }
+        if runwayHeight != nil, !PowerPolicy.calmNow, window != nil { return startSpring() }
+        dropFollowAnimation()
+        contentOffset.y = target
+    }
+
+    private func dropFollowAnimation() {
+        for key in layer.animationKeys() ?? [] where key.hasPrefix("bounds") {
+            layer.removeAnimation(forKey: key)
+        }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            stopSpring()
+            if following, current != nil { contentOffset.y = maxOffsetY }
+        }
+    }
+
     private func startSpring() {
         guard spring == nil else { return }
+        guard window != nil, !PowerPolicy.calmNow else {
+            contentOffset.y = maxOffsetY
+            return
+        }
         let link = CADisplayLink(target: self, selector: #selector(springTick(_:)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
         link.add(to: .main, forMode: .common)
         lastSpringTick = CACurrentMediaTime()
         spring = link
@@ -571,6 +636,12 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         if abs(delta) < 0.5 {
             contentOffset.y = target
             return stopSpring()
+        }
+        if runwayHeight == nil, abs(delta) < 48 {
+            // Close enough: let the render server finish the glide, so a reply
+            // that keeps streaming doesn't keep this link running.
+            stopSpring()
+            return followBottom()
         }
         if runwayHeight != nil {
             let frames = min(8, dt / (1.0 / 60))

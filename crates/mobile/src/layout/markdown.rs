@@ -12,6 +12,9 @@ pub(crate) struct Ctx<'a> {
     pub math_failures: &'a mut MathFailures,
     pub in_table: bool,
     pub math_area: f32,
+    /// Lay code out in one colour, skipping the syntax highlighter: for the
+    /// code block a streaming reply is still writing.
+    pub plain_code: bool,
 }
 
 #[derive(Default)]
@@ -572,23 +575,13 @@ thread_local! {
     pub(crate) static HIGHLIGHT_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-pub(crate) const STREAMING_HIGHLIGHT_INTERVAL: std::time::Duration =
-    std::time::Duration::from_millis(120);
-
-pub(crate) struct CachedHighlight {
-    pub language: Option<String>,
-    pub source: String,
-    pub cover: Vec<(std::ops::Range<usize>, ColorRole)>,
-    pub highlighted_at: std::time::Instant,
-}
-
-fn highlight_cover(source: &str, language: Option<&str>) -> Vec<(std::ops::Range<usize>, ColorRole)> {
-    #[cfg(test)]
-    HIGHLIGHT_CALLS.with(|c| c.set(c.get() + 1));
+fn highlight_cover(source: &str, language: Option<&str>, plain: bool) -> Vec<(std::ops::Range<usize>, ColorRole)> {
     let mut cover = Vec::new();
     let mut cursor = 0usize;
-    let doc = (source.len() <= 64 * 1024)
+    let doc = (!plain && source.len() <= 64 * 1024)
         .then(|| {
+            #[cfg(test)]
+            HIGHLIGHT_CALLS.with(|c| c.set(c.get() + 1));
             zeronium_syntax::highlight(zeronium_syntax::HighlightRequest {
                 source,
                 path: None,
@@ -622,84 +615,12 @@ fn highlight_cover(source: &str, language: Option<&str>) -> Vec<(std::ops::Range
     cover
 }
 
-pub(crate) fn prepare_code_with_cache(
-    ctx: &mut Ctx,
-    language: Option<&str>,
-    code: &str,
-    streaming: bool,
-    cache: &mut Option<CachedHighlight>,
-) -> (PCode, bool) {
-    let source = code.strip_suffix('\n').unwrap_or(code);
-    let (cover, approximate) = if streaming {
-        if let Some(cached) = cache.as_ref()
-            && cached.language.as_deref() == language
-            && source.starts_with(&cached.source)
-        {
-            if source.len() == cached.source.len() {
-                (cached.cover.clone(), false)
-            } else {
-                let suffix = &source[cached.source.len()..];
-                if !suffix.contains('\n')
-                    && cached.highlighted_at.elapsed() < STREAMING_HIGHLIGHT_INTERVAL
-                {
-                    let mut cover = cached.cover.clone();
-                    match cover.last_mut() {
-                        Some((range, ColorRole::CodeText))
-                            if range.end == cached.source.len() =>
-                        {
-                            range.end = source.len();
-                        }
-                        _ => cover.push((cached.source.len()..source.len(), ColorRole::CodeText)),
-                    }
-                    (cover, true)
-                } else {
-                    let cover = highlight_cover(source, language);
-                    *cache = Some(CachedHighlight {
-                        language: language.map(str::to_owned),
-                        source: source.to_owned(),
-                        cover: cover.clone(),
-                        highlighted_at: std::time::Instant::now(),
-                    });
-                    (cover, false)
-                }
-            }
-        } else {
-            let cover = highlight_cover(source, language);
-            *cache = Some(CachedHighlight {
-                language: language.map(str::to_owned),
-                source: source.to_owned(),
-                cover: cover.clone(),
-                highlighted_at: std::time::Instant::now(),
-            });
-            (cover, false)
-        }
-    } else if let Some(cached) = cache.take()
-        && cached.language.as_deref() == language
-        && cached.source == source
-    {
-        (cached.cover, false)
-    } else {
-        *cache = None;
-        (highlight_cover(source, language), false)
-    };
-    (build_code(ctx, language, source, &cover), approximate)
-}
-
 fn prepare_code(ctx: &mut Ctx, language: Option<&str>, code: &str) -> PCode {
     let source = code.strip_suffix('\n').unwrap_or(code);
-    let cover = highlight_cover(source, language);
-    build_code(ctx, language, source, &cover)
-}
-
-fn build_code(
-    ctx: &mut Ctx,
-    language: Option<&str>,
-    source: &str,
-    cover: &[(std::ops::Range<usize>, ColorRole)],
-) -> PCode {
     let (size, lh) = TYPE.code;
     let style = ctx.typo.style(Family::Mono, Weight::Regular, false, size);
     let lh = ctx.typo.px(lh);
+    let cover = highlight_cover(source, language, ctx.plain_code);
     let spans: Vec<Span> = cover
         .iter()
         .map(|(r, _)| Span {

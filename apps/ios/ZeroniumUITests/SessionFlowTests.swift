@@ -19,6 +19,18 @@ final class SessionFlowTests: XCTestCase {
         add(shot)
     }
 
+    /// The front page runs past one screen (pinned, sections, then Recent), and rows below
+    /// the fold aren't in the accessibility tree until scrolled to.
+    @discardableResult
+    private func reveal(_ cell: XCUIElement, in app: XCUIApplication) -> Bool {
+        XCTAssertTrue(app.staticTexts["Sessions"].waitForExistence(timeout: 10))
+        let list = app.collectionViews.firstMatch
+        for _ in 0..<8 where !(cell.exists && cell.isHittable) {
+            list.swipeUp(velocity: .slow)
+        }
+        return cell.exists && cell.isHittable
+    }
+
     func testFrontPageShowsFoldersAndRecents() {
         let app = launch()
         XCTAssertTrue(app.staticTexts["Sessions"].waitForExistence(timeout: 10))
@@ -62,7 +74,7 @@ final class SessionFlowTests: XCTestCase {
         snapshot(app, "draft-focused")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         let row = app.cells["session-chat-deploy"]
-        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(reveal(row, in: app), "the drafted row is on the list")
         row.tap()
         XCTAssertTrue(input.waitForExistence(timeout: 10))
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3))
@@ -301,8 +313,7 @@ final class SessionFlowTests: XCTestCase {
     func testArchiveWithUndo() {
         let app = launch()
         let cell = app.cells["session-chat-deploy"]
-        XCTAssertTrue(cell.waitForExistence(timeout: 10))
-        app.collectionViews.firstMatch.swipeUp()
+        XCTAssertTrue(reveal(cell, in: app), "row scrolled into view")
         cell.swipeLeft()
         app.buttons["Archive"].tap()
         let undo = app.buttons["toast-action"]
@@ -361,31 +372,35 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertFalse(use.exists)
     }
 
-    func testProjectPickerGroupsClonesAndHostPicksCheckout() {
+    /// One project per device folder (DIV-009): two clones of the same repository are two
+    /// entries, each named with its device, and picking one runs on that device.
+    func testProjectPickerListsEachCloneWithItsDevice() {
         let app = launch(["-route", "new"])
         let project = app.buttons["composer-chip-project"]
         XCTAssertTrue(project.waitForExistence(timeout: 10))
         project.tap()
-        let zeronium = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'zeronium'"))
-        XCTAssertTrue(zeronium.firstMatch.waitForExistence(timeout: 5))
-        XCTAssertEqual(zeronium.count, 1, "one entry for both clones")
-        snapshot(app, "project-menu")
-        zeronium.firstMatch.tap()
-        let host = app.buttons["composer-chip-host"]
-        XCTAssertTrue(host.waitForExistence(timeout: 5))
-        host.tap()
         func item(_ name: String) -> XCUIElement {
-            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND identifier != 'composer-chip-host'", name)).firstMatch
         }
+        let clones = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'zeronium · '"))
+        XCTAssertTrue(clones.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(clones.count, 2, "one entry per device's clone")
+        XCTAssertTrue(item("zeronium · MacBook Pro").exists)
+        snapshot(app, "project-menu")
+        item("zeronium · hetzner-01").tap()
+        let host = app.buttons["composer-chip-host"]
+        expectation(for: NSPredicate(format: "label CONTAINS 'hetzner-01'"), evaluatedWith: host)
+        waitForExpectations(timeout: 5)
+        XCTAssertTrue(project.label.contains("zeronium"), "the project is picked")
+        host.tap()
         XCTAssertTrue(item("hetzner-01").waitForExistence(timeout: 5))
-        XCTAssertTrue(item("MacBook Pro").exists)
-        XCTAssertFalse(item("Mac Studio").exists, "only hosts with a checkout")
+        XCTAssertFalse(item("MacBook Pro").exists, "the project runs only on its own device")
         snapshot(app, "host-menu")
         item("hetzner-01").tap()
-        let moved = NSPredicate(format: "label CONTAINS 'hetzner-01'")
-        expectation(for: moved, evaluatedWith: host)
+        project.tap()
+        item("zeronium · MacBook Pro").tap()
+        expectation(for: NSPredicate(format: "label CONTAINS 'MacBook Pro'"), evaluatedWith: host)
         waitForExpectations(timeout: 5)
-        XCTAssertTrue(project.label.contains("zeronium"), "the project stays picked")
         snapshot(app, "picked-clone")
     }
 
