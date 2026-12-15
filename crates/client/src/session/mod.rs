@@ -151,10 +151,10 @@ pub(crate) struct SessionCore {
     attached_at_ms: std::sync::atomic::AtomicI64,
     refresh_wake: Arc<tokio::sync::Notify>,
     tasks: tokio_util::sync::CancellationToken,
-    doc: Arc<SessionDoc>,
+    doc: RwLock<Arc<SessionDoc>>,
     write_gate: Mutex<()>,
     dirty: Arc<Mutex<Dirty>>,
-    _subscription: loro::Subscription,
+    subscription: Mutex<loro::Subscription>,
     state: Mutex<CoreState>,
     transcript_tx: watch::Sender<Arc<SessionSnapshot>>,
     composer: RwLock<Arc<ComposerState>>,
@@ -185,10 +185,10 @@ impl SessionCore {
             attached_at_ms: std::sync::atomic::AtomicI64::new(0),
             refresh_wake: refresh_wake.clone(),
             tasks: tasks.clone(),
-            doc,
+            doc: RwLock::new(doc),
             write_gate: Mutex::new(()),
             dirty,
-            _subscription: subscription,
+            subscription: Mutex::new(subscription),
             state: Mutex::new(CoreState {
                 tracker: Tracker::new(),
                 queue: Vec::new(),
@@ -263,19 +263,40 @@ impl SessionCore {
                 }
             }
         });
+        let rebased_core = Arc::downgrade(self);
+        let on_rebased: Arc<dyn Fn(Arc<SessionDoc>) + Send + Sync> = Arc::new(move |next| {
+            if let Some(core) = rebased_core.upgrade() {
+                core.replace_doc(next);
+            }
+        });
+        let doc = self.doc();
         let persister =
-            crate::live::persister::Persister::new(&self.doc, live.store.clone(), &self.chat_id);
+            crate::live::persister::Persister::new(&doc, live.store.clone(), &self.chat_id);
         persister.start(self.tasks.child_token());
         lock(&self.state).hydrated = true;
         *lock(&self.peer_mesh) = Some(mesh.clone());
         mesh.register_doc(
             chat.device_id,
             self.chat_id.clone(),
-            self.doc.clone(),
+            doc,
             persister,
             on_applied,
+            on_rebased,
             on_status,
         );
+    }
+
+    pub(crate) fn replace_doc(&self, next: Arc<SessionDoc>) {
+        let _gate = lock(&self.write_gate);
+        let sink = self.dirty.clone();
+        let sub = next.doc().subscribe_root(Arc::new(move |event| {
+            lock(&sink).observe(&event);
+        }));
+        *write(&self.doc) = next;
+        *lock(&self.subscription) = sub;
+        *lock(&self.dirty) = Dirty::all();
+        lock(&self.state).tracker = Tracker::new();
+        self.schedule_refresh();
     }
 
     pub(crate) fn flush(&self) {
@@ -284,8 +305,8 @@ impl SessionCore {
         }
     }
 
-    pub(crate) fn doc(&self) -> &Arc<SessionDoc> {
-        &self.doc
+    pub(crate) fn doc(&self) -> Arc<SessionDoc> {
+        read(&self.doc).clone()
     }
 
     fn client(&self) -> Result<Arc<ClientInner>> {
@@ -304,9 +325,10 @@ impl SessionCore {
             let _gate = lock(&self.write_gate);
             let client = self.client()?;
             if let Some(live) = client.live() {
-                live.persist_registry(&client)?;
+                live.persist_registry_if_dirty(&client)?;
             }
-            let result = f(&self.doc)?;
+            let doc = self.doc();
+            let result = f(&doc)?;
             if let Some(live) = client.live() {
                 live.peer_mesh().mark_doc_dirty(&self.chat_id, true);
             }
@@ -357,15 +379,16 @@ impl SessionCore {
         {
             let mut st = lock(&self.state);
             send_before = oldest_state(&st.pending);
-            let change = st.tracker.refresh(self.doc.doc(), &dirty);
+            let doc = self.doc();
+            let change = st.tracker.refresh(doc.doc(), &dirty);
             if dirty.queue {
-                st.queue = self.doc.read_queue().unwrap_or_default();
+                st.queue = doc.read_queue().unwrap_or_default();
             }
             if dirty.commands {
-                st.commands = self.doc.read_commands().unwrap_or_default();
+                st.commands = doc.read_commands().unwrap_or_default();
             }
             if dirty.meta {
-                st.context_usage = self.doc.context_usage();
+                st.context_usage = doc.context_usage();
             }
             let echoes_changed = derive_pending(&mut st, &client.config.device_id, degraded, now);
             send_after = oldest_state(&st.pending);

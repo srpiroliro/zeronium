@@ -364,19 +364,1013 @@ pub fn diff_transcript_with<E: Borrow<SessionMessageEntry>>(
     }
 }
 
-pub fn entry_sum(json: &serde_json::Value) -> u64 {
-    struct Fnv(u64);
-    impl Fnv {
-        fn bytes(&mut self, bytes: &[u8]) {
-            for byte in bytes {
-                self.0 ^= u64::from(*byte);
-                self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
-            }
-        }
-        fn len(&mut self, len: usize) {
-            self.bytes(&(len as u64).to_le_bytes());
+struct Fnv(u64);
+
+impl Fnv {
+    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0100_0000_01b3;
+
+    fn new() -> Self {
+        Self(Self::OFFSET_BASIS)
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 ^= u64::from(*byte);
+            self.0 = self.0.wrapping_mul(Self::PRIME);
         }
     }
+
+    fn len(&mut self, len: usize) {
+        self.bytes(&(len as u64).to_le_bytes());
+    }
+}
+
+trait FnvSink {
+    fn write_bytes(&mut self, bytes: &[u8]);
+
+    fn write_len(&mut self, len: usize) {
+        self.write_bytes(&(len as u64).to_le_bytes());
+    }
+
+    fn write_null(&mut self) {
+        self.write_bytes(&[0]);
+    }
+
+    fn write_bool(&mut self, b: bool) {
+        self.write_bytes(&[1, u8::from(b)]);
+    }
+
+    fn write_number_bytes(&mut self, ascii: &[u8]) {
+        self.write_bytes(&[2]);
+        self.write_len(ascii.len());
+        self.write_bytes(ascii);
+    }
+
+    fn write_i64(&mut self, v: i64) {
+        let mut buf = [0u8; 24];
+        let s = fmt_i64(v, &mut buf);
+        self.write_number_bytes(s);
+    }
+
+    fn write_u64(&mut self, v: u64) {
+        let mut buf = [0u8; 24];
+        let s = fmt_u64(v, &mut buf);
+        self.write_number_bytes(s);
+    }
+
+    fn write_str(&mut self, s: &str) {
+        self.write_bytes(&[3]);
+        self.write_len(s.len());
+        self.write_bytes(s.as_bytes());
+    }
+
+    fn write_array_header(&mut self, len: usize) {
+        self.write_bytes(&[4]);
+        self.write_len(len);
+    }
+
+    fn write_object_header(&mut self, len: usize) {
+        self.write_bytes(&[5]);
+        self.write_len(len);
+    }
+
+    fn write_key(&mut self, key: &str) {
+        self.write_len(key.len());
+        self.write_bytes(key.as_bytes());
+    }
+}
+
+impl FnvSink for Fnv {
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        self.bytes(bytes);
+    }
+}
+
+impl FnvSink for Vec<u8> {
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        self.extend_from_slice(bytes);
+    }
+}
+
+fn fmt_u64(mut v: u64, buf: &mut [u8; 24]) -> &[u8] {
+    let mut i = buf.len();
+    if v == 0 {
+        i -= 1;
+        buf[i] = b'0';
+        return &buf[i..];
+    }
+    while v > 0 {
+        i -= 1;
+        buf[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+    }
+    &buf[i..]
+}
+
+fn fmt_i64(v: i64, buf: &mut [u8; 24]) -> &[u8] {
+    if v >= 0 {
+        return fmt_u64(v as u64, buf);
+    }
+    let abs = v.unsigned_abs();
+    let len = fmt_u64(abs, buf).len();
+    let start = buf.len() - len - 1;
+    buf[start] = b'-';
+    &buf[start..]
+}
+
+fn fmt_u128(mut v: u128, buf: &mut [u8; 40]) -> &[u8] {
+    let mut i = buf.len();
+    if v == 0 {
+        i -= 1;
+        buf[i] = b'0';
+        return &buf[i..];
+    }
+    while v > 0 {
+        i -= 1;
+        buf[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+    }
+    &buf[i..]
+}
+
+fn fmt_i128(v: i128, buf: &mut [u8; 40]) -> &[u8] {
+    if v >= 0 {
+        return fmt_u128(v as u128, buf);
+    }
+    let abs = v.unsigned_abs();
+    let len = fmt_u128(abs, buf).len();
+    let start = buf.len() - len - 1;
+    buf[start] = b'-';
+    &buf[start..]
+}
+
+#[derive(Debug)]
+struct FnvSerError(String);
+
+impl std::fmt::Display for FnvSerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for FnvSerError {}
+
+impl serde::ser::Error for FnvSerError {
+    fn custom<T: std::fmt::Display>(msg: T) -> Self {
+        Self(msg.to_string())
+    }
+}
+
+struct FnvSerializer<'a, S: FnvSink> {
+    sink: &'a mut S,
+}
+
+enum SeqSer<'a, S: FnvSink> {
+    Streaming {
+        sink: &'a mut S,
+    },
+    Buffered {
+        sink: &'a mut S,
+        buf: Vec<u8>,
+        count: usize,
+    },
+}
+
+impl<S: FnvSink> serde::ser::SerializeSeq for SeqSer<'_, S> {
+    type Ok = ();
+    type Error = FnvSerError;
+
+    fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
+        match self {
+            SeqSer::Streaming { sink } => value.serialize(FnvSerializer { sink: *sink }),
+            SeqSer::Buffered { buf, count, .. } => {
+                *count += 1;
+                value.serialize(FnvSerializer { sink: buf })
+            }
+        }
+    }
+
+    fn end(self) -> Result<Self::Ok, Self::Error> {
+        match self {
+            SeqSer::Streaming { .. } => Ok(()),
+            SeqSer::Buffered { sink, buf, count } => {
+                sink.write_array_header(count);
+                sink.write_bytes(&buf);
+                Ok(())
+            }
+        }
+    }
+}
+
+impl<S: FnvSink> serde::ser::SerializeTuple for SeqSer<'_, S> {
+    type Ok = ();
+    type Error = FnvSerError;
+
+    fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
+        serde::ser::SerializeSeq::serialize_element(self, value)
+    }
+
+    fn end(self) -> Result<Self::Ok, Self::Error> {
+        serde::ser::SerializeSeq::end(self)
+    }
+}
+
+impl<S: FnvSink> serde::ser::SerializeTupleStruct for SeqSer<'_, S> {
+    type Ok = ();
+    type Error = FnvSerError;
+
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
+        serde::ser::SerializeSeq::serialize_element(self, value)
+    }
+
+    fn end(self) -> Result<Self::Ok, Self::Error> {
+        serde::ser::SerializeSeq::end(self)
+    }
+}
+
+impl<S: FnvSink> serde::ser::SerializeTupleVariant for SeqSer<'_, S> {
+    type Ok = ();
+    type Error = FnvSerError;
+
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
+        serde::ser::SerializeSeq::serialize_element(self, value)
+    }
+
+    fn end(self) -> Result<Self::Ok, Self::Error> {
+        serde::ser::SerializeSeq::end(self)
+    }
+}
+
+struct MapKeySerializer;
+
+impl serde::Serializer for MapKeySerializer {
+    type Ok = String;
+    type Error = FnvSerError;
+    type SerializeSeq = serde::ser::Impossible<String, FnvSerError>;
+    type SerializeTuple = serde::ser::Impossible<String, FnvSerError>;
+    type SerializeTupleStruct = serde::ser::Impossible<String, FnvSerError>;
+    type SerializeTupleVariant = serde::ser::Impossible<String, FnvSerError>;
+    type SerializeMap = serde::ser::Impossible<String, FnvSerError>;
+    type SerializeStruct = serde::ser::Impossible<String, FnvSerError>;
+    type SerializeStructVariant = serde::ser::Impossible<String, FnvSerError>;
+
+    fn serialize_bool(self, v: bool) -> Result<Self::Ok, Self::Error> {
+        Ok(if v { "true" } else { "false" }.to_owned())
+    }
+    fn serialize_i8(self, v: i8) -> Result<Self::Ok, Self::Error> {
+        Ok(v.to_string())
+    }
+    fn serialize_i16(self, v: i16) -> Result<Self::Ok, Self::Error> {
+        Ok(v.to_string())
+    }
+    fn serialize_i32(self, v: i32) -> Result<Self::Ok, Self::Error> {
+        Ok(v.to_string())
+    }
+    fn serialize_i64(self, v: i64) -> Result<Self::Ok, Self::Error> {
+        Ok(v.to_string())
+    }
+    fn serialize_i128(self, v: i128) -> Result<Self::Ok, Self::Error> {
+        Ok(v.to_string())
+    }
+    fn serialize_u8(self, v: u8) -> Result<Self::Ok, Self::Error> {
+        Ok(v.to_string())
+    }
+    fn serialize_u16(self, v: u16) -> Result<Self::Ok, Self::Error> {
+        Ok(v.to_string())
+    }
+    fn serialize_u32(self, v: u32) -> Result<Self::Ok, Self::Error> {
+        Ok(v.to_string())
+    }
+    fn serialize_u64(self, v: u64) -> Result<Self::Ok, Self::Error> {
+        Ok(v.to_string())
+    }
+    fn serialize_u128(self, v: u128) -> Result<Self::Ok, Self::Error> {
+        Ok(v.to_string())
+    }
+    fn serialize_f32(self, _v: f32) -> Result<Self::Ok, Self::Error> {
+        Err(FnvSerError("key must be a string".into()))
+    }
+    fn serialize_f64(self, _v: f64) -> Result<Self::Ok, Self::Error> {
+        Err(FnvSerError("key must be a string".into()))
+    }
+    fn serialize_char(self, v: char) -> Result<Self::Ok, Self::Error> {
+        Ok(v.to_string())
+    }
+    fn serialize_str(self, v: &str) -> Result<Self::Ok, Self::Error> {
+        Ok(v.to_owned())
+    }
+    fn serialize_bytes(self, _v: &[u8]) -> Result<Self::Ok, Self::Error> {
+        Err(FnvSerError("key must be a string".into()))
+    }
+    fn serialize_none(self) -> Result<Self::Ok, Self::Error> {
+        Err(FnvSerError("key must be a string".into()))
+    }
+    fn serialize_some<T: ?Sized + Serialize>(self, value: &T) -> Result<Self::Ok, Self::Error> {
+        value.serialize(self)
+    }
+    fn serialize_unit(self) -> Result<Self::Ok, Self::Error> {
+        Err(FnvSerError("key must be a string".into()))
+    }
+    fn serialize_unit_struct(self, _name: &'static str) -> Result<Self::Ok, Self::Error> {
+        Err(FnvSerError("key must be a string".into()))
+    }
+    fn serialize_unit_variant(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        variant: &'static str,
+    ) -> Result<Self::Ok, Self::Error> {
+        Ok(variant.to_owned())
+    }
+    fn serialize_newtype_struct<T: ?Sized + Serialize>(
+        self,
+        _name: &'static str,
+        value: &T,
+    ) -> Result<Self::Ok, Self::Error> {
+        value.serialize(self)
+    }
+    fn serialize_newtype_variant<T: ?Sized + Serialize>(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        _variant: &'static str,
+        _value: &T,
+    ) -> Result<Self::Ok, Self::Error> {
+        Err(FnvSerError("key must be a string".into()))
+    }
+    fn serialize_seq(self, _len: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
+        Err(FnvSerError("key must be a string".into()))
+    }
+    fn serialize_tuple(self, _len: usize) -> Result<Self::SerializeTuple, Self::Error> {
+        Err(FnvSerError("key must be a string".into()))
+    }
+    fn serialize_tuple_struct(
+        self,
+        _name: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeTupleStruct, Self::Error> {
+        Err(FnvSerError("key must be a string".into()))
+    }
+    fn serialize_tuple_variant(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        _variant: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeTupleVariant, Self::Error> {
+        Err(FnvSerError("key must be a string".into()))
+    }
+    fn serialize_map(self, _len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
+        Err(FnvSerError("key must be a string".into()))
+    }
+    fn serialize_struct(
+        self,
+        _name: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeStruct, Self::Error> {
+        Err(FnvSerError("key must be a string".into()))
+    }
+    fn serialize_struct_variant(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        _variant: &'static str,
+        _len: usize,
+    ) -> Result<Self::SerializeStructVariant, Self::Error> {
+        Err(FnvSerError("key must be a string".into()))
+    }
+}
+
+struct MapSer<'a, S: FnvSink> {
+    sink: &'a mut S,
+    entries: Vec<(std::borrow::Cow<'static, str>, usize, usize)>,
+    buf: Vec<u8>,
+    current_key: Option<std::borrow::Cow<'static, str>>,
+}
+
+impl<'a, S: FnvSink> MapSer<'a, S> {
+    fn new(sink: &'a mut S, len: Option<usize>) -> Self {
+        Self {
+            sink,
+            entries: Vec::with_capacity(len.unwrap_or(4)),
+            buf: Vec::new(),
+            current_key: None,
+        }
+    }
+
+    fn finish(mut self) -> Result<(), FnvSerError> {
+        if self.entries.len() > 1 {
+            let strictly_sorted = self.entries.windows(2).all(|w| w[0].0 < w[1].0);
+            if !strictly_sorted {
+                self.entries.sort_by(|a, b| a.0.cmp(&b.0));
+                // Match serde_json::Map::insert last-wins semantics for duplicate keys.
+                let mut write = 0usize;
+                for read in 0..self.entries.len() {
+                    if write > 0 && self.entries[write - 1].0 == self.entries[read].0 {
+                        self.entries[write - 1] = self.entries[read].clone();
+                    } else {
+                        if write != read {
+                            self.entries.swap(write, read);
+                        }
+                        write += 1;
+                    }
+                }
+                self.entries.truncate(write);
+            }
+        }
+        self.sink.write_object_header(self.entries.len());
+        for (key, start, end) in &self.entries {
+            self.sink.write_key(key);
+            self.sink.write_bytes(&self.buf[*start..*end]);
+        }
+        Ok(())
+    }
+}
+
+impl<S: FnvSink> serde::ser::SerializeMap for MapSer<'_, S> {
+    type Ok = ();
+    type Error = FnvSerError;
+
+    fn serialize_key<T: ?Sized + Serialize>(&mut self, key: &T) -> Result<(), Self::Error> {
+        let key = key.serialize(MapKeySerializer)?;
+        self.current_key = Some(std::borrow::Cow::Owned(key));
+        Ok(())
+    }
+
+    fn serialize_value<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
+        let Some(key) = self.current_key.take() else {
+            return Err(FnvSerError("serialize_value called before serialize_key".into()));
+        };
+        let start = self.buf.len();
+        value.serialize(FnvSerializer { sink: &mut self.buf })?;
+        let end = self.buf.len();
+        self.entries.push((key, start, end));
+        Ok(())
+    }
+
+    fn end(self) -> Result<Self::Ok, Self::Error> {
+        self.finish()
+    }
+}
+
+impl<S: FnvSink> serde::ser::SerializeStruct for MapSer<'_, S> {
+    type Ok = ();
+    type Error = FnvSerError;
+
+    fn serialize_field<T: ?Sized + Serialize>(
+        &mut self,
+        key: &'static str,
+        value: &T,
+    ) -> Result<(), Self::Error> {
+        let start = self.buf.len();
+        value.serialize(FnvSerializer { sink: &mut self.buf })?;
+        let end = self.buf.len();
+        self.entries
+            .push((std::borrow::Cow::Borrowed(key), start, end));
+        Ok(())
+    }
+
+    fn end(self) -> Result<Self::Ok, Self::Error> {
+        self.finish()
+    }
+}
+
+impl<S: FnvSink> serde::ser::SerializeStructVariant for MapSer<'_, S> {
+    type Ok = ();
+    type Error = FnvSerError;
+
+    fn serialize_field<T: ?Sized + Serialize>(
+        &mut self,
+        key: &'static str,
+        value: &T,
+    ) -> Result<(), Self::Error> {
+        serde::ser::SerializeStruct::serialize_field(self, key, value)
+    }
+
+    fn end(self) -> Result<Self::Ok, Self::Error> {
+        self.finish()
+    }
+}
+
+impl<'a, S: FnvSink> serde::Serializer for FnvSerializer<'a, S> {
+    type Ok = ();
+    type Error = FnvSerError;
+    type SerializeSeq = SeqSer<'a, S>;
+    type SerializeTuple = SeqSer<'a, S>;
+    type SerializeTupleStruct = SeqSer<'a, S>;
+    type SerializeTupleVariant = SeqSer<'a, S>;
+    type SerializeMap = MapSer<'a, S>;
+    type SerializeStruct = MapSer<'a, S>;
+    type SerializeStructVariant = MapSer<'a, S>;
+
+    fn serialize_bool(self, v: bool) -> Result<Self::Ok, Self::Error> {
+        self.sink.write_bool(v);
+        Ok(())
+    }
+    fn serialize_i8(self, v: i8) -> Result<Self::Ok, Self::Error> {
+        self.sink.write_i64(i64::from(v));
+        Ok(())
+    }
+    fn serialize_i16(self, v: i16) -> Result<Self::Ok, Self::Error> {
+        self.sink.write_i64(i64::from(v));
+        Ok(())
+    }
+    fn serialize_i32(self, v: i32) -> Result<Self::Ok, Self::Error> {
+        self.sink.write_i64(i64::from(v));
+        Ok(())
+    }
+    fn serialize_i64(self, v: i64) -> Result<Self::Ok, Self::Error> {
+        self.sink.write_i64(v);
+        Ok(())
+    }
+    fn serialize_i128(self, v: i128) -> Result<Self::Ok, Self::Error> {
+        let mut buf = [0u8; 40];
+        self.sink.write_number_bytes(fmt_i128(v, &mut buf));
+        Ok(())
+    }
+    fn serialize_u8(self, v: u8) -> Result<Self::Ok, Self::Error> {
+        self.sink.write_u64(u64::from(v));
+        Ok(())
+    }
+    fn serialize_u16(self, v: u16) -> Result<Self::Ok, Self::Error> {
+        self.sink.write_u64(u64::from(v));
+        Ok(())
+    }
+    fn serialize_u32(self, v: u32) -> Result<Self::Ok, Self::Error> {
+        self.sink.write_u64(u64::from(v));
+        Ok(())
+    }
+    fn serialize_u64(self, v: u64) -> Result<Self::Ok, Self::Error> {
+        self.sink.write_u64(v);
+        Ok(())
+    }
+    fn serialize_u128(self, v: u128) -> Result<Self::Ok, Self::Error> {
+        let mut buf = [0u8; 40];
+        self.sink.write_number_bytes(fmt_u128(v, &mut buf));
+        Ok(())
+    }
+    fn serialize_f32(self, v: f32) -> Result<Self::Ok, Self::Error> {
+        self.serialize_f64(f64::from(v))
+    }
+    fn serialize_f64(self, v: f64) -> Result<Self::Ok, Self::Error> {
+        match serde_json::Number::from_f64(v) {
+            Some(n) => {
+                let s = n.to_string();
+                self.sink.write_number_bytes(s.as_bytes());
+            }
+            None => self.sink.write_null(),
+        }
+        Ok(())
+    }
+    fn serialize_char(self, v: char) -> Result<Self::Ok, Self::Error> {
+        let mut buf = [0u8; 4];
+        self.sink.write_str(v.encode_utf8(&mut buf));
+        Ok(())
+    }
+    fn serialize_str(self, v: &str) -> Result<Self::Ok, Self::Error> {
+        self.sink.write_str(v);
+        Ok(())
+    }
+    fn serialize_bytes(self, v: &[u8]) -> Result<Self::Ok, Self::Error> {
+        self.sink.write_array_header(v.len());
+        for &b in v {
+            self.sink.write_u64(u64::from(b));
+        }
+        Ok(())
+    }
+    fn serialize_none(self) -> Result<Self::Ok, Self::Error> {
+        self.sink.write_null();
+        Ok(())
+    }
+    fn serialize_some<T: ?Sized + Serialize>(self, value: &T) -> Result<Self::Ok, Self::Error> {
+        value.serialize(self)
+    }
+    fn serialize_unit(self) -> Result<Self::Ok, Self::Error> {
+        self.sink.write_null();
+        Ok(())
+    }
+    fn serialize_unit_struct(self, _name: &'static str) -> Result<Self::Ok, Self::Error> {
+        self.sink.write_null();
+        Ok(())
+    }
+    fn serialize_unit_variant(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        variant: &'static str,
+    ) -> Result<Self::Ok, Self::Error> {
+        self.sink.write_str(variant);
+        Ok(())
+    }
+    fn serialize_newtype_struct<T: ?Sized + Serialize>(
+        self,
+        _name: &'static str,
+        value: &T,
+    ) -> Result<Self::Ok, Self::Error> {
+        value.serialize(self)
+    }
+    fn serialize_newtype_variant<T: ?Sized + Serialize>(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        variant: &'static str,
+        value: &T,
+    ) -> Result<Self::Ok, Self::Error> {
+        self.sink.write_object_header(1);
+        self.sink.write_key(variant);
+        value.serialize(self)
+    }
+    fn serialize_seq(self, len: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
+        match len {
+            Some(n) => {
+                self.sink.write_array_header(n);
+                Ok(SeqSer::Streaming { sink: self.sink })
+            }
+            None => Ok(SeqSer::Buffered {
+                sink: self.sink,
+                buf: Vec::new(),
+                count: 0,
+            }),
+        }
+    }
+    fn serialize_tuple(self, len: usize) -> Result<Self::SerializeTuple, Self::Error> {
+        self.sink.write_array_header(len);
+        Ok(SeqSer::Streaming { sink: self.sink })
+    }
+    fn serialize_tuple_struct(
+        self,
+        _name: &'static str,
+        len: usize,
+    ) -> Result<Self::SerializeTupleStruct, Self::Error> {
+        self.sink.write_array_header(len);
+        Ok(SeqSer::Streaming { sink: self.sink })
+    }
+    fn serialize_tuple_variant(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        variant: &'static str,
+        len: usize,
+    ) -> Result<Self::SerializeTupleVariant, Self::Error> {
+        self.sink.write_object_header(1);
+        self.sink.write_key(variant);
+        self.sink.write_array_header(len);
+        Ok(SeqSer::Streaming { sink: self.sink })
+    }
+    fn serialize_map(self, len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
+        Ok(MapSer::new(self.sink, len))
+    }
+    fn serialize_struct(
+        self,
+        _name: &'static str,
+        len: usize,
+    ) -> Result<Self::SerializeStruct, Self::Error> {
+        Ok(MapSer::new(self.sink, Some(len)))
+    }
+    fn serialize_struct_variant(
+        self,
+        _name: &'static str,
+        _variant_index: u32,
+        variant: &'static str,
+        len: usize,
+    ) -> Result<Self::SerializeStructVariant, Self::Error> {
+        self.sink.write_object_header(1);
+        self.sink.write_key(variant);
+        Ok(MapSer::new(self.sink, Some(len)))
+    }
+}
+
+fn feed_part(part: &MessagePart, h: &mut Fnv) -> Result<(), FnvSerError> {
+    use crate::parts::{SubagentStatus, ToolDiffStat};
+    match part {
+        MessagePart::Text { id, text } => {
+            h.write_object_header(3);
+            h.write_key("id");
+            h.write_str(id);
+            h.write_key("kind");
+            h.write_str("text");
+            h.write_key("text");
+            h.write_str(text);
+        }
+        MessagePart::Reasoning { id, text } => {
+            h.write_object_header(3);
+            h.write_key("id");
+            h.write_str(id);
+            h.write_key("kind");
+            h.write_str("reasoning");
+            h.write_key("text");
+            h.write_str(text);
+        }
+        MessagePart::Image {
+            id,
+            path,
+            name,
+            mime_type,
+        } => {
+            h.write_object_header(5);
+            h.write_key("id");
+            h.write_str(id);
+            h.write_key("kind");
+            h.write_str("image");
+            h.write_key("mimeType");
+            h.write_str(mime_type);
+            h.write_key("name");
+            h.write_str(name);
+            h.write_key("path");
+            h.write_str(path);
+        }
+        MessagePart::Visual { id, path, title } => {
+            h.write_object_header(4);
+            h.write_key("id");
+            h.write_str(id);
+            h.write_key("kind");
+            h.write_str("visual");
+            h.write_key("path");
+            h.write_str(path);
+            h.write_key("title");
+            h.write_str(title);
+        }
+        MessagePart::Error { id, message } => {
+            h.write_object_header(3);
+            h.write_key("id");
+            h.write_str(id);
+            h.write_key("kind");
+            h.write_str("error");
+            h.write_key("message");
+            h.write_str(message);
+        }
+        MessagePart::Fork {
+            id,
+            source_chat_id,
+            source_title,
+        } => {
+            h.write_object_header(4);
+            h.write_key("id");
+            h.write_str(id);
+            h.write_key("kind");
+            h.write_str("fork");
+            h.write_key("sourceChatId");
+            h.write_str(source_chat_id);
+            h.write_key("sourceTitle");
+            h.write_str(source_title);
+        }
+        MessagePart::Switch {
+            id,
+            from,
+            to,
+            from_harness,
+            to_harness,
+        } => {
+            let len = 4
+                + usize::from(from_harness.is_some())
+                + usize::from(to_harness.is_some());
+            h.write_object_header(len);
+            h.write_key("from");
+            h.write_str(from);
+            if let Some(fh) = from_harness {
+                h.write_key("fromHarness");
+                h.write_str(fh);
+            }
+            h.write_key("id");
+            h.write_str(id);
+            h.write_key("kind");
+            h.write_str("switch");
+            h.write_key("to");
+            h.write_str(to);
+            if let Some(th) = to_harness {
+                h.write_key("toHarness");
+                h.write_str(th);
+            }
+        }
+        MessagePart::Input {
+            id,
+            request_id,
+            questions,
+            resolved,
+            answers,
+        } => {
+            let len = 5 + usize::from(answers.is_some());
+            h.write_object_header(len);
+            if let Some(answers) = answers {
+                h.write_key("answers");
+                answers.serialize(FnvSerializer { sink: h })?;
+            }
+            h.write_key("id");
+            h.write_str(id);
+            h.write_key("kind");
+            h.write_str("input");
+            h.write_key("questions");
+            questions.serialize(FnvSerializer { sink: h })?;
+            h.write_key("requestId");
+            h.write_str(request_id);
+            h.write_key("resolved");
+            h.write_bool(*resolved);
+        }
+        MessagePart::Tool {
+            id,
+            call,
+            is_error,
+            resolved,
+            output,
+            diff,
+            output_ref,
+            output_bytes,
+            diff_ref,
+            diff_stats,
+            subagent_ref,
+            subagent_status,
+            subagent_tail,
+            preview_paths,
+            exit_code,
+            output_truncated,
+            output_lines,
+            review,
+            chats,
+            privacy_suppressed,
+            execution_key,
+        } => {
+            let len = 5
+                + usize::from(!chats.is_empty())
+                + usize::from(diff.is_some())
+                + usize::from(diff_ref.is_some())
+                + usize::from(diff_stats.is_some())
+                + usize::from(execution_key.is_some())
+                + usize::from(exit_code.is_some())
+                + usize::from(output.is_some())
+                + usize::from(output_bytes.is_some())
+                + usize::from(output_lines.is_some())
+                + usize::from(output_ref.is_some())
+                + usize::from(*output_truncated)
+                + usize::from(!preview_paths.is_empty())
+                + usize::from(*privacy_suppressed)
+                + usize::from(review.is_some())
+                + usize::from(subagent_ref.is_some())
+                + usize::from(subagent_status.is_some())
+                + usize::from(subagent_tail.is_some());
+            h.write_object_header(len);
+            h.write_key("call");
+            call.serialize(FnvSerializer { sink: h })?;
+            if !chats.is_empty() {
+                h.write_key("chats");
+                h.write_array_header(chats.len());
+                for c in chats {
+                    h.write_str(c);
+                }
+            }
+            if let Some(diff) = diff {
+                h.write_key("diff");
+                diff.serialize(FnvSerializer { sink: h })?;
+            }
+            if let Some(diff_ref) = diff_ref {
+                h.write_key("diffRef");
+                h.write_str(diff_ref);
+            }
+            if let Some(diff_stats) = diff_stats {
+                h.write_key("diffStats");
+                h.write_array_header(diff_stats.len());
+                for ToolDiffStat {
+                    path,
+                    additions,
+                    deletions,
+                } in diff_stats
+                {
+                    h.write_object_header(3);
+                    h.write_key("additions");
+                    h.write_u64(*additions);
+                    h.write_key("deletions");
+                    h.write_u64(*deletions);
+                    h.write_key("path");
+                    h.write_str(path);
+                }
+            }
+            if let Some(execution_key) = execution_key {
+                h.write_key("executionKey");
+                h.write_str(execution_key);
+            }
+            if let Some(exit_code) = exit_code {
+                h.write_key("exitCode");
+                h.write_i64(i64::from(*exit_code));
+            }
+            h.write_key("id");
+            h.write_str(id);
+            h.write_key("isError");
+            h.write_bool(*is_error);
+            h.write_key("kind");
+            h.write_str("tool");
+            if let Some(output) = output {
+                h.write_key("output");
+                h.write_str(output);
+            }
+            if let Some(output_bytes) = output_bytes {
+                h.write_key("outputBytes");
+                h.write_u64(*output_bytes);
+            }
+            if let Some(output_lines) = output_lines {
+                h.write_key("outputLines");
+                h.write_u64(*output_lines);
+            }
+            if let Some(output_ref) = output_ref {
+                h.write_key("outputRef");
+                h.write_str(output_ref);
+            }
+            if *output_truncated {
+                h.write_key("outputTruncated");
+                h.write_bool(true);
+            }
+            if !preview_paths.is_empty() {
+                h.write_key("previewPaths");
+                h.write_array_header(preview_paths.len());
+                for p in preview_paths {
+                    h.write_str(p);
+                }
+            }
+            if *privacy_suppressed {
+                h.write_key("privacySuppressed");
+                h.write_bool(true);
+            }
+            h.write_key("resolved");
+            h.write_bool(*resolved);
+            if let Some(review) = review {
+                h.write_key("review");
+                review.serialize(FnvSerializer { sink: h })?;
+            }
+            if let Some(subagent_ref) = subagent_ref {
+                h.write_key("subagentRef");
+                h.write_str(subagent_ref);
+            }
+            if let Some(subagent_status) = subagent_status {
+                h.write_key("subagentStatus");
+                h.write_str(match subagent_status {
+                    SubagentStatus::Running => "running",
+                    SubagentStatus::Done => "done",
+                    SubagentStatus::Failed => "failed",
+                });
+            }
+            if let Some(subagent_tail) = subagent_tail {
+                h.write_key("subagentTail");
+                h.write_str(subagent_tail);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn feed_entry(entry: &SessionMessageEntry, h: &mut Fnv) -> Result<(), FnvSerError> {
+    use crate::parts::MessageStatus;
+    use crate::schema::MessageRole;
+    let SessionMessageEntry {
+        id,
+        role,
+        parts,
+        created_at,
+        device_id,
+        status,
+        continuation_of,
+        duration_ms,
+    } = entry;
+    let len = 5
+        + usize::from(continuation_of.is_some())
+        + usize::from(duration_ms.is_some())
+        + usize::from(status.is_some());
+    h.write_object_header(len);
+    if let Some(continuation_of) = continuation_of {
+        h.write_key("continuationOf");
+        h.write_str(continuation_of);
+    }
+    h.write_key("createdAt");
+    h.write_i64(*created_at);
+    h.write_key("deviceId");
+    h.write_str(device_id);
+    if let Some(duration_ms) = duration_ms {
+        h.write_key("durationMs");
+        h.write_i64(*duration_ms);
+    }
+    h.write_key("id");
+    h.write_str(id);
+    h.write_key("parts");
+    h.write_array_header(parts.len());
+    for part in parts {
+        feed_part(part, h)?;
+    }
+    h.write_key("role");
+    h.write_str(match role {
+        MessageRole::User => "user",
+        MessageRole::Assistant => "assistant",
+        MessageRole::System => "system",
+    });
+    if let Some(status) = status {
+        h.write_key("status");
+        h.write_str(match status {
+            MessageStatus::Streaming => "streaming",
+            MessageStatus::Complete => "complete",
+            MessageStatus::Aborted => "aborted",
+        });
+    }
+    Ok(())
+}
+
+pub fn entry_sum(json: &serde_json::Value) -> u64 {
     fn feed(json: &serde_json::Value, h: &mut Fnv) {
         use serde_json::Value;
         match json {
@@ -411,7 +1405,7 @@ pub fn entry_sum(json: &serde_json::Value) -> u64 {
             }
         }
     }
-    let mut h = Fnv(0xcbf2_9ce4_8422_2325);
+    let mut h = Fnv::new();
     feed(json, &mut h);
     h.0
 }
@@ -428,7 +1422,11 @@ pub fn order_sum<'a>(ids: impl IntoIterator<Item = &'a str>) -> u64 {
 }
 
 pub fn entry_sum_of(entry: &SessionMessageEntry) -> u64 {
-    serde_json::to_value(entry).map_or(0, |json| entry_sum(&json))
+    let mut h = Fnv::new();
+    match feed_entry(entry, &mut h) {
+        Ok(()) => h.0,
+        Err(_) => 0,
+    }
 }
 
 pub fn delta_from_known<E: Borrow<SessionMessageEntry>>(
@@ -1176,5 +2174,259 @@ mod context_update_tests {
         let at = then.iter().position(|e| e.id == "e30").unwrap();
         then[at] = entry("e30", "grew more");
         check(&now, &then, 8);
+    }
+
+    #[test]
+    fn entry_sum_of_matches_json_value_entry_sum_for_every_part_variant() {
+        use crate::parts::{MessageStatus, SubagentStatus, ToolDiffStat};
+        use crate::schema::MessageRole;
+        use serde_json::json;
+        use zeronium_proto::{
+            TodoItem, TodoStatus, ToolCall, ToolDiff, ToolReview, ToolReviewStatus,
+            UserInputAnswer, UserInputQuestion,
+        };
+
+        let assert_exact = |label: &str, entry: &SessionMessageEntry| {
+            let expected = entry_sum(&serde_json::to_value(entry).unwrap());
+            let actual = entry_sum_of(entry);
+            assert_eq!(actual, expected, "FNV-1a mismatch for {label}");
+        };
+
+        let all_parts = vec![
+            MessagePart::Text {
+                id: "t-1".into(),
+                text: "hello 世界\nline 2".into(),
+            },
+            MessagePart::Image {
+                id: "img-1".into(),
+                path: "/tmp/shot.png".into(),
+                name: "shot.png".into(),
+                mime_type: "image/png".into(),
+            },
+            MessagePart::Visual {
+                id: "vis-1".into(),
+                path: "/tmp/chart.html".into(),
+                title: "Latency Chart".into(),
+            },
+            MessagePart::Reasoning {
+                id: "r-1".into(),
+                text: "step 1 -> step 2".into(),
+            },
+            MessagePart::Error {
+                id: "err-1".into(),
+                message: "timeout after 30s".into(),
+            },
+            MessagePart::Fork {
+                id: "fork-1".into(),
+                source_chat_id: "chat-0".into(),
+                source_title: "Root Chat".into(),
+            },
+            MessagePart::Switch {
+                id: "sw-1".into(),
+                from: "Claude".into(),
+                to: "Codex".into(),
+                from_harness: None,
+                to_harness: None,
+            },
+            MessagePart::Switch {
+                id: "sw-2".into(),
+                from: "Claude".into(),
+                to: "Codex".into(),
+                from_harness: Some("claude-code".into()),
+                to_harness: Some("codex".into()),
+            },
+            MessagePart::Input {
+                id: "in-1".into(),
+                request_id: "req-1".into(),
+                questions: vec![UserInputQuestion {
+                    id: "q1".into(),
+                    header: "Choice".into(),
+                    question: "Pick one".into(),
+                    options: vec!["Yes".into(), "No".into()],
+                    option_descriptions: vec!["Proceed".into(), "Stop".into()],
+                    multi_select: false,
+                    prefill: Some("Yes".into()),
+                    multiline: true,
+                    note: Some("optional note".into()),
+                }],
+                resolved: false,
+                answers: None,
+            },
+            MessagePart::Input {
+                id: "in-2".into(),
+                request_id: "req-2".into(),
+                questions: vec![],
+                resolved: true,
+                answers: Some(vec![UserInputAnswer {
+                    question_id: "q1".into(),
+                    labels: vec!["Yes".into(), "Extra".into()],
+                }]),
+            },
+            // Minimal Tool part (all optionals None / default)
+            MessagePart::Tool {
+                id: "tool-min".into(),
+                call: ToolCall::Exec {
+                    command: "ls -la".into(),
+                },
+                is_error: false,
+                resolved: false,
+                output: None,
+                diff: None,
+                output_ref: None,
+                output_bytes: None,
+                diff_ref: None,
+                diff_stats: None,
+                subagent_ref: None,
+                subagent_status: None,
+                subagent_tail: None,
+                preview_paths: Vec::new(),
+                exit_code: None,
+                output_truncated: false,
+                output_lines: None,
+                review: None,
+                chats: Vec::new(),
+                privacy_suppressed: false,
+                execution_key: None,
+            },
+            // Fully populated Tool part (every optional populated)
+            MessagePart::Tool {
+                id: "tool-max".into(),
+                call: ToolCall::Mcp {
+                    server: "github".into(),
+                    tool: "search".into(),
+                    input: Some(json!({
+                        "z_key": [true, false, null, -42, 0, 1.5, -0.0, 9007199254740991i64],
+                        "a_key": { "nested_b": "val", "nested_a": [] },
+                        "m_key": "utf8-✓"
+                    })),
+                },
+                is_error: true,
+                resolved: true,
+                output: Some("exit status 1\nfailed".into()),
+                diff: Some(ToolDiff {
+                    path: "src/lib.rs".into(),
+                    old_text: Some("old\n".into()),
+                    new_text: "new\nline2\n".into(),
+                    start_line: Some(12),
+                    truncated: true,
+                    total_additions: Some(2),
+                    total_deletions: Some(1),
+                }),
+                output_ref: Some("chat/tool-max".into()),
+                output_bytes: Some(u64::MAX),
+                diff_ref: Some("chat/tool-max.diff".into()),
+                diff_stats: Some(vec![ToolDiffStat {
+                    path: "src/lib.rs".into(),
+                    additions: 2,
+                    deletions: 1,
+                }]),
+                subagent_ref: Some("sub-chat-1".into()),
+                subagent_status: Some(SubagentStatus::Running),
+                subagent_tail: Some("compiling...".into()),
+                preview_paths: vec!["/a.png".into(), "/b.png".into()],
+                exit_code: Some(-1),
+                output_truncated: true,
+                output_lines: Some(500),
+                review: Some(ToolReview {
+                    status: ToolReviewStatus::Denied,
+                    risk: Some("high".into()),
+                    reason: Some("unsafe".into()),
+                }),
+                chats: vec!["c1".into(), "c2".into()],
+                privacy_suppressed: true,
+                execution_key: Some("exec-key-9".into()),
+            },
+            // Remaining ToolCall variants & SubagentStatus variants
+            MessagePart::Tool {
+                id: "tool-todo".into(),
+                call: ToolCall::Todo {
+                    items: vec![
+                        TodoItem::new("first", TodoStatus::Completed),
+                        TodoItem::new("second", TodoStatus::InProgress),
+                    ],
+                },
+                is_error: false,
+                resolved: true,
+                output: None,
+                diff: None,
+                output_ref: None,
+                output_bytes: None,
+                diff_ref: None,
+                diff_stats: None,
+                subagent_ref: None,
+                subagent_status: Some(SubagentStatus::Done),
+                subagent_tail: None,
+                preview_paths: Vec::new(),
+                exit_code: Some(0),
+                output_truncated: false,
+                output_lines: None,
+                review: None,
+                chats: Vec::new(),
+                privacy_suppressed: false,
+                execution_key: None,
+            },
+            MessagePart::Tool {
+                id: "tool-unknown".into(),
+                call: ToolCall::Unknown {
+                    name: "custom_tool".into(),
+                    input: Some(json!({ "b": 2, "a": 1, "nan_as_null": null })),
+                },
+                is_error: false,
+                resolved: true,
+                output: None,
+                diff: None,
+                output_ref: None,
+                output_bytes: None,
+                diff_ref: None,
+                diff_stats: None,
+                subagent_ref: None,
+                subagent_status: Some(SubagentStatus::Failed),
+                subagent_tail: None,
+                preview_paths: Vec::new(),
+                exit_code: None,
+                output_truncated: false,
+                output_lines: None,
+                review: None,
+                chats: Vec::new(),
+                privacy_suppressed: false,
+                execution_key: None,
+            },
+        ];
+
+        // Test every part individually and combined, across roles/statuses/optionals/edge ints.
+        for (ix, part) in all_parts.iter().enumerate() {
+            let e = SessionMessageEntry {
+                id: format!("single-{ix}"),
+                role: match ix % 3 {
+                    0 => MessageRole::User,
+                    1 => MessageRole::Assistant,
+                    _ => MessageRole::System,
+                },
+                parts: vec![part.clone()],
+                created_at: if ix == 0 { i64::MIN } else if ix == 1 { i64::MAX } else { -(ix as i64) },
+                device_id: format!("dev-{ix}"),
+                status: match ix % 4 {
+                    0 => None,
+                    1 => Some(MessageStatus::Streaming),
+                    2 => Some(MessageStatus::Complete),
+                    _ => Some(MessageStatus::Aborted),
+                },
+                continuation_of: (ix % 2 == 0).then(|| "root-0".into()),
+                duration_ms: (ix % 3 == 0).then_some(12_345),
+            };
+            assert_exact(&format!("part-{ix}"), &e);
+        }
+
+        let combined = SessionMessageEntry {
+            id: "combined".into(),
+            role: MessageRole::Assistant,
+            parts: all_parts,
+            created_at: 1_700_000_000_000,
+            device_id: "mac".into(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: Some("root".into()),
+            duration_ms: Some(9876),
+        };
+        assert_exact("combined", &combined);
     }
 }

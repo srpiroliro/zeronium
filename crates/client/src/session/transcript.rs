@@ -10,9 +10,17 @@ use zeronium_doc::{MessagePart, SessionMessageEntry};
 use super::snapshot::{AppendHint, Entry};
 
 #[derive(Debug, Default)]
+pub(crate) struct EntryDirty {
+    pub full: bool,
+    pub clear_parts: bool,
+    pub parts_list: bool,
+    pub parts: HashSet<ContainerID>,
+}
+
+#[derive(Debug, Default)]
 pub(crate) struct Dirty {
     pub list: bool,
-    pub entries: HashSet<ContainerID>,
+    pub entries: HashMap<ContainerID, EntryDirty>,
     pub queue: bool,
     pub commands: bool,
     pub meta: bool,
@@ -22,7 +30,7 @@ impl Dirty {
     pub fn all() -> Self {
         Self {
             list: true,
-            entries: HashSet::new(),
+            entries: HashMap::new(),
             queue: true,
             commands: true,
             meta: true,
@@ -38,7 +46,35 @@ impl Dirty {
             match root.as_str() {
                 "messages" => match path.get(1) {
                     Some((entry, _)) => {
-                        self.entries.insert(entry.clone());
+                        let ed = self.entries.entry(entry.clone()).or_default();
+                        match path.get(2) {
+                            None => {
+                                ed.full = true;
+                                let parts_touched = match &change.diff {
+                                    loro::event::Diff::Map(map_delta) => {
+                                        map_delta.updated.contains_key("parts")
+                                    }
+                                    _ => true,
+                                };
+                                if parts_touched {
+                                    ed.clear_parts = true;
+                                }
+                            }
+                            Some((_, Index::Key(key))) if key.as_str() == "parts" => {
+                                match path.get(3) {
+                                    Some((part_cid, _)) => {
+                                        ed.parts.insert(part_cid.clone());
+                                    }
+                                    None => {
+                                        ed.parts_list = true;
+                                    }
+                                }
+                            }
+                            Some(_) => {
+                                ed.full = true;
+                                ed.clear_parts = true;
+                            }
+                        }
                     }
                     None => self.list = true,
                 },
@@ -55,6 +91,9 @@ struct Slot {
     cid: ContainerID,
     raw_rev: u64,
     entry: Option<Arc<SessionMessageEntry>>,
+    parts: HashMap<ContainerID, (MessagePart, usize)>,
+    part_order: Vec<ContainerID>,
+    part_index: HashMap<ContainerID, usize>,
 }
 
 #[derive(Debug, Default)]
@@ -73,9 +112,10 @@ pub(crate) struct Tracker {
     next_rev: u64,
     initialized: bool,
     pub decodes: u64,
+    pub part_decodes: u64,
 }
 
-fn decode(map: &LoroMap) -> Option<Arc<SessionMessageEntry>> {
+fn decode_fallback(map: &LoroMap) -> Option<Arc<SessionMessageEntry>> {
     let value = map.get_deep_value().to_json_value();
     match zeronium_doc::decode_entry_json(value) {
         Ok(entry) => Some(Arc::new(entry)),
@@ -84,6 +124,14 @@ fn decode(map: &LoroMap) -> Option<Arc<SessionMessageEntry>> {
             None
         }
     }
+}
+
+fn rebuild_part_index(order: &[ContainerID]) -> HashMap<ContainerID, usize> {
+    order
+        .iter()
+        .enumerate()
+        .map(|(i, cid)| (cid.clone(), i))
+        .collect()
 }
 
 impl Tracker {
@@ -97,6 +145,7 @@ impl Tracker {
             next_rev: 0,
             initialized: false,
             decodes: 0,
+            part_decodes: 0,
         }
     }
 
@@ -125,15 +174,115 @@ impl Tracker {
         }
     }
 
-    fn decode_slot(&mut self, cid: ContainerID, map: &LoroMap) -> Slot {
+    fn decode_slot(&mut self, doc: &LoroDoc, cid: ContainerID, map: &LoroMap) -> Slot {
         self.decodes += 1;
-        let entry = decode(map);
+        let mut parts = HashMap::new();
+        let mut part_order = Vec::new();
+        let mut part_reads = 0usize;
+        let entry = match zeronium_doc::decode_entry_map_cached(
+            doc,
+            map,
+            Some(&mut parts),
+            Some(&mut part_order),
+            &mut part_reads,
+        ) {
+            Some((entry, _)) => {
+                self.part_decodes += part_reads as u64;
+                Some(Arc::new(entry))
+            }
+            None => {
+                parts.clear();
+                part_order.clear();
+                decode_fallback(map)
+            }
+        };
+        let part_index = rebuild_part_index(&part_order);
         let raw_rev = self.next_rev();
         Slot {
             cid,
             raw_rev,
             entry,
+            parts,
+            part_order,
+            part_index,
         }
+    }
+
+    fn update_slot(&mut self, doc: &LoroDoc, slot: &mut Slot, map: &LoroMap, ed: &EntryDirty) {
+        self.decodes += 1;
+        // Fast path: only specific existing part(s) changed — no scalar or parts-list edits.
+        if !ed.full
+            && !ed.clear_parts
+            && !ed.parts_list
+            && !ed.parts.is_empty()
+            && let Some(prev_entry) = slot.entry.as_ref()
+            && slot.part_order.len() == prev_entry.parts.len()
+            && ed.parts.iter().all(|cid| slot.part_index.contains_key(cid))
+        {
+            let mut decoded_parts = Vec::with_capacity(ed.parts.len());
+            let mut all_ok = true;
+            for part_cid in &ed.parts {
+                let Some(Container::Map(part_map)) = doc.get_container(part_cid.clone()) else {
+                    all_ok = false;
+                    break;
+                };
+                match zeronium_doc::decode_part_map(doc, &part_map) {
+                    Some(part) => decoded_parts.push((part_cid.clone(), part)),
+                    None => {
+                        all_ok = false;
+                        break;
+                    }
+                }
+            }
+            if all_ok {
+                let mut next = (**prev_entry).clone();
+                let count = decoded_parts.len() as u64;
+                for (part_cid, part) in decoded_parts {
+                    let ix = slot.part_index[&part_cid];
+                    next.parts[ix] = part.clone();
+                    slot.parts.insert(part_cid, (part, 0));
+                }
+                self.part_decodes += count;
+                slot.entry = Some(Arc::new(next));
+                slot.raw_rev = self.next_rev();
+                return;
+            }
+        }
+
+        if ed.clear_parts {
+            slot.parts.clear();
+        } else {
+            for part_cid in &ed.parts {
+                slot.parts.remove(part_cid);
+            }
+        }
+        let mut part_reads = 0usize;
+        let entry = match zeronium_doc::decode_entry_map_cached(
+            doc,
+            map,
+            Some(&mut slot.parts),
+            Some(&mut slot.part_order),
+            &mut part_reads,
+        ) {
+            Some((entry, _)) => {
+                self.part_decodes += part_reads as u64;
+                if ed.parts_list
+                    || ed.clear_parts
+                    || slot.part_index.len() != slot.part_order.len()
+                {
+                    slot.part_index = rebuild_part_index(&slot.part_order);
+                }
+                Some(Arc::new(entry))
+            }
+            None => {
+                slot.parts.clear();
+                slot.part_order.clear();
+                slot.part_index.clear();
+                decode_fallback(map)
+            }
+        };
+        slot.entry = entry;
+        slot.raw_rev = self.next_rev();
     }
 
     pub fn refresh(&mut self, doc: &LoroDoc, dirty: &Dirty) -> Option<TranscriptChange> {
@@ -157,8 +306,13 @@ impl Tracker {
                 };
                 let cid = map.id();
                 let slot = match old.remove(&cid) {
-                    Some(slot) if !dirty.entries.contains(&cid) => slot,
-                    _ => self.decode_slot(cid, &map),
+                    Some(slot) if !dirty.entries.contains_key(&cid) => slot,
+                    Some(mut slot) => {
+                        let ed = &dirty.entries[&cid];
+                        self.update_slot(doc, &mut slot, &map, ed);
+                        slot
+                    }
+                    None => self.decode_slot(doc, cid, &map),
                 };
                 slots.push(slot);
             }
@@ -179,15 +333,26 @@ impl Tracker {
                 self.note_id(Some(&id), 1);
             }
         } else {
-            for cid in &dirty.entries {
+            for (cid, ed) in &dirty.entries {
                 let Some(&ix) = self.slot_index.get(cid) else {
                     continue;
                 };
                 let Some(Container::Map(map)) = doc.get_container(cid.clone()) else {
                     continue;
                 };
-                let slot = self.decode_slot(cid.clone(), &map);
                 let old_id = self.slots[ix].entry.as_ref().map(|e| e.id.clone());
+                let mut slot = std::mem::replace(
+                    &mut self.slots[ix],
+                    Slot {
+                        cid: cid.clone(),
+                        raw_rev: 0,
+                        entry: None,
+                        parts: HashMap::new(),
+                        part_order: Vec::new(),
+                        part_index: HashMap::new(),
+                    },
+                );
+                self.update_slot(doc, &mut slot, &map, ed);
                 let new_id = slot.entry.as_ref().map(|e| e.id.clone());
                 if old_id != new_id {
                     self.note_id(old_id.as_deref(), -1);
@@ -420,5 +585,42 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].message.parts.len(), 2);
         assert!(rig.tracker.contains_id("c1"));
+    }
+
+    #[test]
+    fn streaming_redecodes_only_changed_part_in_large_entry() {
+        let mut rig = Rig::new();
+        let mut parts: Vec<MessagePart> = (0..100)
+            .map(|i| MessagePart::Text {
+                id: format!("p{i}"),
+                text: format!("part {i} body"),
+            })
+            .collect();
+        let mut writer = SegmentWriter::begin(&rig.doc, "big", "host", 2).unwrap();
+        writer.sync(&parts).unwrap();
+        let mut state = writer.into_state();
+        rig.refresh().unwrap();
+        let initial_part_decodes = rig.tracker.part_decodes;
+        assert_eq!(initial_part_decodes, 100);
+
+        for word in [" one", " two", " three", " four", " five", " six"] {
+            if let MessagePart::Text { text, .. } = parts.last_mut().unwrap() {
+                text.push_str(word);
+            }
+            let mut writer = SegmentWriter::resume(&rig.doc, state.0, state.1);
+            writer.sync(&parts).unwrap();
+            state = writer.into_state();
+            let change = rig.refresh().unwrap();
+            assert_eq!(change.changed, vec!["big".to_owned()]);
+        }
+        assert_eq!(
+            rig.tracker.part_decodes - initial_part_decodes,
+            6,
+            "streaming 6 ticks into part 99 of a 100-part entry should decode only 6 parts"
+        );
+        let live = rig.tracker.entries().last().unwrap();
+        assert_eq!(live.message.parts, parts);
+        let hint = live.append.expect("append hint preserved");
+        assert_eq!(hint.part_index, 99);
     }
 }

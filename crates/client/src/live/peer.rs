@@ -111,6 +111,7 @@ struct RegisteredDoc {
     doc: Arc<SessionDoc>,
     persister: Arc<Persister>,
     on_applied: Arc<dyn Fn() + Send + Sync>,
+    on_rebased: Arc<dyn Fn(Arc<SessionDoc>) + Send + Sync>,
     on_status: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -286,6 +287,7 @@ impl ClientPeerMesh {
         doc: Arc<SessionDoc>,
         persister: Arc<Persister>,
         on_applied: Arc<dyn Fn() + Send + Sync>,
+        on_rebased: Arc<dyn Fn(Arc<SessionDoc>) + Send + Sync>,
         on_status: Arc<dyn Fn() + Send + Sync>,
     ) {
         {
@@ -297,6 +299,7 @@ impl ClientPeerMesh {
                     doc,
                     persister,
                     on_applied,
+                    on_rebased,
                     on_status,
                 },
             );
@@ -702,18 +705,23 @@ impl ClientPeerMesh {
                     d.doc.clone(),
                     d.persister.clone(),
                     d.on_applied.clone(),
+                    d.on_rebased.clone(),
                     d.on_status.clone(),
                 )
             })
         };
-        let Some((doc, persister, on_applied, on_status)) = reg else {
+        let Some((mut doc, persister, on_applied, on_rebased, on_status)) = reg else {
             return;
         };
 
         let (changes_tx, mut changes_rx) = watch::channel(0u64);
-        let _sub = doc.doc().subscribe_root(Arc::new(move |_| {
-            changes_tx.send_modify(|v| *v = v.wrapping_add(1));
-        }));
+        let subscribe = |doc: &SessionDoc, tx: &watch::Sender<u64>| {
+            let tx = tx.clone();
+            doc.doc().subscribe_root(Arc::new(move |_| {
+                tx.send_modify(|v| *v = v.wrapping_add(1));
+            }))
+        };
+        let mut _sub = subscribe(&doc, &changes_tx);
 
         let (mut rx, mut tx) = tokio::io::split(stream);
         let doc_for_vv = doc.clone();
@@ -743,16 +751,11 @@ impl ClientPeerMesh {
             let doc_clone = doc.clone();
             let pvv_snapshot = pvv.clone();
             let exported = tokio::task::spawn_blocking(move || {
-                let loro = doc_clone.doc();
-                let current = loro.oplog_vv();
+                let current = doc_clone.doc().oplog_vv();
                 if pvv_snapshot.includes_vv(&current) {
-                    return Ok::<_, loro::LoroError>(None);
+                    return Ok::<_, loro::LoroEncodeError>(None);
                 }
-                let delta = if pvv_snapshot.is_empty() {
-                    loro.export(loro::ExportMode::Snapshot)?
-                } else {
-                    loro.export(loro::ExportMode::updates(&pvv_snapshot))?
-                };
+                let delta = doc_clone.export_for_peer(&pvv_snapshot)?;
                 let current_bytes = current.encode();
                 let mut frame = Vec::with_capacity(5 + current_bytes.len() + delta.len());
                 frame.push(DOC_FRAME_DELTA);
@@ -808,14 +811,33 @@ impl ClientPeerMesh {
                             let delta_start = 5 + vv_len;
                             if delta_start < bytes.len() {
                                 let doc_clone = doc.clone();
-                                let ok = tokio::task::spawn_blocking(move || {
-                                    doc_clone.import(&bytes[delta_start..]).is_ok()
+                                let import_res = tokio::task::spawn_blocking(move || {
+                                    doc_clone.import_peer_bytes(&bytes[delta_start..])
                                 })
-                                .await
-                                .unwrap_or(false);
-                                if ok {
-                                    persister.dirty(false);
-                                    on_applied();
+                                .await;
+                                match import_res {
+                                    Ok(Ok(zeronium_doc::ImportPeerOutcome::Applied(_))) => {
+                                        persister.dirty(false);
+                                        on_applied();
+                                    }
+                                    Ok(Ok(zeronium_doc::ImportPeerOutcome::Rebased(rebased))) => {
+                                        let next = Arc::new(rebased);
+                                        _sub = subscribe(&next, &changes_tx);
+                                        doc = next.clone();
+                                        if let Some(entry) = lock(&self.registered_docs).get_mut(&chat_id) {
+                                            entry.doc = next.clone();
+                                        }
+                                        persister.replace_doc(&next);
+                                        on_rebased(next);
+                                        persister.dirty(true);
+                                        on_applied();
+                                    }
+                                    Ok(Err(err)) => {
+                                        tracing::debug!(peer = %peer_id, chat = %chat_id, error = %err, "client doc sync import failed");
+                                    }
+                                    Err(err) => {
+                                        tracing::debug!(peer = %peer_id, chat = %chat_id, error = %err, "client doc sync import task failed");
+                                    }
                                 }
                             }
                             if push_if_ahead(&doc, &mut peer_vv, &mut tx).await.is_err() {

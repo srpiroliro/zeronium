@@ -302,7 +302,7 @@ impl ChatPersistence {
             if let Some(hook) = self.before_export.lock().unwrap().take() {
                 hook();
             }
-            let version = doc.doc().oplog_vv();
+            let (version, frontiers) = doc.version_and_frontiers();
             #[cfg(test)]
             if let Some(hook) = self.after_version.lock().unwrap().take() {
                 hook();
@@ -354,8 +354,22 @@ impl ChatPersistence {
                     }
                 }
             }
-            let result = doc
-                .export_snapshot()
+            let prev_snapshot_bytes = self.snapshot_bytes.load(Ordering::Relaxed);
+            let exported = if prev_snapshot_bytes >= zeronium_doc::COMPACT_LOG_BYTES {
+                doc.export_compacted_snapshot_at(&frontiers)
+            } else {
+                doc.export_snapshot().map(|bytes| {
+                    if bytes.len() >= zeronium_doc::COMPACT_LOG_BYTES {
+                        match doc.export_compacted_snapshot_at(&frontiers) {
+                            Ok(compacted) if compacted.len() < bytes.len() => compacted,
+                            _ => bytes,
+                        }
+                    } else {
+                        bytes
+                    }
+                })
+            };
+            let result = exported
                 .map_err(|e| e.to_string())
                 .and_then(|bytes| {
                     #[cfg(test)]

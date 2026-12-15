@@ -228,6 +228,15 @@ fn open(path: &Path) -> rusqlite::Result<Connection> {
         let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
     }
     conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    let cache_kib: i64 = if cfg!(target_os = "ios") {
+        -16_384
+    } else {
+        -32_768
+    };
+    let _ = conn.pragma_update(None, "cache_size", cache_kib);
+    let _ = conn.pragma_update(None, "temp_store", "MEMORY");
+    let _ = conn.pragma_update(None, "mmap_size", 67_108_864i64);
     conn.busy_timeout(std::time::Duration::from_secs(2))?;
     let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version != SCHEMA_VERSION {
