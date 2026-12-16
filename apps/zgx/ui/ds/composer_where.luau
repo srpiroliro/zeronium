@@ -22,6 +22,9 @@ export type Project = {
 	value: string,
 	label: string,
 	hue: string?,
+	-- What draws the project's tile as the sidebar does: the key of its pattern, and the project it is.
+	seed: string?,
+	project: string?,
 	src: string?,
 	emoji: string?,
 	warn: boolean?,
@@ -216,6 +219,8 @@ function M.project_choices(projects: Projects): () -> { Choice }
 				value = p.value,
 				label = p.label,
 				hue = p.hue,
+				seed = p.seed,
+				project = p.project,
 				src = p.src,
 				emoji = p.emoji,
 				icon = icon,
