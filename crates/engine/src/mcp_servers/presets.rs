@@ -141,6 +141,20 @@ pub fn default_presets() -> Vec<McpPreset> {
             header_name: None,
             client_required: false,
         },
+        McpPreset {
+            id: "exa".into(),
+            name: "Exa".into(),
+            description: "Search the web, fetch page contents, and run multi-step research."
+                .into(),
+            category: "Search".into(),
+            url: "https://mcp.exa.ai/mcp".into(),
+            transport: McpTransport::Http,
+            auth_kind: McpAuthKind::None,
+            docs_url: "https://exa.ai/docs/get-started/exa-mcp".into(),
+            icon: "exa".into(),
+            header_name: None,
+            client_required: false,
+        },
     ]
 }
 
@@ -152,7 +166,7 @@ mod tests {
     #[test]
     fn default_presets_have_unique_ids_and_valid_urls() {
         let presets = default_presets();
-        assert_eq!(presets.len(), 10);
+        assert_eq!(presets.len(), 11);
         let mut ids = HashSet::new();
         for p in &presets {
             assert!(ids.insert(p.id.clone()), "duplicate preset id: {}", p.id);
@@ -170,6 +184,9 @@ mod tests {
         }
         let context7 = presets.iter().find(|p| p.id == "context7").unwrap();
         assert_eq!(context7.auth_kind, McpAuthKind::None);
+        let exa = presets.iter().find(|p| p.id == "exa").unwrap();
+        assert_eq!(exa.auth_kind, McpAuthKind::None);
+        assert_eq!(exa.url, "https://mcp.exa.ai/mcp");
         for gone in ["slack", "github", "figma"] {
             assert!(presets.iter().all(|p| p.id != gone), "{gone} needs its own app");
         }
