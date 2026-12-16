@@ -6380,6 +6380,19 @@ mod tests {
             MutateParams::ChangeSidebarPin { change: zeronium_proto::SidebarPinChange::Move { session_id, before, .. } }
                 if session_id == "chat-b" && before.as_deref() == Some("chat-a")
         ));
+        let p: MutateParams = parse_params(serde_json::json!({
+            "op": "changeSidebarPin",
+            "change": {"action":"profile","change":{"action":"add","id":"p","spaceId":"s"}},
+        }))
+        .expect("sidebar profile params");
+        assert!(matches!(
+            p,
+            MutateParams::ChangeSidebarPin {
+                change: zeronium_proto::SidebarPinChange::Profile {
+                    change: zeronium_proto::SidebarProfileChange::Add { id, space_id },
+                },
+            } if id == "p" && space_id == "s"
+        ));
     }
 
     #[test]

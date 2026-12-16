@@ -454,6 +454,16 @@ end
 function M.narrowed_project(get: () -> string?)
 	narrowed_to = get
 end
+-- What the sidebar's foot picker shows, when not everything: an environment (device), where a new
+-- chat starts; or a profile's projects, a new chat starting in one of them (`first`, if not the one
+-- the last chat was in).
+export type Narrowed = { device: string?, projects: { string }?, first: string? }
+local narrowed_on: () -> Narrowed? = function(): Narrowed?
+	return nil
+end
+function M.narrowed_place(get: () -> Narrowed?)
+	narrowed_on = get
+end
 
 local last_chat = ui.state("shell_last_chat", nil :: string?)
 ui.effect(function()
@@ -470,6 +480,12 @@ function M.new_chat(project: string?, device: string?)
 			local c = chat_of(last_chat:peek())
 			if c and c.device then
 				project, device = c.project or "none", c.device
+			end
+			local only = narrowed_on()
+			if only and only.device and device ~= only.device then
+				project, device = project or "none", only.device
+			elseif only and only.projects and not (project and table.find(only.projects, project)) then
+				project, device = only.first, nil
 			end
 		end
 	end

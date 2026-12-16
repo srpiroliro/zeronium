@@ -6,7 +6,7 @@ use std::{
 };
 
 use serde_json::{Value as Json, json};
-use zeronium_proto::{ChatIndicator, SeenMarks, Session, SleepState};
+use zeronium_proto::{ChatIndicator, SeenMarks, Session, SidebarPinChange, SidebarProfile, SidebarProfileChange, SleepState};
 use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Shared, Value};
 
@@ -31,6 +31,8 @@ struct Section {
 struct Places {
     pinned: Vec<String>,
     sections: Vec<Section>,
+    /// Changed only through `sessions.profile`; `sessions.places` leaves them be.
+    profiles: Vec<SidebarProfile>,
 }
 
 #[derive(Default)]
@@ -64,6 +66,7 @@ struct Sessions {
     shown_live: RefCell<HashMap<String, Live>>,
     shown_at: Cell<Option<i64>>,
     shown_devices: RefCell<Option<Value>>,
+    shown_profiles: RefCell<Option<(Vec<SidebarProfile>, Value)>>,
     #[cfg(test)]
     published: Cell<u32>,
     #[cfg(test)]
@@ -755,6 +758,8 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let collapsed = args.field("collapsed").is_some_and(Value::truthy);
         a.collapse(id, collapsed);
     });
+    let a = s.clone();
+    host.action("sessions.profile", move |change| a.profile(profile_changes_of_value(&change)));
     let a = s;
     host.action("sessions.places", move |wanted| a.want(places_of_value(&wanted)));
 }
@@ -1109,6 +1114,7 @@ impl Sessions {
                 ])
             })
             .collect();
+        let profiles = self.profiles_value(&places.profiles);
         let value = Value::record([
             ("state", Value::from(state)),
             ("here", here.as_deref().map_or(Value::Nil, Value::from)),
@@ -1119,7 +1125,11 @@ impl Sessions {
             ("archived", archived),
             (
                 "places",
-                Value::record([("pinned", ids(&places.pinned)), ("sections", Value::List(sections.into()))]),
+                Value::record([
+                    ("pinned", ids(&places.pinned)),
+                    ("sections", Value::List(sections.into())),
+                    ("profiles", profiles),
+                ]),
             ),
             ("places_ready", Value::Bool(self.places_ready.get())),
             ("connection", connection(&self.connectivity.borrow()).map_or(Value::Nil, Value::from)),
@@ -1268,9 +1278,36 @@ impl Sessions {
         Ok(Value::from(id.as_str()))
     }
 
+    /// `places.profiles`, built again only when they change: a profile can hold
+    /// thousands of projects, and the rest of the sidebar publishes far more often.
+    fn profiles_value(&self, profiles: &[SidebarProfile]) -> Value {
+        let mut shown = self.shown_profiles.borrow_mut();
+        if let Some((was, value)) = &*shown
+            && was == profiles
+        {
+            return value.clone();
+        }
+        let value = Value::List(
+            profiles
+                .iter()
+                .map(|p| {
+                    Value::record([
+                        ("id", Value::from(p.id.as_str())),
+                        ("name", Value::from(p.name.as_str())),
+                        ("projects", Value::List(p.space_ids.iter().map(|id| Value::from(id.as_str())).collect())),
+                    ])
+                })
+                .collect(),
+        );
+        *shown = Some((profiles.to_vec(), value.clone()));
+        value
+    }
+
     fn want(self: &Rc<Self>, mut wanted: Places) {
         let changes = {
             let expected = self.expected.borrow();
+            // `sessions.places` carries pins and sections only.
+            wanted.profiles.clone_from(&expected.profiles);
             for s in &mut wanted.sections {
                 if let Some(old) = expected.sections.iter().find(|o| o.id == s.id) {
                     s.collapsed = old.collapsed;
@@ -1299,6 +1336,23 @@ impl Sessions {
         self.queue
             .borrow_mut()
             .push_back(section(json!({ "action": "collapse", "id": id, "collapsed": collapsed })));
+        self.publish();
+        self.drain();
+    }
+
+    fn profile(self: &Rc<Self>, changes: Vec<SidebarProfileChange>) {
+        if changes.is_empty() {
+            return;
+        }
+        {
+            let mut expected = self.expected.borrow_mut();
+            for change in &changes {
+                change.project(&mut expected.profiles);
+            }
+        }
+        self.queue.borrow_mut().extend(changes.into_iter().map(|change| {
+            serde_json::to_value(SidebarPinChange::Profile { change }).unwrap_or_default()
+        }));
         self.publish();
         self.drain();
     }
@@ -1556,6 +1610,48 @@ fn places_of_json(value: &Json) -> Places {
                 })
             })
             .collect(),
+        profiles: value["profiles"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| {
+                Some(SidebarProfile {
+                    id: p["id"].as_str().filter(|id| !id.is_empty())?.into(),
+                    name: p["name"].as_str().unwrap_or_default().into(),
+                    space_ids: ids(&p["spaceIds"]),
+                })
+            })
+            .collect(),
+    }
+}
+
+/// The changes one `sessions.profile` call asks for: `{ action, id, name?,
+/// spaceId?, spaceIds? }`, a `create` with `spaceIds` filling the new profile.
+fn profile_changes_of_value(value: &Value) -> Vec<SidebarProfileChange> {
+    let field = |key: &str| value.field(key).map(text).unwrap_or_default();
+    let id = field("id");
+    if id.is_empty() {
+        return Vec::new();
+    }
+    let space_id = field("spaceId");
+    match field("action").as_str() {
+        "create" => std::iter::once(SidebarProfileChange::Create { id: id.clone(), name: field("name") })
+            .chain(
+                value
+                    .field("spaceIds")
+                    .map(Value::list)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(text)
+                    .filter(|s| !s.is_empty())
+                    .map(|space_id| SidebarProfileChange::Add { id: id.clone(), space_id }),
+            )
+            .collect(),
+        "rename" => vec![SidebarProfileChange::Rename { id, name: field("name") }],
+        "delete" => vec![SidebarProfileChange::Delete { id }],
+        "add" if !space_id.is_empty() => vec![SidebarProfileChange::Add { id, space_id }],
+        "remove" if !space_id.is_empty() => vec![SidebarProfileChange::Remove { id, space_id }],
+        _ => Vec::new(),
     }
 }
 
@@ -1576,6 +1672,7 @@ fn places_of_value(value: &Value) -> Places {
             })
             .filter(|s| !s.id.is_empty())
             .collect(),
+        profiles: Vec::new(),
     }
 }
 
@@ -1847,7 +1944,135 @@ mod tests {
                     collapsed: false,
                 })
                 .collect(),
+            profiles: Vec::new(),
         }
+    }
+
+    fn profile(id: &str, name: &str, spaces: &[&str]) -> SidebarProfile {
+        SidebarProfile { id: id.into(), name: name.into(), space_ids: spaces.iter().map(|s| s.to_string()).collect() }
+    }
+
+    fn shown_profiles(s: &Sessions) -> Vec<(String, String, Vec<String>)> {
+        let v = s.value();
+        let places = v.field("places").unwrap();
+        places
+            .field("profiles")
+            .unwrap()
+            .list()
+            .iter()
+            .map(|p| {
+                (
+                    p.field("id").map(text).unwrap_or_default(),
+                    p.field("name").map(text).unwrap_or_default(),
+                    p.field("projects").unwrap().list().iter().map(text).collect(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn profiles_are_read_from_the_engine_and_shown_in_its_order() {
+        let s = Sessions::default();
+        s.heard(
+            Slot::Places,
+            json!({
+                "synced": true, "initialized": true, "pinnedSessionIds": ["c1"], "sections": [],
+                "profiles": [
+                    { "id": "p2", "name": "Work", "spaceIds": ["s1", "s2"] },
+                    { "id": "", "name": "No ID", "spaceIds": [] },
+                    { "id": "p1", "name": "Home" },
+                ],
+            }),
+        );
+        assert_eq!(s.expected.borrow().profiles, [profile("p2", "Work", &["s1", "s2"]), profile("p1", "Home", &[])]);
+        let shown = shown_profiles(&s);
+        assert_eq!(
+            shown,
+            [
+                ("p2".to_string(), "Work".to_string(), vec!["s1".to_string(), "s2".to_string()]),
+                ("p1".to_string(), "Home".to_string(), vec![]),
+            ]
+        );
+        let first = s.value().field("places").unwrap().field("profiles").cloned().unwrap();
+        let again = s.value().field("places").unwrap().field("profiles").cloned().unwrap();
+        assert!(matches!((&first, &again), (Value::List(a), Value::List(b)) if Rc::ptr_eq(a, b)), "kept while unchanged");
+        assert!(places_of_json(&json!({ "pinnedSessionIds": [] })).profiles.is_empty());
+    }
+
+    #[test]
+    fn a_profile_made_with_projects_is_one_create_and_one_add_each() {
+        let list = |items: &[&str]| Value::List(items.iter().map(|s| Value::from(*s)).collect());
+        let made = profile_changes_of_value(&Value::record([
+            ("action", Value::from("create")),
+            ("id", Value::from("p")),
+            ("name", Value::from("Work")),
+            ("spaceIds", list(&["s1", "", "s2"])),
+        ]));
+        assert_eq!(
+            made,
+            [
+                SidebarProfileChange::Create { id: "p".into(), name: "Work".into() },
+                SidebarProfileChange::Add { id: "p".into(), space_id: "s1".into() },
+                SidebarProfileChange::Add { id: "p".into(), space_id: "s2".into() },
+            ]
+        );
+        let one = |fields: Vec<(&str, Value)>| profile_changes_of_value(&Value::record(fields));
+        assert_eq!(
+            one(vec![("action", Value::from("create")), ("id", Value::from("p")), ("name", Value::from("Work"))]),
+            [SidebarProfileChange::Create { id: "p".into(), name: "Work".into() }]
+        );
+        assert_eq!(
+            one(vec![("action", Value::from("rename")), ("id", Value::from("p")), ("name", Value::from("Job"))]),
+            [SidebarProfileChange::Rename { id: "p".into(), name: "Job".into() }]
+        );
+        assert_eq!(one(vec![("action", Value::from("delete")), ("id", Value::from("p"))]), [SidebarProfileChange::Delete { id: "p".into() }]);
+        assert_eq!(
+            one(vec![("action", Value::from("add")), ("id", Value::from("p")), ("spaceId", Value::from("s"))]),
+            [SidebarProfileChange::Add { id: "p".into(), space_id: "s".into() }]
+        );
+        assert_eq!(
+            one(vec![("action", Value::from("remove")), ("id", Value::from("p")), ("spaceId", Value::from("s"))]),
+            [SidebarProfileChange::Remove { id: "p".into(), space_id: "s".into() }]
+        );
+        assert!(one(vec![("action", Value::from("add")), ("id", Value::from("p"))]).is_empty());
+        assert!(one(vec![("action", Value::from("delete"))]).is_empty());
+        assert!(one(vec![("action", Value::from("explode")), ("id", Value::from("p"))]).is_empty());
+
+        let s = Rc::new(Sessions::default());
+        s.profile(made);
+        assert_eq!(s.expected.borrow().profiles, [profile("p", "Work", &["s1", "s2"])], "shown before the engine answers");
+        assert_eq!(
+            s.queue.borrow().iter().cloned().collect::<Vec<_>>(),
+            [
+                json!({ "action": "profile", "change": { "action": "create", "id": "p", "name": "Work" } }),
+                json!({ "action": "profile", "change": { "action": "add", "id": "p", "spaceId": "s1" } }),
+                json!({ "action": "profile", "change": { "action": "add", "id": "p", "spaceId": "s2" } }),
+            ]
+        );
+        assert_eq!(shown_profiles(&s)[0].2, ["s1", "s2"]);
+    }
+
+    #[test]
+    fn moving_pins_and_sections_leaves_the_profiles_alone() {
+        let s = Rc::new(Sessions::default());
+        s.heard(
+            Slot::Places,
+            json!({
+                "synced": true, "initialized": true, "pinnedSessionIds": ["a"], "sections": [],
+                "profiles": [{ "id": "p", "name": "Work", "spaceIds": ["s1"] }],
+            }),
+        );
+        s.want(places_of_value(&Value::record([
+            ("pinned", Value::List([Value::from("b"), Value::from("a")].into_iter().collect())),
+            ("sections", Value::List(Rc::from([]))),
+        ])));
+        assert_eq!(s.expected.borrow().profiles, [profile("p", "Work", &["s1"])]);
+        assert_eq!(s.expected.borrow().pinned, ["b", "a"]);
+        let queued: Vec<Json> = s.queue.borrow().iter().cloned().collect();
+        assert_eq!(queued, [json!({ "action": "pin", "sessionId": "b", "after": null, "before": "a" })]);
+        let mut with_profiles = s.expected.borrow().clone();
+        with_profiles.profiles.clear();
+        assert!(changes(&s.expected.borrow(), &with_profiles).is_empty(), "the pin diff ignores profiles");
     }
 
     #[test]

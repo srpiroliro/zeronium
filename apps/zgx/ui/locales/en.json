@@ -2662,7 +2662,32 @@
     "sidebar": {
       "unknown_device": "Unknown device",
       "chats": "Chats",
-      "local": "Local",
+      "environment": {
+        "label": "Environment",
+        "all": "All",
+        "this_device": "This device",
+        "manage": "Manage devices",
+        "new_profile": "New profile…",
+        "edit_profile": "Edit profile…"
+      },
+      "profile": {
+        "about": "A profile is a group of projects. Choose it at the foot of the sidebar to see only its projects. Your other devices get it too.",
+        "new_title": "New profile",
+        "edit_title": "Edit profile",
+        "name": "Name",
+        "name_placeholder": "Work, Clients, Side projects…",
+        "need_name": "Give the profile a name.",
+        "projects": "{n, plural, =0 {Projects} one {Projects · # chosen} other {Projects · # chosen}}",
+        "search": "Search projects…",
+        "all_shown": "{n, plural, one {The # project shown} other {All # projects shown}}",
+        "none_found": "No projects match.",
+        "more": "{n, plural, one {# more project: search to narrow} other {# more projects: search to narrow}}",
+        "create": "Create",
+        "save": "Save",
+        "delete": "Delete profile…",
+        "delete_title": "Delete {name}?",
+        "delete_body": "Only the profile goes, on every device. Its projects and chats stay as they are."
+      },
       "you": "You",
       "filter": {
         "a_plugin": "A plugin",
@@ -2710,7 +2735,9 @@
         "delete": "Delete…",
         "rename": "Rename…",
         "remove": "Remove…",
-        "edit_project": "Edit project…"
+        "edit_project": "Edit project…",
+        "profiles": "Profiles",
+        "new_profile": "New profile with this project…"
       },
       "project": {
         "rename_title": "Rename project",
@@ -2718,7 +2745,7 @@
         "remove_title": "Remove project?",
         "this_project": "this project",
         "its_device": "its device",
-        "removing":"Removing “{name}” permanently deletes {n, plural, one {its # session} other {its # sessions}} on {device}. This can’t be undone.",
+        "removing": "Removing “{name}” permanently deletes {n, plural, one {its # session} other {its # sessions}} on {device}. This can’t be undone.",
         "couldnt_remove": "Couldn't remove the project",
         "edit": {
           "title": "Edit project",

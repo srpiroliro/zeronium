@@ -44,7 +44,9 @@ export type ProjectIcon = { emoji: string?, image: string?, hue: string? }
 export type Project = { id: string, name: string, device: string, path: string, git: boolean, github: string?, repository: string?, created: number?, icon: ProjectIcon?, kind: string? }
 export type Device = { id: string, name: string, platform: string, here: boolean, online: boolean?, seen: number?, version: string? }
 export type Section = { id: string, name: string, sessions: { string }, collapsed: boolean? }
-export type Places = { pinned: { string }, sections: { Section } }
+-- A profile: a named group of projects the sidebar can show alone, shared with the person's devices.
+export type Profile = { id: string, name: string, projects: { string } }
+export type Places = { pinned: { string }, sections: { Section }, profiles: { Profile }? }
 export type Now = {
 	state: string,
 	here: string?,
@@ -76,6 +78,9 @@ M.devices = ui.computed(function(): { Device }
 end)
 M.places = ui.computed(function(): Places
 	return M.now:get().places
+end)
+M.profiles = ui.computed(function(): { Profile }
+	return M.now:get().places.profiles or {}
 end)
 M.here = ui.computed(function(): string?
 	return M.now:get().here
@@ -202,6 +207,55 @@ end
 
 function M.place(places: Places)
 	ui.invoke("sessions.places", places)
+end
+
+export type ProfileChange = {
+	action: "create" | "rename" | "delete" | "add" | "remove",
+	id: string,
+	name: string?,
+	spaceId: string?,
+	spaceIds: { string }?,
+}
+
+-- A profile's change, shown at once; the engine keeps it and shares it with the other devices.
+function M.change_profile(change: ProfileChange)
+	local now = M.now:peek()
+	local list: { Profile } = {}
+	for _, p in now.places.profiles or {} do
+		table.insert(list, { id = p.id, name = p.name, projects = table.clone(p.projects) })
+	end
+	local at: number? = nil
+	for i, p in list do
+		if p.id == change.id then
+			at = i
+		end
+	end
+	if change.action == "create" then
+		if not at then
+			table.insert(list, { id = change.id, name = change.name or "", projects = table.clone(change.spaceIds or {}) })
+		end
+	elseif at then
+		local p = list[at]
+		local space = change.spaceId
+		if change.action == "rename" and change.name then
+			p.name = change.name
+		elseif change.action == "delete" then
+			table.remove(list, at)
+		elseif change.action == "add" and space and not table.find(p.projects, space) then
+			table.insert(p.projects, space)
+		elseif change.action == "remove" and space then
+			local i = table.find(p.projects, space)
+			if i then
+				table.remove(p.projects, i)
+			end
+		end
+	end
+	local places = table.clone(now.places)
+	places.profiles = list
+	local next = table.clone(now)
+	next.places = places
+	M.now:set(next)
+	ui.invoke("sessions.profile", change)
 end
 
 function M.computers(devices: { Device }?, computers_only: boolean?): { Device }

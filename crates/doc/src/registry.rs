@@ -18,10 +18,13 @@ pub const KIND_PREFERENCES: &str = "preferences";
 pub const SIDEBAR_PINS_STATE_ID: &str = "sidebarPins";
 pub const KIND_SIDEBAR_PINS: &str = "sidebarPins";
 pub const KIND_REPOSITORY_LOOKS: &str = "repositoryLooks";
+pub const KIND_SIDEBAR_PROFILES: &str = "sidebarProfiles";
+pub const KIND_SIDEBAR_PROFILE_MEMBERS: &str = "sidebarProfileMembers";
 mod op_budget;
 mod repository_looks;
 mod row_cache;
 mod sidebar_pins;
+mod sidebar_profiles;
 mod sidebar_sections;
 
 pub const REGISTRY_DOC_ID: &str = "registry1";
@@ -1958,6 +1961,7 @@ impl RegistryDoc {
                 .into_iter()
                 .map(|(id, _)| id)
                 .collect(),
+            profiles: self.sidebar_profiles(),
         })
     }
 

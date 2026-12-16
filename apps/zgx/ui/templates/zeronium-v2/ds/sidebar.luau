@@ -19,6 +19,7 @@ local motion = require("@self/motion")
 local locale = require("@self/locale")
 local SessionRow = require("@self/session_row")
 local People = require("@self/people")
+local EnvironmentPicker = require("@self/environment_picker")
 local EditorMenu = require("@self/editor_menu")
 
 export type Session = {
@@ -73,6 +74,8 @@ export type Props = {
 	pinned: Live<{ Session }>?,
 	projects: Live<{ Project }>,
 	user: Live<User>?,
+	-- Takes the person's place in the foot: which environment (device) the list shows.
+	environment: EnvironmentPicker.Props?,
 	top: number?,
 	on_new: ((project: string?, device: string?) -> ())?,
 	on_search: (() -> ())?,
@@ -3880,33 +3883,55 @@ fn layer(input:LayerInput)->vec4<f32> {
 	end, REGROUP)
 
 	local foot: Node? = nil
-	if props.user then
-		local function who(): User
-			return follow(props.user, { name = "" } :: User)
-		end
-		local function name(): string
-			return who().name
-		end
-		local you = row {
-			name = name,
-			on_click = props.on_user,
-			selected = props.user_open,
-			less = if props.on_settings then SLOT + ((ui.theme.get("zeronium.list.gap") :: number?) or 2) else nil,
-			lead = ui.presence(function(): string
-				local u = who()
-				return u.id or u.name
-			end, function(seed: string): Node
-				return Avatar {
-					seed = seed,
-					size = 20,
-					label = who().name,
-					src = function(): string?
-						return who().avatar
+	if props.user or props.environment then
+		local less = if props.on_settings then SLOT + ((ui.theme.get("zeronium.list.gap") :: number?) or 2) else nil
+		local you: Node
+		local env = props.environment
+		if env then
+			you = EnvironmentPicker.Picker(env, function(menu: any, current: () -> any): Node
+				local function shown(): string
+					return current().label
+				end
+				return row {
+					name = env.label,
+					on_click = menu.toggle,
+					selected = function(): boolean
+						return menu.open:get()
 					end,
+					less = less,
+					lead = EnvironmentPicker.glyph(current),
+					words = line(label(shown, nil, "$font.weight.medium"), EnvironmentPicker.chevron()),
 				}
-			end),
-			words = line(label(name, nil, "$font.weight.medium")),
-		}
+			end)
+		else
+			local given = props.user :: Live<User>
+			local function who(): User
+				return follow(given, { name = "" } :: User)
+			end
+			local function name(): string
+				return who().name
+			end
+			you = row {
+				name = name,
+				on_click = props.on_user,
+				selected = props.user_open,
+				less = less,
+				lead = ui.presence(function(): string
+					local u = who()
+					return u.id or u.name
+				end, function(seed: string): Node
+					return Avatar {
+						seed = seed,
+						size = 20,
+						label = who().name,
+						src = function(): string?
+							return who().avatar
+						end,
+					}
+				end),
+				words = line(label(name, nil, "$font.weight.medium")),
+			}
+		end
 		if props.on_settings then
 			local on = ui.use_state(props.settings_open ~= nil and props.settings_open())
 			if props.settings_open then

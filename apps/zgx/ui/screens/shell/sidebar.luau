@@ -45,6 +45,8 @@ local shared = {
 	},
 	expanded = ui.state("shell_sidebar_expanded", {} :: { [string]: boolean }),
 	project = ui.persist("shell_sidebar_project", nil :: string?),
+	-- What the foot's picker shows: nil for everything, `profile:<id>` or `device:<id>`.
+	scope = ui.persist("shell_sidebar_scope", nil :: string?),
 	places = ui.state("shell_places", { pinned = {}, sections = {} } :: sessions.Places),
 	selected = ui.state("shell_selected", nil :: string?),
 	marked = ui.state("shell_sidebar_marked", {} :: { [string]: boolean }),
@@ -187,6 +189,56 @@ end
 local function loose_device(id: string?): string?
 	return if id then string.match(id, `^{NO_PROJECT}:(.+)$`) else nil
 end
+local function scoped(kind: string, v: string?): string?
+	return if type(v) == "string" then string.match(v, `^{kind}:(.+)$`) else nil
+end
+-- The environment (device) the sidebar shows, from the foot's picker, or nil for all of them.
+-- A device that's no longer known shows all again; before any device has arrived, the choice holds.
+local function only_device(): string?
+	local id = scoped("device", shared.scope:get())
+	if not id then
+		return nil
+	end
+	local list = sessions.devices:get()
+	if #list == 0 then
+		return id
+	end
+	for _, d in list do
+		if d.id == id then
+			return id
+		end
+	end
+	return nil
+end
+-- The profile the sidebar shows (only its projects, no projectless chats), or nil. A profile
+-- that's gone (deleted on another device too) shows everything again.
+type Shown = { id: string, name: string, has: { [string]: boolean }, projects: { string } }
+local profile_shown = ui.computed(function(): Shown?
+	local id = scoped("profile", shared.scope:get())
+	if not id then
+		return nil
+	end
+	for _, p in sessions.profiles:get() do
+		if p.id == id then
+			local has: { [string]: boolean } = {}
+			for _, space in p.projects do
+				has[space] = true
+			end
+			return { id = p.id, name = p.name, has = has, projects = p.projects }
+		end
+	end
+	return nil
+end)
+local function only_profile(): Shown?
+	return profile_shown:get()
+end
+-- The device a sidebar group lives on: a project's, or the one its projectless chats ran on.
+local function group_device(id: string, device_of: { [string]: string }): string?
+	if id == NO_PROJECT then
+		return sessions.here:get()
+	end
+	return loose_device(id) or device_of[id]
+end
 local function elsewhere(device: string?): string?
 	local here = sessions.here:get()
 	if device == nil or here == nil or device == here then
@@ -251,9 +303,11 @@ local function only_project(): string?
 	if not id then
 		return nil
 	end
+	local dev = only_device()
+	local prof = only_profile()
 	for _, p in sessions.projects:get() do
 		if p.id == id then
-			return id
+			return if (dev and p.device ~= dev) or (prof and not prof.has[id]) then nil else id
 		end
 	end
 	return nil
@@ -296,9 +350,11 @@ route.narrowed_project(function(): string?
 		return nil
 	end
 	local id = shared.project:peek()
+	local dev = scoped("device", shared.scope:peek())
+	local prof = profile_shown:peek()
 	for _, p in sessions.now:peek().projects do
 		if p.id == id then
-			return id
+			return if (dev and p.device ~= dev) or (prof and not prof.has[id]) then nil else id
 		end
 	end
 	return nil
@@ -334,8 +390,20 @@ local shelf = ui.computed(function(): { any }
 	local names = devices()
 	local here = sessions.here:get()
 	local of = groups:get().of
+	local dev = only_device()
+	local prof = only_profile()
+	local device_of: { [string]: string } = {}
+	if dev then
+		for _, p in sessions.projects:get() do
+			device_of[p.id] = p.device
+		end
+	end
 	local out = {}
 	for _, c in sessions.archived:get() do
+		local project = (c.project and of[c.project]) or loose_of(c.device, here)
+		if (dev and group_device(project, device_of) ~= dev) or (prof and not prof.has[project]) then
+			continue
+		end
 		table.insert(out, {
 			id = c.id,
 			title = c.title,
@@ -346,7 +414,7 @@ local shelf = ui.computed(function(): { any }
 			agent_icon = c.agent_icon,
 			device = names[c.device] or locale.s("shell.sidebar.unknown_device"),
 			branch = c.branch,
-			project = (c.project and of[c.project]) or loose_of(c.device, here),
+			project = project,
 		})
 	end
 	return out
@@ -388,16 +456,28 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	local asked = asks:get()
 	local only = narrow:get()
 	local just = only_project()
+	local dev = only_device()
+	local prof = only_profile()
 	local names = devices()
 	local out: { ds.SidebarProject } = {}
 	local by: { [string]: ds.SidebarProject } = {}
 	local made: { [string]: ds.SidebarProject } = {}
 	local all = groups:get()
+	-- A project's device, by its id.
+	local device_of: { [string]: string } = {}
+	for _, p in now.projects do
+		device_of[p.id] = p.device
+	end
+	-- Groups the foot's picker leaves out, with their chats: those on another device than the
+	-- environment chosen, or outside the profile chosen (projectless chats included).
+	local away: { [any]: boolean } = {}
 	for _, g in all.list do
 		local group = table.clone(g)
 		group.sessions = {}
 		made[g.id] = group
-		if g.id ~= NO_PROJECT and not loose_device(g.id) then
+		if (dev and group_device(g.id, device_of) ~= dev) or (prof and not prof.has[g.id]) then
+			away[group] = true
+		elseif g.id ~= NO_PROJECT and not loose_device(g.id) then
 			table.insert(out, group)
 		end
 	end
@@ -415,10 +495,6 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	end
 	-- A project named like one in use on another device stays shown, chats or not: the same
 	-- project on each environment is always there to start a chat in.
-	local device_of: { [string]: string } = {}
-	for _, p in now.projects do
-		device_of[p.id] = p.device
-	end
 	local in_use: { [string]: { [string]: boolean } } = {}
 	for group in listed do
 		local name = string.lower(group.name)
@@ -439,13 +515,14 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		local group = if c.project then by[c.project] else nil
 		if group then
 			archived[group] = true
-			if not listed[group] and group ~= just_group and not twin_in_use(group) then
+			if not listed[group] and group ~= just_group and not prof and not twin_in_use(group) then
 				group.empty = true
 			end
 		end
 	end
+	-- A profile's projects all stay shown, chats or not: the person put each one there.
 	for _, group in out do
-		if not listed[group] and not archived[group] and group ~= just_group and not twin_in_use(group) then
+		if not listed[group] and not archived[group] and group ~= just_group and not prof and not twin_in_use(group) then
 			group.unused = true
 		end
 	end
@@ -455,6 +532,9 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			continue
 		end
 		local group = (c.project and by[c.project]) or made[loose_of(c.device, now.here)] or loose
+		if away[group] then
+			continue
+		end
 		local status = ASKED[asked[c.id] or ""] or asked_under(c, asked) or c.status
 		if act and c.woke and (status == nil or status == "done") then
 			status = "woke"
@@ -480,7 +560,7 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	end
 	for _, g in all.list do
 		local group = made[g.id]
-		if (g.id == NO_PROJECT or loose_device(g.id)) and #group.sessions > 0 then
+		if (g.id == NO_PROJECT or loose_device(g.id)) and #group.sessions > 0 and not away[group] then
 			table.insert(out, group)
 		end
 	end
@@ -545,7 +625,12 @@ local function project_filter(): Node
 				},
 				items = function(): { any }
 					local out: { any } = { { value = ALL, label = locale.s("shell.sidebar.project_filter.all_projects"), icon = "folder-with-files" } }
+					local dev = only_device()
+					local prof = only_profile()
 					for _, p in sessions.projects:get() do
+						if (dev and p.device ~= dev) or (prof and not prof.has[p.id]) then
+							continue
+						end
 						local l = route.look(p.id) or { hue = route.hue(p.id) }
 						table.insert(out, { value = p.id, label = p.name, hint = elsewhere(p.device), hue = l.hue, src = l.src, emoji = l.emoji, project = p.id })
 					end
@@ -598,10 +683,139 @@ local function filter_notice(): Node
 	)
 end
 
-type User = { id: string?, name: string }
-local function user(): User
-	return { name = locale.s("shell.sidebar.local") }
+-- The foot's picker (the sidebar's and the settings nav's): All, then each profile, then this
+-- device and each other computer (a phone runs no chats of its own); and ways to make or edit a
+-- profile and to the Devices settings.
+local ALL_SCOPES = "::all"
+local chosen_scope = ui.computed(function(): string
+	local prof = only_profile()
+	if prof then
+		return `profile:{prof.id}`
+	end
+	local dev = only_device()
+	return if dev then `device:{dev}` else ALL_SCOPES
+end)
+local function profile_editor_view(): any
+	return require("@app/screens/shell/profile_editor")
 end
+local profile_editor_used = ui.state("shell_profile_editor_used", false)
+local function show_profile(id: string?)
+	shared.scope:set(if id then `profile:{id}` else nil)
+end
+local function edit_profile(id: string?, projects: { string }?)
+	profile_editor_used:set(true)
+	profile_editor_view().open(id, projects, show_profile)
+end
+local environment = {
+	value = {
+		get = function(_): string
+			return chosen_scope:get()
+		end,
+		peek = function(_): string
+			return chosen_scope:peek()
+		end,
+		set = function(_, v: string)
+			shared.scope:set(if v == ALL_SCOPES then nil else v)
+		end,
+	} :: any,
+	items = function(): { any }
+		local out: { any } = { { value = ALL_SCOPES, label = locale.s("shell.sidebar.environment.all"), icon = "widget" } }
+		local known: { [string]: boolean } = {}
+		for _, p in sessions.projects:get() do
+			known[p.id] = true
+		end
+		for _, prof in sessions.profiles:get() do
+			local n = 0
+			for _, space in prof.projects do
+				if known[space] then
+					n += 1
+				end
+			end
+			table.insert(out, { value = `profile:{prof.id}`, label = prof.name, icon = "folder-with-files", hint = tostring(n) })
+		end
+		for _, d in sessions.computers(sessions.devices:get(), true) do
+			table.insert(out, {
+				value = `device:{d.id}`,
+				label = d.name,
+				icon = "monitor",
+				tag = if d.here then locale.s("shell.sidebar.environment.this_device") else nil,
+				warn = if not d.here and d.online == false then true else nil,
+			})
+		end
+		return out
+	end,
+	actions = {
+		{
+			label = ui.t("shell.sidebar.environment.new_profile") :: any,
+			icon = "plus",
+			on_click = function()
+				edit_profile(nil)
+			end,
+		},
+		{
+			label = ui.t("shell.sidebar.environment.edit_profile") :: any,
+			icon = "pen",
+			shown = function(): boolean
+				return only_profile() ~= nil
+			end,
+			on_click = function()
+				local prof = profile_shown:peek()
+				if prof then
+					edit_profile(prof.id)
+				end
+			end,
+		},
+		{
+			label = ui.t("shell.sidebar.environment.manage") :: any,
+			icon = "settings",
+			on_click = function()
+				route.settings("devices")
+			end,
+		},
+	},
+	label = function(): string
+		return locale.s("shell.sidebar.environment.label")
+	end,
+}
+-- Where a new chat with no place of its own starts: on the environment chosen, or in the profile's
+-- project last worked in (else its first).
+route.narrowed_place(function(): route.Narrowed?
+	local prof = profile_shown:peek()
+	if prof then
+		local now = sessions.now:peek()
+		local best: string? = nil
+		local at = -math.huge
+		for _, c in now.chats do
+			local t = tonumber(c.updated) or 0
+			if c.project and prof.has[c.project] and t > at then
+				best, at = c.project, t
+			end
+		end
+		if not best then
+			for _, space in prof.projects do
+				for _, p in now.projects do
+					if p.id == space then
+						best = space
+						break
+					end
+				end
+				if best then
+					break
+				end
+			end
+		end
+		return { projects = prof.projects, first = best }
+	end
+	local dev = scoped("device", shared.scope:peek())
+	return if dev then { device = dev } else nil
+end)
+-- A project added while a profile shows joins it, or it would vanish from the sidebar at once.
+project_calls.when_made(function(id: string)
+	local prof = profile_shown:peek()
+	if prof and not prof.has[id] then
+		sessions.change_profile({ action = "add", id = prof.id, spaceId = id })
+	end
+end)
 
 local star: () -> Node
 local CONNECTION: { [string]: string } = {
@@ -797,26 +1011,18 @@ end
 
 local M = {}
 
-M.user = user
+M.environment = environment
 M.account = {
-	on_user = function()
-		route.settings("devices")
-	end,
-	user_open = function(): boolean
-		local c = route.current:get()
-		return c.name == "settings" and c.page == "devices"
-	end,
 	on_settings = function()
 		local c = route.current:peek()
-		if c.name == "settings" and c.page ~= "devices" then
+		if c.name == "settings" then
 			route.leave_settings()
 		else
-			route.settings(if c.name == "settings" then "general" else nil)
+			route.settings()
 		end
 	end,
 	settings_open = function(): boolean
-		local c = route.current:get()
-		return c.name == "settings" and c.page ~= "devices"
+		return route.current:get().name == "settings"
 	end,
 }
 
@@ -1224,6 +1430,38 @@ local function project_menu(id: string): { any }?
 			M.edit_project(id)
 		end,
 	})
+	-- Which profiles hold it, each a switch; and a new profile that starts with it.
+	local profiles: { any } = {}
+	for _, prof in sessions.profiles:peek() do
+		local pid = prof.id
+		local function holds(): boolean
+			for _, q in sessions.profiles:get() do
+				if q.id == pid then
+					return table.find(q.projects, id) ~= nil
+				end
+			end
+			return false
+		end
+		table.insert(profiles, {
+			label = prof.name,
+			checked = holds,
+			keep_open = true,
+			on_select = function()
+				sessions.change_profile({ action = if holds() then "remove" else "add", id = pid, spaceId = id })
+			end,
+		})
+	end
+	if #profiles > 0 then
+		table.insert(profiles, { separator = true })
+	end
+	table.insert(profiles, {
+		label = locale.s("shell.sidebar.menu.new_profile"),
+		icon = "plus",
+		on_select = function()
+			edit_profile(nil, { id })
+		end,
+	})
+	table.insert(items, { label = locale.s("shell.sidebar.menu.profiles"), icon = "folder-with-files", submenu = profiles })
 	table.insert(items, {
 		label = locale.s("shell.sidebar.menu.remove"),
 		icon = "trash-bin-minimalistic",
@@ -1259,6 +1497,11 @@ local function project_dialogs(): Node
 			return if project_editor_used:get() then "editor" else nil
 		end, function(): Node
 			return project_editor().Dialog()
+		end),
+		ui.presence(function(): string?
+			return if profile_editor_used:get() then "profile" else nil
+		end, function(): Node
+			return profile_editor_view().Dialog {}
 		end),
 		ds.Dialog {
 			open = project_remove_open,
@@ -1433,7 +1676,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 			local _, here = devices()
 			return here
 		end :: any,
-		user = user,
+		environment = environment,
 		top = props.top,
 		card = card,
 		on_new = function(project: string?, _device: string?)
@@ -1464,8 +1707,6 @@ M.Sidebar = ui.component(function(props: Props): Node
 		on_search = function()
 			view.palette:set(true)
 		end,
-		on_user = M.account.on_user,
-		user_open = M.account.user_open,
 		on_settings = M.account.on_settings,
 		settings_open = M.account.settings_open,
 		menu = menu,
@@ -1473,7 +1714,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 		menu_many = menu_of,
 		project_menu = project_menu,
 		narrowed = function(): boolean
-			return narrow:get() ~= nil
+			return narrow:get() ~= nil or only_device() ~= nil or only_profile() ~= nil
 		end,
 		notice = if props.island
 			then nil

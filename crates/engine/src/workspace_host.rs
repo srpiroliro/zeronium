@@ -212,6 +212,10 @@ impl WorkspaceHost {
                 .as_ref()
                 .map(|p| p.sections.clone())
                 .unwrap_or_default(),
+            profiles: preferences
+                .as_ref()
+                .map(|p| p.profiles.clone())
+                .unwrap_or_default(),
             pinned_session_ids: preferences
                 .map(|preferences| preferences.pinned_session_ids)
                 .unwrap_or_default(),
@@ -1112,12 +1116,8 @@ impl WorkspaceHostInner {
     fn publish_sidebar_preferences(&self, doc: &RegistryDoc, synced: bool) {
         let preferences = doc.sidebar_preferences();
         let initialized = preferences.is_some();
-        let sections = preferences
-            .as_ref()
-            .map(|p| p.sections.clone())
-            .unwrap_or_default();
-        let pins = preferences
-            .map(|p| p.pinned_session_ids)
+        let (pins, sections, profiles) = preferences
+            .map(|p| (p.pinned_session_ids, p.sections, p.profiles))
             .unwrap_or_default();
         self.sidebar_preferences_tx.send_if_modified(|current| {
             let synced = synced || current.synced;
@@ -1125,6 +1125,7 @@ impl WorkspaceHostInner {
                 && current.initialized == initialized
                 && current.pinned_session_ids == pins
                 && current.sections == sections
+                && current.profiles == profiles
             {
                 return false;
             }
@@ -1134,6 +1135,7 @@ impl WorkspaceHostInner {
                 initialized,
                 pinned_session_ids: pins,
                 sections,
+                profiles,
             };
             true
         });
@@ -1994,5 +1996,77 @@ mod tests {
             .create_chat("chat-local-2", None, Some("dev-b"), None, None)
             .unwrap();
         assert_eq!(peer_rx.borrow().source_peer, None);
+    }
+
+    #[tokio::test]
+    async fn sidebar_profiles_publish_locally_and_from_a_peer() {
+        use super::{DocsStore, WorkspaceHost, WorkspaceHostConfig};
+        use std::sync::Arc;
+        use zeronium_proto::{SidebarPinChange, SidebarProfile, SidebarProfileChange};
+
+        let open = |dir: &tempfile::TempDir, device: &str| {
+            WorkspaceHost::open(
+                Arc::new(DocsStore::open(dir.path()).unwrap()),
+                WorkspaceHostConfig {
+                    device_id: device.into(),
+                    device_name: device.into(),
+                    platform: "linux".into(),
+                    org_id: "org".into(),
+                    user_id: "user".into(),
+                },
+            )
+            .unwrap()
+        };
+        let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (host_a, host_b) = (open(&dir_a, "dev-a"), open(&dir_b, "dev-b"));
+        let change = |host: &WorkspaceHost, change: SidebarProfileChange| {
+            host.change_sidebar_pin(&SidebarPinChange::Profile { change })
+                .unwrap()
+        };
+        change(
+            &host_a,
+            SidebarProfileChange::Create {
+                id: "p".into(),
+                name: "Work".into(),
+            },
+        );
+        change(
+            &host_a,
+            SidebarProfileChange::Add {
+                id: "p".into(),
+                space_id: "s1".into(),
+            },
+        );
+        let work = |spaces: &[&str]| SidebarProfile {
+            id: "p".into(),
+            name: "Work".into(),
+            space_ids: spaces.iter().map(|s| s.to_string()).collect(),
+        };
+        let state = host_a.sidebar_preferences_snapshot();
+        assert_eq!(state.profiles, [work(&["s1"])]);
+        assert_eq!(host_a.watch_sidebar_preferences().borrow().profiles, [work(&["s1"])]);
+        let wire = serde_json::to_value(&state).unwrap();
+        assert_eq!(
+            wire["profiles"],
+            serde_json::json!([{"id": "p", "name": "Work", "spaceIds": ["s1"]}])
+        );
+
+        host_b.inner.publish();
+        let mut watch_b = host_b.watch_sidebar_preferences();
+        let _ = watch_b.borrow_and_update();
+        let ops = host_a.export_rows_newer_than(&host_b.peer_clock_digest());
+        assert!(host_b.apply_peer_ops_from(Some("dev-a"), &ops).changed);
+        assert!(watch_b.has_changed().unwrap(), "a peer's profile republishes");
+        assert_eq!(watch_b.borrow_and_update().profiles, [work(&["s1"])]);
+
+        change(
+            &host_b,
+            SidebarProfileChange::Add {
+                id: "p".into(),
+                space_id: "s2".into(),
+            },
+        );
+        host_b.inner.publish();
+        assert_eq!(watch_b.borrow_and_update().profiles, [work(&["s1", "s2"])]);
     }
 }

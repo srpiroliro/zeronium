@@ -225,6 +225,13 @@ local model = {
 
 local unheard = false
 local no_engine = false
+local function profiles_of(list: { any }?): { any }
+	local out = {}
+	for _, prof in list or {} do
+		table.insert(out, { id = prof.id, name = prof.name, projects = table.clone(prof.projects) })
+	end
+	return out
+end
 local function publish()
 	local chats = {}
 	for _, c in model.chats do
@@ -245,7 +252,7 @@ local function publish()
 		projects = model.projects,
 		chats = chats,
 		archived = archived,
-		places = { pinned = table.clone(model.places.pinned), sections = sections },
+		places = { pinned = table.clone(model.places.pinned), sections = sections, profiles = profiles_of(model.places.profiles) },
 		places_ready = true,
 		connection = (model :: any).connection,
 		children = (model :: any).children,
@@ -298,7 +305,53 @@ stub.place = function(p: any)
 			end
 		end
 	end
+	p.profiles = before.profiles
 	model.places = p
+	publish()
+end
+-- The Devices page asks the host for this device's peer info; offline here, it has none.
+do
+	local peers = require("@account/peers") :: any
+	peers.refresh_info = function()
+		return {
+			after = function(_, ok: ((any) -> ())?)
+				if ok then
+					ok(nil)
+				end
+			end,
+		}
+	end
+end
+-- A profile's change, kept as the engine would: the sidebar's picker and editor go through it.
+stub.change_profile = function(change: any)
+	note(`profile:{change.action}:{change.id}`)
+	local list = model.places.profiles or {}
+	local at: number? = nil
+	for i, prof in list do
+		if prof.id == change.id then
+			at = i
+		end
+	end
+	if change.action == "create" then
+		if not at then
+			table.insert(list, { id = change.id, name = change.name, projects = table.clone(change.spaceIds or {}) })
+		end
+	elseif at then
+		local prof = list[at]
+		if change.action == "rename" then
+			prof.name = change.name
+		elseif change.action == "delete" then
+			table.remove(list, at)
+		elseif change.action == "add" and not table.find(prof.projects, change.spaceId) then
+			table.insert(prof.projects, change.spaceId)
+		elseif change.action == "remove" then
+			local i = table.find(prof.projects, change.spaceId)
+			if i then
+				table.remove(prof.projects, i)
+			end
+		end
+	end
+	model.places.profiles = list
 	publish()
 end
 stub.archive = function(id: string)
@@ -1194,6 +1247,24 @@ ui.command {
 	run = function()
 		table.insert(model.chats, { id = "a5", title = "Profile on the box", project = "atlas", device = "box", updated = NOW - 30 * 60, created = NOW - 40 * 60, agent = "claude" })
 		publish()
+	end,
+}
+ui.command {
+	id = "profiles",
+	title = "Two profiles: Work (Borealis) and Home (Atlas)",
+	run = function()
+		model.places.profiles = {
+			{ id = "work", name = "Work", projects = { "borealis" } },
+			{ id = "home", name = "Home", projects = { "atlas" } },
+		}
+		publish()
+	end,
+}
+ui.command {
+	id = "project_made",
+	title = "This app just added Atlas (as add-project does)",
+	run = function()
+		require("@account/projects").made("atlas")
 	end,
 }
 ui.command {

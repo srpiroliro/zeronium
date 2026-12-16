@@ -286,17 +286,7 @@ function M.View(props: { inset: boolean?, collapsed: State<boolean>? }?): Node
 						return nil
 					end
 					return ds.AccountRow {
-						name = function(): string
-							return sidebar.user().name
-						end,
-						id = function(): string?
-							return sidebar.user().id
-						end,
-						avatar = function(): string?
-							return (sidebar.user() :: any).avatar
-						end,
-						on_user = sidebar.account.on_user,
-						user_open = sidebar.account.user_open,
+						environment = sidebar.environment,
 						on_settings = sidebar.account.on_settings,
 						settings_open = sidebar.account.settings_open,
 					}

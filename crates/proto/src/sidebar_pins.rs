@@ -83,23 +83,30 @@ pub enum SidebarPinChange {
     Section {
         change: SidebarSectionChange,
     },
+    Profile {
+        change: SidebarProfileChange,
+    },
 }
 
 impl SidebarPinChange {
     pub fn session_id(&self) -> &str {
         match self {
-            Self::Section { .. } => "",
+            Self::Section { .. } | Self::Profile { .. } => "",
             Self::Pin { session_id, .. }
             | Self::Move { session_id, .. }
             | Self::Unpin { session_id } => session_id,
         }
     }
     pub fn project(&self, ids: &mut Vec<String>) {
-        if let Self::Section { change } = self {
-            if let SidebarSectionChange::Assign { session_id, .. } = change {
-                ids.retain(|id| id != session_id);
+        match self {
+            Self::Section { change } => {
+                if let SidebarSectionChange::Assign { session_id, .. } = change {
+                    ids.retain(|id| id != session_id);
+                }
+                return;
             }
-            return;
+            Self::Profile { .. } => return,
+            _ => {}
         }
         let id = self.session_id();
         if matches!(self, Self::Move { .. }) && !ids.iter().any(|v| v == id) {
@@ -107,7 +114,7 @@ impl SidebarPinChange {
         }
         ids.retain(|v| v != id);
         let (after, before) = match self {
-            Self::Unpin { .. } | Self::Section { .. } => return,
+            Self::Unpin { .. } | Self::Section { .. } | Self::Profile { .. } => return,
             Self::Pin { after, before, .. } | Self::Move { after, before, .. } => (after, before),
         };
         let index = before
@@ -228,6 +235,79 @@ impl SidebarSectionChange {
     }
 }
 
+/// An edit to the sidebar profiles ([`crate::SidebarProfile`]): named groups
+/// of projects. Membership is one change per project so concurrent edits on
+/// two devices merge instead of overwriting one list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase")]
+pub enum SidebarProfileChange {
+    Create {
+        id: String,
+        name: String,
+    },
+    Rename {
+        id: String,
+        name: String,
+    },
+    Delete {
+        id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Add {
+        id: String,
+        space_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Remove {
+        id: String,
+        space_id: String,
+    },
+}
+
+impl SidebarProfileChange {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Create { id, .. }
+            | Self::Rename { id, .. }
+            | Self::Delete { id }
+            | Self::Add { id, .. }
+            | Self::Remove { id, .. } => id,
+        }
+    }
+
+    pub fn project(&self, profiles: &mut Vec<crate::SidebarProfile>) {
+        match self {
+            Self::Create { id, name } => {
+                if !profiles.iter().any(|p| &p.id == id) {
+                    profiles.push(crate::SidebarProfile {
+                        id: id.clone(),
+                        name: name.clone(),
+                        space_ids: vec![],
+                    });
+                }
+            }
+            Self::Rename { id, name } => {
+                if let Some(p) = profiles.iter_mut().find(|p| &p.id == id) {
+                    p.name = name.clone();
+                }
+            }
+            Self::Delete { id } => profiles.retain(|p| &p.id != id),
+            Self::Add { id, space_id } => {
+                if let Some(p) = profiles.iter_mut().find(|p| &p.id == id)
+                    && !p.space_ids.contains(space_id)
+                {
+                    p.space_ids.push(space_id.clone());
+                }
+            }
+            Self::Remove { id, space_id } => {
+                if let Some(p) = profiles.iter_mut().find(|p| &p.id == id) {
+                    p.space_ids.retain(|s| s != space_id);
+                }
+            }
+        }
+    }
+}
+
 pub fn section_insert_index(
     ids: &[String],
     after: &Option<String>,
@@ -342,6 +422,155 @@ mod tests {
             serde_json::json!({"action": "move", "id": "a", "before": "c"})
         );
     }
+    #[test]
+    fn profile_changes_round_trip_on_the_wire() {
+        use serde_json::json;
+        let cases = [
+            (
+                SidebarProfileChange::Create {
+                    id: "p1".into(),
+                    name: "Work".into(),
+                },
+                json!({"action": "create", "id": "p1", "name": "Work"}),
+            ),
+            (
+                SidebarProfileChange::Rename {
+                    id: "p1".into(),
+                    name: "Play".into(),
+                },
+                json!({"action": "rename", "id": "p1", "name": "Play"}),
+            ),
+            (
+                SidebarProfileChange::Delete { id: "p1".into() },
+                json!({"action": "delete", "id": "p1"}),
+            ),
+            (
+                SidebarProfileChange::Add {
+                    id: "p1".into(),
+                    space_id: "s1".into(),
+                },
+                json!({"action": "add", "id": "p1", "spaceId": "s1"}),
+            ),
+            (
+                SidebarProfileChange::Remove {
+                    id: "p1".into(),
+                    space_id: "s1".into(),
+                },
+                json!({"action": "remove", "id": "p1", "spaceId": "s1"}),
+            ),
+        ];
+        for (change, wire) in cases {
+            assert_eq!(serde_json::to_value(&change).unwrap(), wire);
+            let back: SidebarProfileChange = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(back, change);
+            let wrapped = SidebarPinChange::Profile {
+                change: change.clone(),
+            };
+            let outer = json!({"action": "profile", "change": wire});
+            assert_eq!(serde_json::to_value(&wrapped).unwrap(), outer);
+            let back: SidebarPinChange = serde_json::from_value(outer).unwrap();
+            assert_eq!(back, wrapped);
+            assert_eq!(back.session_id(), "");
+            let mut pins = vec!["a".to_string()];
+            back.project(&mut pins);
+            assert_eq!(pins, ["a"]);
+            let mut sections = vec![crate::SidebarSection {
+                id: "s".into(),
+                name: "S".into(),
+                session_ids: vec!["a".into()],
+                collapsed: false,
+            }];
+            back.project_sections(&mut sections);
+            assert_eq!(sections[0].session_ids, ["a"]);
+        }
+        let section: SidebarPinChange = serde_json::from_value(json!({
+            "action": "section",
+            "change": {"action": "create", "id": "s", "name": "S"}
+        }))
+        .unwrap();
+        assert!(matches!(section, SidebarPinChange::Section { .. }));
+    }
+
+    #[test]
+    fn profile_changes_project_optimistically() {
+        let mut profiles = Vec::new();
+        let apply = |profiles: &mut Vec<crate::SidebarProfile>, change: SidebarProfileChange| {
+            change.project(profiles)
+        };
+        apply(
+            &mut profiles,
+            SidebarProfileChange::Create {
+                id: "p".into(),
+                name: "Work".into(),
+            },
+        );
+        for space in ["s1", "s2", "s1"] {
+            apply(
+                &mut profiles,
+                SidebarProfileChange::Add {
+                    id: "p".into(),
+                    space_id: space.into(),
+                },
+            );
+        }
+        apply(
+            &mut profiles,
+            SidebarProfileChange::Add {
+                id: "gone".into(),
+                space_id: "s3".into(),
+            },
+        );
+        assert_eq!(
+            profiles,
+            [crate::SidebarProfile {
+                id: "p".into(),
+                name: "Work".into(),
+                space_ids: vec!["s1".into(), "s2".into()],
+            }]
+        );
+        apply(
+            &mut profiles,
+            SidebarProfileChange::Create {
+                id: "p".into(),
+                name: "Again".into(),
+            },
+        );
+        apply(
+            &mut profiles,
+            SidebarProfileChange::Rename {
+                id: "p".into(),
+                name: "Home".into(),
+            },
+        );
+        apply(
+            &mut profiles,
+            SidebarProfileChange::Remove {
+                id: "p".into(),
+                space_id: "s1".into(),
+            },
+        );
+        assert_eq!(profiles[0].name, "Home");
+        assert_eq!(profiles[0].space_ids, ["s2"]);
+        apply(
+            &mut profiles,
+            SidebarProfileChange::Delete { id: "p".into() },
+        );
+        assert!(profiles.is_empty());
+        let state: crate::SidebarPreferencesState =
+            serde_json::from_value(serde_json::json!({"synced": true, "initialized": true}))
+                .unwrap();
+        assert!(state.profiles.is_empty());
+        let profile = crate::SidebarProfile {
+            id: "p".into(),
+            name: "Work".into(),
+            space_ids: vec!["s1".into()],
+        };
+        assert_eq!(
+            serde_json::to_value(&profile).unwrap(),
+            serde_json::json!({"id": "p", "name": "Work", "spaceIds": ["s1"]})
+        );
+    }
+
     #[test]
     fn pending_move_does_not_revive_unpinned_item() {
         let mut ids = vec!["remote".into()];

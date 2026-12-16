@@ -43,8 +43,10 @@ impl RegistryDoc {
     }
 
     pub fn change_sidebar_pin(&mut self, change: &SidebarPinChange) -> Result<(), DocError> {
-        if let SidebarPinChange::Section { change } = change {
-            return self.change_sidebar_section(change);
+        match change {
+            SidebarPinChange::Section { change } => return self.change_sidebar_section(change),
+            SidebarPinChange::Profile { change } => return self.change_sidebar_profile(change),
+            _ => {}
         }
         let id = change.session_id();
         if id.is_empty()

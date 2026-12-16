@@ -26,6 +26,8 @@ pub struct SidebarPreferences {
     pub pinned_session_ids: Vec<String>,
     #[serde(default)]
     pub sections: Vec<SidebarSection>,
+    #[serde(default)]
+    pub profiles: Vec<SidebarProfile>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -36,6 +38,17 @@ pub struct SidebarSection {
     pub session_ids: Vec<String>,
     #[serde(default)]
     pub collapsed: bool,
+}
+
+/// A named group of sidebar projects (spaces); the desktop sidebar can be
+/// filtered to one. Synced through the registry like sections.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidebarProfile {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub space_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +62,8 @@ pub struct SidebarPreferencesState {
     pub pinned_session_ids: Vec<String>,
     #[serde(default)]
     pub sections: Vec<SidebarSection>,
+    #[serde(default)]
+    pub profiles: Vec<SidebarProfile>,
 }
 
 impl SidebarPreferencesState {

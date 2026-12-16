@@ -62,12 +62,14 @@ function M.add(device: string, path: string, git: boolean, repo: string?)
 	for _, p in sessions.now:peek().projects do
 		local same_repo = repo ~= nil and p.github ~= nil and string.lower(p.github :: string) == string.lower(repo :: string)
 		if p.device == device and (p.path == path or same_repo) then
+			projects.made(p.id)
 			route.new_chat(p.id)
 			return
 		end
 	end
 	projects.create(device, path, git, repo):after(function(id: any)
 		if type(id) == "string" then
+			projects.made(id)
 			arriving:set(id)
 		end
 	end, function(err: any)

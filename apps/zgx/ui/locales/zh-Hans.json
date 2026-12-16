@@ -2662,7 +2662,32 @@
     "sidebar": {
       "unknown_device": "未知设备",
       "chats": "对话",
-      "local": "本地",
+      "environment": {
+        "label": "环境",
+        "all": "全部",
+        "this_device": "此设备",
+        "manage": "管理设备",
+        "new_profile": "新建配置…",
+        "edit_profile": "编辑配置…"
+      },
+      "profile": {
+        "about": "配置是一组项目。在侧边栏底部选择它,只看它的项目。你的其他设备也会有它。",
+        "new_title": "新建配置",
+        "edit_title": "编辑配置",
+        "name": "名称",
+        "name_placeholder": "工作、客户、个人项目…",
+        "need_name": "请为配置命名。",
+        "projects": "{n, plural, =0 {项目} other {项目 · 已选 # 个}}",
+        "search": "搜索项目…",
+        "all_shown": "{n, plural, other {显示的全部 # 个项目}}",
+        "none_found": "没有匹配的项目。",
+        "more": "{n, plural, other {还有 # 个项目:搜索以缩小范围}}",
+        "create": "创建",
+        "save": "保存",
+        "delete": "删除配置…",
+        "delete_title": "删除 {name}?",
+        "delete_body": "只删除配置,所有设备上都会删除。它的项目和对话保持不变。"
+      },
       "you": "你",
       "filter": {
         "a_plugin": "某个插件",
@@ -2710,7 +2735,9 @@
         "delete": "删除…",
         "rename": "重命名…",
         "remove": "移除…",
-        "edit_project": "编辑项目…"
+        "edit_project": "编辑项目…",
+        "profiles": "配置",
+        "new_profile": "用此项目新建配置…"
       },
       "project": {
         "rename_title": "重命名项目",
@@ -2718,7 +2745,7 @@
         "remove_title": "移除项目？",
         "this_project": "此项目",
         "its_device": "其设备",
-        "removing":"移除“{name}”会永久删除 {device} 上的{n, plural, other {# 个会话}}。此操作无法撤销。",
+        "removing": "移除“{name}”会永久删除 {device} 上的{n, plural, other {# 个会话}}。此操作无法撤销。",
         "couldnt_remove": "无法移除项目",
         "edit": {
           "title": "编辑项目",

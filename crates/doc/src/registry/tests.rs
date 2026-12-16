@@ -373,7 +373,7 @@ fn program_activity_and_native_outcome_survive_replication_and_restart() {
     assert_eq!(viewer.read_sessions().unwrap(), vec![row]);
 }
 
-fn server_round(
+pub(super) fn server_round(
     server: &mut HashMap<(String, String), RegistryRow>,
     seq: &mut u64,
     docs: &mut [&mut RegistryDoc],

@@ -95,6 +95,7 @@ local function create()
 		creating:set(false)
 		M.shown:set(false)
 		if type(p) == "table" and type(p.space) == "string" then
+			require("@account/projects").made(p.space)
 			arriving:set(p.space)
 		end
 	end, function(err: any)
