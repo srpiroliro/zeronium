@@ -120,6 +120,10 @@ function M.bind(b: Bind): { [string]: any }
 		local a = ask:get()
 		return if a and a.kind == "approval" then a.approval else nil
 	end)
+	local secret = ui.computed(function(): any
+		local a = ask:get()
+		return if a and a.kind == "secret" then a.secret else nil
+	end)
 	ui.effect(function()
 		local a = ask:get()
 		local now = { id = b.id(), request = if a then a.request else nil }
@@ -185,6 +189,20 @@ function M.bind(b: Bind): { [string]: any }
 			end
 		end,
 		on_deny = on_ask(store.deny),
+		secret = secret,
+		on_save_secret = function(values: { [string]: string }, done: (err: string?) -> ())
+			local id, a = b.id(), ask:peek()
+			if not id or not a then
+				done(nil)
+				return
+			end
+			store.answer_secret(id, a.request, values):after(function()
+				done(nil)
+			end, function(err: any)
+				done(if type(err) == "table" and err.message then tostring(err.message) else tostring(err))
+			end)
+		end,
+		on_decline_secret = on_ask(store.decline_secret),
 		queue = queue,
 		on_queue_send = function(item: string)
 			local id = b.id()

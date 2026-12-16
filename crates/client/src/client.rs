@@ -896,6 +896,29 @@ impl Client {
         Ok(reply["stopped"].as_bool().unwrap_or(false))
     }
 
+    /// Sends the values for a `request_secret` card straight to the chat's device. They never
+    /// go through the chat; the card then shows "Saved" there.
+    pub async fn answer_secret_request(
+        &self,
+        chat_id: &str,
+        request_id: &str,
+        values: std::collections::BTreeMap<String, String>,
+    ) -> Result<()> {
+        let chat = self
+            .inner
+            .workspace
+            .chat(chat_id)
+            .ok_or_else(|| ClientError::NotFound(chat_id.to_owned()))?;
+        self.inner
+            .host_rpc(
+                &chat.device_id,
+                zeronium_rpc::methods::ANSWER_SECRET_REQUEST,
+                serde_json::json!({ "chatId": chat_id, "requestId": request_id, "values": values }),
+            )
+            .await?;
+        Ok(())
+    }
+
     pub fn rename_session(&self, chat_id: &str, title: &str) -> Result<()> {
         self.chat_write(chat_id, |doc| doc.rename_chat(chat_id, title.trim()))
     }

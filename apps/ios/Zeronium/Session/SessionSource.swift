@@ -20,6 +20,27 @@ struct SessionChrome: Equatable {
         let multiSelect: Bool
         var prefill: String? = nil
         var multiline: Bool = false
+        /// A `request_secret` card: answered with `SessionSource.answerSecret`, never `answer`.
+        var secret: Secret? = nil
+    }
+
+    /// What an agent asked for with `request_secret`. Holds no value.
+    struct Secret: Equatable {
+        struct Field: Equatable {
+            let name: String
+            let label: String
+            var placeholder: String? = nil
+            var visible = false
+            var optional = false
+        }
+
+        let label: String
+        let reason: String
+        var url: URL? = nil
+        let fields: [Field]
+        var forever = false
+        /// The device the values go to.
+        var host: String? = nil
     }
 
     var uploadProgress: Double?
@@ -81,6 +102,8 @@ protocol SessionSource: AnyObject {
     func send(text: String, images: [StagedImage], mode: DeliveryMode) -> Bool
     func stop()
     func answer(requestId: String, answers: [(questionId: String, labels: [String])])
+    /// Sends a secret card's values straight to the chat's device, never through the chat.
+    func answerSecret(requestId: String, values: [String: String]) async throws
     func queueAction(_ id: String, _ action: QueueAction)
     func retryDelivery()
     func beginEdit(_ id: String) async -> String?
@@ -95,6 +118,14 @@ protocol SessionSource: AnyObject {
 
 extension SessionSource {
     func pause() {}
+
+    func answerSecret(requestId: String, values: [String: String]) async throws {
+        throw SecretUnsupported()
+    }
+}
+
+struct SecretUnsupported: LocalizedError {
+    var errorDescription: String? { "This chat can't take secrets." }
 }
 
 enum QueueAction {

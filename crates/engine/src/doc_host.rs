@@ -3670,6 +3670,14 @@ impl DocHost {
                         Some("no pending input request".into()),
                     ));
                 };
+                if zeronium_proto::secret_request(&questions).is_some() {
+                    // Its agent has stopped, and a secret is never sent as a message.
+                    handle.doc.resolve_input(request_id, &[])?;
+                    return Ok((
+                        SessionCommandStatus::Applied,
+                        Some("closed unanswered".into()),
+                    ));
+                }
                 if answers.is_empty() {
                     handle.doc.resolve_input(request_id, answers)?;
                     return Ok((

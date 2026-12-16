@@ -292,6 +292,7 @@ pub(super) fn form_for_harness(harness: HarnessId, params: &Value) -> Option<For
 
     if properties.is_empty() {
         let question = UserInputQuestion {
+            secret: None,
             note: None,
             id: super::new_message_id(),
             header: "Confirmation".into(),
@@ -438,6 +439,7 @@ pub(super) fn form_for_harness(harness: HarnessId, params: &Value) -> Option<For
             _ => None,
         };
         let question = UserInputQuestion {
+            secret: None,
             note: None,
             id: super::new_message_id(),
             header,

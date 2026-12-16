@@ -1,8 +1,49 @@
 import UIKit
 
+/// The values typed into a `request_secret` card. Lives only in memory, is never logged, and
+/// is cleared once sent.
+struct SecretForm {
+    let fields: [SessionChrome.Secret.Field]
+    private(set) var values: [String: String] = [:]
+
+    init(_ secret: SessionChrome.Secret) {
+        fields = secret.fields
+    }
+
+    mutating func set(_ name: String, _ value: String) {
+        values[name] = value
+    }
+
+    mutating func clear() {
+        values = [:]
+    }
+
+    private func trimmed(_ name: String) -> String {
+        (values[name] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Every required field has text.
+    var canSave: Bool {
+        !fields.isEmpty && fields.allSatisfy { $0.optional || !trimmed($0.name).isEmpty }
+    }
+
+    /// What to send: each filled field, trimmed; an empty optional one is left out.
+    var payload: [String: String] {
+        var out: [String: String] = [:]
+        for field in fields {
+            let value = trimmed(field.name)
+            if !value.isEmpty { out[field.name] = value }
+        }
+        return out
+    }
+}
+
 final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
     var onSubmit: (([(questionId: String, labels: [String])]) -> Void)?
+    /// Sends a secret card's values; throws to keep the form open with the error.
+    var onSecret: (@MainActor ([String: String]) async throws -> Void)?
     var onHeightChange: (() -> Void)?
+    var onOpenURL: ((URL) -> Void)?
 
     private let card = Glass.surface(radius: 26)
     private let header = UILabel()
@@ -17,6 +58,17 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
     private var page = 0
     private var picks: [String: Set<String>] = [:]
     private var custom: [String: String] = [:]
+
+    private let secretBox = UIStackView()
+    private let reason = UILabel()
+    private let link = UIButton(type: .system)
+    private let secretFields = UIStackView()
+    private let secretNote = UILabel()
+    private let secretError = UILabel()
+    private let decline = UIButton(type: .system)
+    private let save = UIButton(type: .system)
+    private var form: SecretForm?
+    private var saving = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -74,6 +126,56 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
         close.translatesAutoresizingMaskIntoConstraints = false
         close.addAction(UIAction { [weak self] _ in self?.dismissUnanswered() }, for: .touchUpInside)
 
+        reason.font = Fonts.ui(.sans, 15)
+        reason.textColor = Palette.secondary
+        reason.numberOfLines = 0
+        var linkConfig = UIButton.Configuration.plain()
+        linkConfig.image = UIImage(systemName: "arrow.up.right.square", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+        linkConfig.imagePadding = 6
+        linkConfig.imagePlacement = .trailing
+        linkConfig.baseForegroundColor = Palette.accent
+        linkConfig.contentInsets = .zero
+        link.configuration = linkConfig
+        link.contentHorizontalAlignment = .leading
+        link.accessibilityIdentifier = "secret-link"
+        link.addAction(UIAction { [weak self] _ in
+            guard let self, let url = self.current?.secret?.url else { return }
+            self.onOpenURL?(url)
+        }, for: .touchUpInside)
+        secretFields.axis = .vertical
+        secretFields.spacing = 8
+        secretNote.font = Fonts.ui(.sans, 12.5)
+        secretNote.textColor = Palette.tertiary
+        secretNote.numberOfLines = 0
+        secretError.font = Fonts.ui(.sansMedium, 13)
+        secretError.textColor = .systemRed
+        secretError.numberOfLines = 0
+        secretError.isHidden = true
+        var declineConfig = UIButton.Configuration.plain()
+        declineConfig.title = "Decline"
+        declineConfig.baseForegroundColor = Palette.secondary
+        decline.configuration = declineConfig
+        decline.accessibilityIdentifier = "secret-decline"
+        decline.addAction(UIAction { [weak self] _ in self?.declineSecret() }, for: .touchUpInside)
+        var saveConfig = UIButton.Configuration.prominentGlass()
+        saveConfig.title = "Save"
+        saveConfig.image = UIImage(systemName: "lock.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
+        saveConfig.imagePadding = 6
+        saveConfig.baseBackgroundColor = Palette.text
+        saveConfig.baseForegroundColor = Palette.background
+        saveConfig.cornerStyle = .capsule
+        save.configuration = saveConfig
+        save.accessibilityIdentifier = "secret-save"
+        save.addAction(UIAction { [weak self] _ in self?.saveSecret() }, for: .touchUpInside)
+        let secretButtons = UIStackView(arrangedSubviews: [decline, UIView(), save])
+        secretButtons.axis = .horizontal
+        for v in [reason, link, secretFields, secretNote, secretError, secretButtons] { secretBox.addArrangedSubview(v) }
+        secretBox.axis = .vertical
+        secretBox.spacing = 10
+        secretBox.setCustomSpacing(14, after: link)
+        secretBox.setCustomSpacing(12, after: secretFields)
+        secretBox.isHidden = true
+
         let buttons = UIStackView(arrangedSubviews: [back, UIView(), nextButton])
         buttons.axis = .horizontal
         func clearOfClose(_ label: UILabel) -> UIView {
@@ -89,7 +191,8 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
             return row
         }
         let questionRow = clearOfClose(question)
-        let stack = UIStackView(arrangedSubviews: [clearOfClose(header), questionRow, options, other, editor, buttons])
+        self.buttons = buttons
+        let stack = UIStackView(arrangedSubviews: [clearOfClose(header), questionRow, options, other, editor, buttons, secretBox])
         stack.axis = .vertical
         stack.spacing = 10
         stack.setCustomSpacing(14, after: questionRow)
@@ -119,13 +222,17 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
         Glass.setVisible(card, visible, animated: animated)
     }
 
+    private var buttons = UIStackView()
+
     func configure(_ questions: [SessionChrome.Question]) {
         guard questions != items else { return }
         items = questions
         page = 0
         submitted = false
+        saving = false
         picks = [:]
         custom = Dictionary(questions.map { ($0.id, $0.prefill ?? "") }, uniquingKeysWith: { first, _ in first })
+        form = questions.lazy.compactMap(\.secret).first.map(SecretForm.init)
         render()
     }
 
@@ -133,6 +240,16 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
 
     private func render() {
         guard let q = current else { return }
+        let secret = q.secret
+        secretBox.isHidden = secret == nil
+        for v: UIView in [options, other, editor, buttons] where secret != nil { v.isHidden = true }
+        if let secret {
+            renderSecret(secret)
+            onHeightChange?()
+            return
+        }
+        options.isHidden = false
+        buttons.isHidden = false
         header.text = items.count > 1 ? "\(q.header.isEmpty ? "Question" : q.header) · \(page + 1) of \(items.count)" : (q.header.isEmpty ? "Question" : q.header)
         question.text = q.text
         options.arrangedSubviews.forEach { $0.removeFromSuperview() }
@@ -203,6 +320,15 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        if current?.secret != nil {
+            let inputs = secretInputs()
+            if let i = inputs.firstIndex(of: textField), i + 1 < inputs.count {
+                inputs[i + 1].becomeFirstResponder()
+            } else {
+                saveSecret()
+            }
+            return true
+        }
         advance()
         return true
     }
@@ -237,7 +363,117 @@ final class QuestionPanel: UIView, UITextFieldDelegate, UITextViewDelegate {
     private func dismissUnanswered() {
         guard !submitted else { return }
         submitted = true
+        form?.clear()
         onSubmit?([])
+    }
+
+    // MARK: Secret card
+
+    private func renderSecret(_ secret: SessionChrome.Secret) {
+        header.text = "Secret"
+        question.text = secret.label
+        reason.text = secret.reason
+        link.isHidden = secret.url == nil
+        var l = link.configuration
+        l?.title = secret.url.map { "Open \($0.host ?? "link")" }
+        link.configuration = l
+        secretFields.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for (i, field) in secret.fields.enumerated() {
+            secretFields.addArrangedSubview(secretField(field, index: i, last: i == secret.fields.count - 1))
+        }
+        let kept = secret.forever ? "Kept on that device until you delete it." : "Deleted from that device after 24 hours."
+        secretNote.text = "Sent only to \(secret.host ?? "the chat's device"). The agent gets a file path, never the value. \(kept)"
+        secretError.isHidden = true
+        updateSave()
+    }
+
+    private func secretField(_ field: SessionChrome.Secret.Field, index: Int, last: Bool) -> UIView {
+        let title = UILabel()
+        title.font = Fonts.ui(.sansMedium, 12.5)
+        title.textColor = Palette.secondary
+        title.text = field.optional ? "\(field.label) (optional)" : field.label
+        let input = UITextField()
+        input.placeholder = field.placeholder ?? (field.optional ? "Optional" : nil)
+        input.font = Fonts.ui(.sans, 16)
+        input.borderStyle = .none
+        input.backgroundColor = Palette.chip.withAlphaComponent(0.6)
+        input.layer.cornerRadius = 12
+        input.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 12, height: 1))
+        input.leftViewMode = .always
+        input.isSecureTextEntry = !field.visible
+        input.textContentType = field.visible ? nil : .password
+        input.autocorrectionType = .no
+        input.autocapitalizationType = .none
+        input.spellCheckingType = .no
+        input.smartQuotesType = .no
+        input.smartDashesType = .no
+        input.smartInsertDeleteType = .no
+        input.returnKeyType = last ? .done : .next
+        input.tag = 1000 + index
+        input.delegate = self
+        input.accessibilityIdentifier = "secret-field-\(field.name)"
+        input.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        let name = field.name
+        input.addAction(UIAction { [weak self, weak input] _ in
+            self?.form?.set(name, input?.text ?? "")
+            self?.updateSave()
+        }, for: .editingChanged)
+        let box = UIStackView(arrangedSubviews: [title, input])
+        box.axis = .vertical
+        box.spacing = 4
+        return box
+    }
+
+    private func updateSave() {
+        save.isEnabled = !saving && !submitted && (form?.canSave ?? false)
+        decline.isEnabled = !saving && !submitted
+        var c = save.configuration
+        c?.title = saving ? "Saving…" : "Save"
+        c?.showsActivityIndicator = saving
+        save.configuration = c
+    }
+
+    private func secretInputs() -> [UITextField] {
+        secretFields.arrangedSubviews.compactMap { ($0 as? UIStackView)?.arrangedSubviews.last as? UITextField }
+    }
+
+    private func saveSecret() {
+        guard !saving, !submitted, let form, form.canSave, let onSecret else { return }
+        let values = form.payload
+        saving = true
+        secretError.isHidden = true
+        updateSave()
+        endEditing(true)
+        Task { @MainActor [weak self] in
+            do {
+                try await onSecret(values)
+                guard let self else { return }
+                self.saving = false
+                self.submitted = true
+                self.form?.clear()
+                self.secretInputs().forEach { $0.text = nil }
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                self.updateSave()
+            } catch {
+                guard let self else { return }
+                self.saving = false
+                var message = CloudUI.errorMessage(error)
+                if message.hasPrefix("AnswerSecretRequest: ") { message.removeFirst("AnswerSecretRequest: ".count) }
+                self.secretError.text = "Couldn't save it. \(message)"
+                self.secretError.isHidden = false
+                self.updateSave()
+                self.onHeightChange?()
+            }
+        }
+    }
+
+    private func declineSecret() {
+        guard !saving, !submitted, let q = current, q.secret != nil else { return }
+        submitted = true
+        form?.clear()
+        secretInputs().forEach { $0.text = nil }
+        updateSave()
+        onSubmit?([(q.id, ["Decline"])])
     }
 }
 

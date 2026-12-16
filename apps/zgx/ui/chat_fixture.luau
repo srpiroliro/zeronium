@@ -978,6 +978,83 @@ ui.command {
 		}
 	end,
 }
+local SECRET_FAILS = ui.state("fixture_secret_fails", false)
+ui.command {
+	id = "secret_save_fails",
+	title = "The next secret save fails",
+	run = function()
+		SECRET_FAILS:set(true)
+	end,
+}
+stub.answer_secret = function(id: string, request: string, values: { [string]: string }): any
+	local keys = {}
+	for k, v in values do
+		table.insert(keys, `{k}={v}`)
+	end
+	table.sort(keys)
+	if SECRET_FAILS:peek() then
+		SECRET_FAILS:set(false)
+		note(`secret_failed:{id}:{request}`)
+		return {
+			after = function(_: any, _ok: any, err: (any) -> ())
+				err({ message = "This secret request has already ended." })
+			end,
+		}
+	end
+	note(`secret:{id}:{request}:{table.concat(keys, ";")}`)
+	publish(id, { ask = ui.null })
+	return settled(true)
+end
+stub.decline_secret = function(id: string, request: string)
+	note(`decline_secret:{id}:{request}`)
+	publish(id, { ask = ui.null })
+end
+ui.command {
+	id = "ask_secret",
+	title = "The agent asks for a secret",
+	run = function()
+		if opened then
+			publish(opened, {
+				ask = {
+					request = "sec1",
+					kind = "secret",
+					secret = {
+						label = "Deploy login",
+						reason = "To push the release to the staging server. Create an app password under Account → Security.",
+						url = "https://example.com/account/security",
+						lifetime = "temporary",
+						fields = {
+							{ name = "user", label = "Username", placeholder = "you@example.com", visible = true, optional = false },
+							{ name = "password", label = "App password", optional = false },
+							{ name = "otp", label = "One-time code", optional = true },
+						},
+					},
+				},
+			})
+		end
+	end,
+}
+ui.command {
+	id = "ask_secret_forever",
+	title = "The agent asks for a secret to keep",
+	run = function()
+		if opened then
+			publish(opened, {
+				ask = {
+					request = "sec2",
+					kind = "secret",
+					secret = {
+						label = "GitHub token",
+						reason = "To open the pull request with gh.",
+						lifetime = "forever",
+						fields = { { name = "value", label = "GitHub token", optional = false } },
+					},
+				},
+			})
+		end
+	end,
+}
+
 ui.command {
 	id = "ask_question",
 	title = "The agent asks a question",

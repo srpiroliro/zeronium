@@ -23,6 +23,7 @@ Usage:
 Presets:
   devices     Settings → Devices (empty, active pairing QR, paired devices, narrow width)
   question    Chat interactive question composer (single-select, multi-select, paged)
+  secret      Chat request_secret card (masked fields, link, forever, narrow)
   bots        Bot projects: the panel's bot page (each section, a new bot), New bot project, Settings → Skills
   all         Every preset above
 
@@ -48,7 +49,7 @@ EOF
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
-		devices|question|bots|all)
+		devices|question|secret|bots|all)
 			PRESETS+=("$1")
 			shift
 			;;
@@ -121,6 +122,13 @@ add_preset() {
 				'chat@980x700|!go_s2|!ask_question_page2|~question-paged'
 			)
 			;;
+		secret)
+			SPECS+=(
+				'chat@980x760|!go_s2|!ask_secret|~secret'
+				'chat@980x760|!go_s2|!ask_secret_forever|~secret-forever'
+				'chat@640x760|!go_s2|!ask_secret|~secret-narrow'
+			)
+			;;
 		bots)
 			SPECS+=(
 				'bots@520x900|~instructions'
@@ -140,6 +148,7 @@ add_preset() {
 		all)
 			add_preset devices
 			add_preset question
+			add_preset secret
 			add_preset bots
 			;;
 	esac

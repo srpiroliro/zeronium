@@ -341,6 +341,34 @@ fn catalog() -> Vec<ToolDef> {
             "required": ["questions"]
         }),
     });
+    // Kept lean: tools/list has a 48 KB budget. `fields[].placeholder` is also accepted.
+    tools.push(ToolDef {
+        name: REQUEST_SECRET,
+        description: REQUEST_SECRET_DESCRIPTION,
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "label": { "type": "string" },
+                "reason": { "type": "string" },
+                "url": { "type": "string" },
+                "fields": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": { "type": "string" },
+                            "label": { "type": "string" },
+                            "visible": { "type": "boolean" },
+                            "optional": { "type": "boolean" }
+                        },
+                        "required": ["name", "label"]
+                    }
+                },
+                "lifetime": { "type": "string", "enum": ["temporary", "forever"] }
+            },
+            "required": ["label", "reason"]
+        }),
+    });
     tools.push(ToolDef {
         name: SHOW_VISUAL,
         description: SHOW_VISUAL_DESCRIPTION,
@@ -480,6 +508,13 @@ in a few clarifying details. Do not add an 'Other' option — the composer alway
 answer input. Put a recommended choice first when appropriate.";
 
 const SHOW_VISUAL: &str = "show_visual";
+
+const REQUEST_SECRET: &str = "request_secret";
+
+const REQUEST_SECRET_DESCRIPTION: &str = "\
+Ask for a secret in a private form, never in chat. You get only owner-only file paths (`file`, or \
+`files` per field). Read inside commands: `X=\"$(cat <file>)\" cmd`; never print. lifetime: \
+temporary (24h, default) or forever.";
 
 const SHOW_IMAGE: &str = "show_image";
 
@@ -1200,7 +1235,7 @@ impl Tools {
         tools
             .into_iter()
             .filter(|tool| match tool.name {
-                ASK_USER | SHOW_VISUAL | SHOW_IMAGE => in_chat,
+                ASK_USER | REQUEST_SECRET | SHOW_VISUAL | SHOW_IMAGE => in_chat,
                 WAIT_ON_BACKGROUND => waits,
                 mcp_servers::MCP_TOOLS | mcp_servers::MCP_CALL => has_pool,
                 _ => true,
@@ -1307,6 +1342,7 @@ impl Tools {
             delegation::TASK_STATUS if self.has(name) => self.task_status(parse(args)?).await,
             delegation::CANCEL_TASK if self.has(name) => self.cancel_task(parse(args)?).await,
             ASK_USER => self.ask_user(parse(args)?).await,
+            REQUEST_SECRET => self.request_secret(args).await,
             SHOW_VISUAL => self.show_visual(parse(args)?).await,
             SHOW_IMAGE => self.show_image(parse(args)?).await,
             WAIT_ON_BACKGROUND => self.wait_on_background(parse(args)?).await,
@@ -2244,6 +2280,7 @@ impl Tools {
                     option_descriptions.clear();
                 }
                 zeronium_proto::UserInputQuestion {
+                    secret: None,
                     id: if q.id.trim().is_empty() {
                         format!("q{}", ix + 1)
                     } else {
@@ -2269,6 +2306,23 @@ impl Tools {
                     "questions": questions,
                 }),
             )
+            .await
+    }
+
+    async fn request_secret(&self, args: Value) -> anyhow::Result<Value> {
+        let chat_id = self
+            .zeronium
+            .origin()
+            .chat_id
+            .clone()
+            .context("request_secret only works from an agent Zeronium launched in a chat")?;
+        let request: zeronium_proto::SecretRequest =
+            serde_json::from_value(args).context("request_secret takes `label`, `reason`, and optionally `url`, `fields`, `lifetime`")?;
+        let mut params = serde_json::to_value(&request)?;
+        params["chatId"] = json!(chat_id);
+        let _wait_guard = self.enter_blocking_wait();
+        self.zeronium
+            .call(zeronium_rpc::methods::REQUEST_SECRET, params)
             .await
     }
 
@@ -3055,6 +3109,31 @@ mod tests {
         assert_eq!(method, methods::PUBLISH_VISUAL);
         assert_eq!(params["chatId"], "chat-alpha-1");
         assert_eq!(params["script"], "return ui.text 'chart'");
+    }
+
+
+    #[tokio::test]
+    async fn request_secret_is_offered_only_inside_a_chat() {
+        let world = Arc::new(World::default());
+        let outside = tools(world.clone(), Origin::default());
+        assert!(!outside.has("request_secret"));
+        assert!(
+            outside
+                .call("request_secret", json!({ "label": "Token", "reason": "to deploy" }))
+                .await
+                .is_err()
+        );
+        let inside = tools(
+            world,
+            Origin {
+                chat_id: Some("chat-alpha-1".into()),
+                device_id: Some("dev-local".into()),
+                ..Default::default()
+            },
+        );
+        assert!(inside.has("request_secret"));
+        let def = catalog().into_iter().find(|t| t.name == "request_secret").unwrap();
+        assert_eq!(def.input_schema["properties"]["lifetime"]["enum"], json!(["temporary", "forever"]));
     }
 
     #[tokio::test]

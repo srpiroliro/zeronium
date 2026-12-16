@@ -2198,6 +2198,7 @@ fn parse_questions(input: &Value) -> Vec<UserInputQuestion> {
                 descriptions.clear();
             }
             UserInputQuestion {
+                secret: None,
                 note: None,
                 id: uuid::Uuid::new_v4().to_string(),
                 header: field(["header", "title"]).unwrap_or("Question").into(),

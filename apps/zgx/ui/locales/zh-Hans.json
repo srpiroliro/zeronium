@@ -652,6 +652,7 @@
         "answer_text": "输入你的回答…",
         "answer": "输入自己的回答，或选择上方的选项",
         "instead": "或说明要改做什么…",
+        "secret": "请在上方填写密钥…",
         "default": "想做什么都可以…"
       },
       "message": "消息",
@@ -835,7 +836,16 @@
       "approval": "批准",
       "close": "关闭而不回答",
       "close_esc": "关闭而不回答 · Esc",
-      "multi": "选择一个或多个选项。"
+      "multi": "选择一个或多个选项。",
+      "secret": "密钥",
+      "secret_optional": "{label}（可选）",
+      "secret_open": "打开 {url}",
+      "secret_open_link": "打开链接",
+      "secret_private": "直接发送到运行此聊天的设备，不会进入聊天。代理只会得到文件路径，而不是值。",
+      "secret_temporary": "保存 24 小时后删除。",
+      "secret_forever": "保留到你删除为止。",
+      "secret_decline": "拒绝",
+      "secret_save": "保存"
     },
     "composer_cargo": {
       "remove": "移除 {name}",

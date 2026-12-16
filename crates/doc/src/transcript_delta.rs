@@ -2239,6 +2239,7 @@ mod context_update_tests {
                 id: "in-1".into(),
                 request_id: "req-1".into(),
                 questions: vec![UserInputQuestion {
+                    secret: None,
                     id: "q1".into(),
                     header: "Choice".into(),
                     question: "Pick one".into(),

@@ -301,6 +301,7 @@ mod tests {
     #[test]
     fn answered_questions_join_the_tool_ledger() {
         let question = |id: &str, header: &str| zeronium_proto::UserInputQuestion {
+            secret: None,
             note: None,
             id: id.into(),
             header: header.into(),

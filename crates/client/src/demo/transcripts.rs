@@ -561,6 +561,7 @@ fn picker(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                     request_id: "req-1".into(),
                     questions: vec![
                         UserInputQuestion {
+                            secret: None,
                             note: None,
                             id: "q1".into(),
                             header: "Catalog source".into(),
@@ -578,6 +579,7 @@ fn picker(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                             multi_select: false,
                         },
                         UserInputQuestion {
+                            secret: None,
                             note: None,
                             id: "q2".into(),
                             header: "Harnesses".into(),
@@ -982,6 +984,7 @@ fn release_audit(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                     id: "req-fuzz".into(),
                     request_id: "req-fuzz".into(),
                     questions: vec![UserInputQuestion {
+                        secret: None,
                         note: None,
                         id: "q1".into(),
                         header: "Approve command".into(),
@@ -1013,6 +1016,7 @@ fn release_branch(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                     id: "req-branch".into(),
                     request_id: "req-branch".into(),
                     questions: vec![UserInputQuestion {
+                        secret: None,
                         note: None,
                         id: "q1".into(),
                         header: "Branch".into(),
@@ -1221,6 +1225,7 @@ pub(crate) fn asking() -> Vec<Step> {
     vec![
         Step::Text("Before I continue I need one decision:".into()),
         Step::Question(vec![UserInputQuestion {
+            secret: None,
             note: None,
             id: "q1".into(),
             header: "Scope".into(),

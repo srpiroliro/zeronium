@@ -273,7 +273,7 @@ fn guess_block(block: &Value) -> f64 {
             (h - 16.).max(24.)
         }
         Some("tools" | "work") => {
-            let live = matches!(block.field("live"), Some(Value::Bool(true)));
+            let live = matches!(block.field("live"), Some(zgx_script::Value::Bool(true)));
             let tools = block.field("tools").map_or(0, |t| t.list().len());
             if live { 26. * tools.max(1) as f64 } else { 26. }
         }
@@ -306,7 +306,7 @@ fn set_aside(row: Value) -> (Value, Option<Rc<Aside>>) {
     let Value::Map(fields) = &row else { return (row, None) };
     let field = |key: &str| fields.iter().find(|(k, _)| &**k == key).map(|(_, v)| v);
     let settled = matches!(field("role"), Some(Value::Str(r)) if &**r == "assistant")
-        && matches!(field("streaming"), Some(Value::Bool(false)));
+        && matches!(field("streaming"), Some(zgx_script::Value::Bool(false)));
     let (Some(Value::Str(id)), Some(Value::List(blocks))) = (field("id"), field("blocks")) else {
         return (row, None);
     };
@@ -1080,6 +1080,13 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     });
     host.async_action("chat.stop_task", move |args| async move { stop_task(args).await.map_err(String::from) });
     host.async_action("chat.stop_waiting", move |id| async move { stop_waiting(text(&id)).await.map_err(String::from) });
+    host.async_action("chat.answer_secret", |args| {
+        let allowed = crate::plugins::preview::refuse("chat.answer_secret");
+        async move {
+            allowed?;
+            answer_secret(args).await
+        }
+    });
     host.async_action("chat.warm", move |args| async move { warm(args).await.map_err(String::from) });
     host.async_action("chat.unwarm", move |args| async move { unwarm(args).await.map_err(String::from) });
     host.async_action("chat.warm_cleared", move |args| async move { warm_cleared(args).await.map_err(String::from) });
@@ -1382,7 +1389,10 @@ impl Chats {
         Value::record(self.ask_parts.borrow().iter().map(|(id, part)| {
             let questions = part["questions"].as_array().map(Vec::as_slice).unwrap_or_default();
             let opt = |v: Option<&str>| v.map_or(Value::Nil, Value::from);
-            let words = questions.first().and_then(|q| q["question"].as_str()).unwrap_or_default();
+            let words = secret_of(questions)
+                .and_then(|s| s["reason"].as_str())
+                .or_else(|| questions.first().and_then(|q| q["question"].as_str()))
+                .unwrap_or_default();
             let approval = is_approval(questions);
             let (command, detail) = if approval {
                 approval_parts(words, questions[0]["note"].as_str())
@@ -4135,6 +4145,7 @@ impl View {
         let answers: Vec<Json> = match decision.as_str() {
             "once" | "always" => single(&questions, "Yes"),
             "deny" if is_approval(&questions) => single(&questions, "No"),
+            "decline" if secret_of(&questions).is_some() => single(&questions, "Decline"),
             "deny" => Vec::new(),
             _ => {
                 let selected: Vec<String> = args
@@ -4438,6 +4449,49 @@ async fn stop_task(args: Value) -> Result<Value, Outcome> {
         .await
         .map_err(|e| engine::outcome(&e))?;
     Ok(Value::Bool(answer["stopping"].as_bool() == Some(true)))
+}
+
+/// Sends a `request_secret` card's values straight to the chat's device. They never go
+/// into the chat, a log, or a command; the engine answers the card itself.
+async fn answer_secret(args: Value) -> Result<Value, String> {
+    let id = args.field("id").map(text).unwrap_or_default();
+    let request = args.field("request").map(text).unwrap_or_default();
+    if id.is_empty() || request.is_empty() {
+        return Err("missing".into());
+    }
+    let mut values = serde_json::Map::new();
+    if let Some(Value::Map(fields)) = args.field("values") {
+        for (name, value) in fields.iter() {
+            if let Value::Str(value) = value
+                && !value.trim().is_empty()
+            {
+                values.insert(name.to_string(), Json::String(value.to_string()));
+            }
+        }
+    }
+    if values.is_empty() {
+        return Err("missing".into());
+    }
+    let chats = CHATS.with(Rc::clone);
+    let mut params = json!({ "chatId": id, "requestId": request, "values": values });
+    if let Some(t) = chats.chat(&id).and_then(|c| chats.target(&c)) {
+        params["targetDeviceId"] = json!(t);
+    }
+    engine::get()
+        .call("AnswerSecretRequest", params)
+        .await
+        .map_err(|e| secret_error(&e.to_string()))?;
+    Ok(Value::Bool(true))
+}
+
+/// The engine's reason, without the method name the transport puts before it.
+fn secret_error(message: &str) -> String {
+    let message = message.trim();
+    message
+        .rsplit_once("AnswerSecretRequest: ")
+        .map_or(message, |(_, why)| why)
+        .trim()
+        .to_owned()
 }
 
 async fn stop_waiting(id: String) -> Result<Value, Outcome> {
@@ -6949,9 +7003,58 @@ fn resolve_answer_labels(mut selected: Vec<String>, typed: &str, multi: bool) ->
     }
 }
 
+/// A `request_secret` card's fields for the composer. Holds no value.
+fn secret_value(secret: &Json) -> Option<Value> {
+    let label = secret["label"].as_str()?;
+    let fields: Vec<Value> = secret["fields"]
+        .as_array()?
+        .iter()
+        .filter_map(|f| {
+            let name = f["name"].as_str()?;
+            let mut out = vec![
+                ("name", Value::from(name)),
+                ("label", Value::from(f["label"].as_str().unwrap_or(name))),
+                ("visible", Value::Bool(f["visible"].as_bool() == Some(true))),
+                ("optional", Value::Bool(f["optional"].as_bool() == Some(true))),
+            ];
+            if let Some(p) = f["placeholder"].as_str().filter(|p| !p.is_empty()) {
+                out.push(("placeholder", Value::from(p)));
+            }
+            Some(Value::record(out))
+        })
+        .collect();
+    if fields.is_empty() {
+        return None;
+    }
+    let mut out = vec![
+        ("label", Value::from(label)),
+        ("reason", Value::from(secret["reason"].as_str().unwrap_or_default())),
+        ("lifetime", Value::from(if secret["lifetime"].as_str() == Some("forever") { "forever" } else { "temporary" })),
+        ("fields", Value::List(fields.into())),
+    ];
+    if let Some(url) = secret["url"]
+        .as_str()
+        .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+    {
+        out.push(("url", Value::from(url)));
+    }
+    Some(Value::record(out))
+}
+
+fn secret_of(questions: &[Json]) -> Option<&Json> {
+    questions.iter().map(|q| &q["secret"]).find(|s| s.is_object())
+}
+
 fn ask_value(part: &Json, answered: usize) -> Option<Value> {
     let request = part["requestId"].as_str()?;
     let questions = part["questions"].as_array()?;
+    if let Some(secret) = secret_of(questions).and_then(secret_value) {
+        return Some(Value::record([
+            ("request", Value::from(request)),
+            ("kind", Value::from("secret")),
+            ("secret", secret),
+        ]));
+    }
     if is_approval(questions) {
         let q = &questions[0];
         let words = q["question"].as_str().unwrap_or_default();
@@ -8061,7 +8164,7 @@ mod tests {
             ready: false,
         });
         chats.remote_turn.set(2);
-        let complete = |chats: &Chats| matches!(chats.catalog_value().field("complete"), Some(Value::Bool(true)));
+        let complete = |chats: &Chats| matches!(chats.catalog_value().field("complete"), Some(zgx_script::Value::Bool(true)));
         assert!(!complete(&chats), "looking");
         chats.settle_remote("box", 1);
         assert!(!complete(&chats), "an earlier look settles nothing");
@@ -10377,5 +10480,53 @@ mod approval_parts_tests {
             Some("Push all commits")
         );
         assert!(opts[1].field("detail").is_none());
+    }
+
+    #[test]
+    fn a_secret_card_becomes_a_secret_ask_without_values() {
+        let part = json!({
+            "requestId": "req-s",
+            "questions": [{
+                "id": "secret",
+                "header": "Secret: Deploy login",
+                "question": "To deploy\n\nThis needs a newer Zeronium…",
+                "options": ["Decline"],
+                "secret": {
+                    "label": "Deploy login",
+                    "reason": "To deploy",
+                    "url": "javascript:alert(1)",
+                    "lifetime": "forever",
+                    "fields": [
+                        { "name": "user", "label": "Username", "visible": true },
+                        { "name": "password", "label": "Password", "placeholder": "app password" }
+                    ]
+                }
+            }]
+        });
+        let value = super::ask_value(&part, 0).expect("secret value");
+        assert_eq!(value.field("kind").map(super::text).as_deref(), Some("secret"));
+        let s = value.field("secret").expect("secret record");
+        assert_eq!(s.field("label").map(super::text).as_deref(), Some("Deploy login"));
+        assert_eq!(s.field("lifetime").map(super::text).as_deref(), Some("forever"));
+        assert!(s.field("url").is_none(), "only http(s) links are offered");
+        let fields = s.field("fields").expect("fields").list();
+        assert_eq!(fields.len(), 2);
+        assert!(matches!(fields[0].field("visible"), Some(zgx_script::Value::Bool(true))));
+        assert!(matches!(fields[1].field("visible"), Some(zgx_script::Value::Bool(false))));
+        assert_eq!(fields[1].field("placeholder").map(super::text).as_deref(), Some("app password"));
+        let questions = part["questions"].as_array().unwrap();
+        assert_eq!(
+            super::single(questions, "Decline"),
+            vec![json!({ "questionId": "secret", "labels": ["Decline"] })]
+        );
+    }
+
+    #[test]
+    fn a_secret_error_keeps_only_the_engine_reason() {
+        assert_eq!(
+            super::secret_error("failed: AnswerSecretRequest: This secret request has already ended."),
+            "This secret request has already ended."
+        );
+        assert_eq!(super::secret_error("offline"), "offline");
     }
 }

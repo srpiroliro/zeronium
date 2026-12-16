@@ -1,9 +1,51 @@
 pub fn redact_output(text: &str) -> String {
-    redact_with(&strip_ansi(text), Redactor::default())
+    redact_with(&mask_known_secrets(&strip_ansi(text)), Redactor::default())
+}
+
+/// Values the person saved through `request_secret` on this device. Any exact copy in
+/// output kept in a chat becomes `[redacted]`.
+static KNOWN_SECRETS: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+/// Shorter values would mask ordinary words.
+const KNOWN_SECRET_MIN_CHARS: usize = 6;
+
+pub fn remember_secret(value: &str) {
+    let value = value.trim();
+    if value.chars().count() < KNOWN_SECRET_MIN_CHARS {
+        return;
+    }
+    let mut known = KNOWN_SECRETS.write().unwrap_or_else(|e| e.into_inner());
+    if !known.iter().any(|v| v == value) {
+        known.push(value.to_owned());
+        // Longest first, so a value that contains another is masked whole.
+        known.sort_by_key(|v| std::cmp::Reverse(v.len()));
+    }
+}
+
+pub fn forget_secret(value: &str) {
+    let value = value.trim();
+    KNOWN_SECRETS
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|v| v != value);
+}
+
+fn mask_known_secrets(text: &str) -> std::borrow::Cow<'_, str> {
+    let known = KNOWN_SECRETS.read().unwrap_or_else(|e| e.into_inner());
+    if known.is_empty() || !known.iter().any(|v| text.contains(v.as_str())) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = text.to_owned();
+    for value in known.iter() {
+        if out.contains(value.as_str()) {
+            out = out.replace(value.as_str(), "[redacted]");
+        }
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 pub fn redact_command_output(text: &str) -> String {
-    let text = drop_private_keys(&strip_ansi(text));
+    let text = drop_private_keys(&mask_known_secrets(&strip_ansi(text)));
     redact_with(
         &text,
         Redactor {

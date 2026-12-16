@@ -182,6 +182,10 @@ pub mod methods {
     pub const PUBLISH_VISUAL: &str = "PublishVisual";
     pub const PUBLISH_IMAGE: &str = "PublishImage";
     pub const ASK_USER: &str = "AskUser";
+    /// An agent asks for secret values; answered by `ANSWER_SECRET_REQUEST`, never the chat.
+    pub const REQUEST_SECRET: &str = "RequestSecret";
+    /// The person's secret values for a pending `REQUEST_SECRET`, sent straight to the chat's device.
+    pub const ANSWER_SECRET_REQUEST: &str = "AnswerSecretRequest";
     pub const FETCH_TOOL_BLOB: &str = "FetchToolBlob";
     pub const WATCH_HARNESS_UPDATES: &str = "WatchHarnessUpdates";
     pub const CHECK_HARNESS_UPDATES: &str = "CheckHarnessUpdates";
@@ -397,6 +401,7 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::PUBLISH_VISUAL
             | methods::PUBLISH_IMAGE
             | methods::ASK_USER
+            | methods::REQUEST_SECRET
             | methods::AWAIT_BACKGROUND
             | methods::REGISTER_DELEGATED_TASK
             | methods::UPDATE_DELEGATED_TASK

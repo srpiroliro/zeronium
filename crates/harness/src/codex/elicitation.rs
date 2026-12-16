@@ -67,6 +67,7 @@ pub(super) fn form(params: &Value) -> Option<Form> {
 
     if properties.is_empty() {
         let question = UserInputQuestion {
+            secret: None,
             note: None,
             id: super::new_message_id(),
             header,
@@ -113,6 +114,7 @@ pub(super) fn form(params: &Value) -> Option<Form> {
             Kind::Text | Kind::Number { .. } => (Vec::new(), false),
         };
         let question = UserInputQuestion {
+            secret: None,
             note: None,
             id: super::new_message_id(),
             header: header.clone(),

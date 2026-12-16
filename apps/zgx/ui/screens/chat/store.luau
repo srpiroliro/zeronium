@@ -12,9 +12,10 @@ export type Message = Transcript.Message
 export type Draft = Transcript.Draft
 export type Ask = {
 	request: string,
-	kind: "approval" | "question",
+	kind: "approval" | "question" | "secret",
 	approval: any?,
 	question: any?,
+	secret: any?,
 }
 export type Session = {
 	id: string,
@@ -168,6 +169,15 @@ end
 
 function M.deny(id: string, request: string)
 	quietly(ui.call("chat.respond", { id = id, request = request, decision = "deny" }))
+end
+
+-- The values go straight to the chat's device; nothing is written into the chat.
+function M.answer_secret(id: string, request: string, values: { [string]: string }): any
+	return ui.call("chat.answer_secret", { id = id, request = request, values = values })
+end
+
+function M.decline_secret(id: string, request: string)
+	quietly(ui.call("chat.respond", { id = id, request = request, decision = "decline" }))
 end
 
 function M.question_back(id: string, request: string): any

@@ -39,6 +39,8 @@ pub enum SteerOutcome {
 struct PendingInput {
     turn_gen: u64,
     tx: oneshot::Sender<Vec<UserInputAnswer>>,
+    /// A `request_secret` card: its values arrive only through `resolve_secret`.
+    secret: Option<zeronium_proto::SecretRequest>,
 }
 
 type PendingInputs = Arc<Mutex<HashMap<String, PendingInput>>>;
@@ -69,7 +71,18 @@ fn register_pending_input(
     turn_for_input: &TurnControl,
     questions: Vec<UserInputQuestion>,
 ) -> oneshot::Receiver<Vec<UserInputAnswer>> {
+    register_pending_input_with_id(pending, engine_tx, turn_state, turn_for_input, questions).1
+}
+
+fn register_pending_input_with_id(
+    pending: &PendingInputs,
+    engine_tx: &mpsc::UnboundedSender<AgentEvent>,
+    turn_state: &Arc<Mutex<TurnState>>,
+    turn_for_input: &TurnControl,
+    questions: Vec<UserInputQuestion>,
+) -> (String, oneshot::Receiver<Vec<UserInputAnswer>>) {
     let (mut tx, rx) = oneshot::channel();
+    let secret = zeronium_proto::secret_request(&questions).cloned();
     let (answer_tx, answer_rx) = oneshot::channel();
     let request_id = new_id();
     {
@@ -88,6 +101,7 @@ fn register_pending_input(
             PendingInput {
                 turn_gen,
                 tx: answer_tx,
+                secret,
             },
         );
     }
@@ -97,6 +111,7 @@ fn register_pending_input(
     });
     let pending = pending.clone();
     let engine_tx = engine_tx.clone();
+    let id = request_id.clone();
     tokio::spawn(async move {
         tokio::select! {
             answer = answer_rx => if let Ok(answer) = answer { let _ = tx.send(answer); },
@@ -110,8 +125,18 @@ fn register_pending_input(
             }
         }
     });
-    rx
+    (id, rx)
 }
+
+fn secret_answer(label: &str) -> Vec<UserInputAnswer> {
+    vec![UserInputAnswer {
+        question_id: SECRET_QUESTION_ID.to_owned(),
+        labels: vec![label.to_owned()],
+    }]
+}
+
+/// The id of the one question a `request_secret` card holds.
+pub const SECRET_QUESTION_ID: &str = "secret";
 
 fn drain_pending_inputs_up_to(
     pending: &PendingInputs,
@@ -434,6 +459,7 @@ struct Inner {
     titles: OnceLock<crate::titles::TitleGenerator>,
     generated_images: OnceLock<(crate::uploads::Uploads, std::path::PathBuf)>,
     scratch_root: OnceLock<std::path::PathBuf>,
+    secret_files: OnceLock<Arc<crate::secret_requests::SecretFiles>>,
     turn_listener: OnceLock<TurnListener>,
     plugins: OnceLock<crate::plugins::Plugins>,
     mcp_servers: OnceLock<Arc<crate::mcp_servers::McpServers>>,
@@ -629,6 +655,7 @@ impl SessionsEngine {
                 titles: OnceLock::new(),
                 generated_images: OnceLock::new(),
                 scratch_root: OnceLock::new(),
+                secret_files: OnceLock::new(),
                 turn_listener: OnceLock::new(),
                 plugins: OnceLock::new(),
                 mcp_servers: OnceLock::new(),
@@ -851,6 +878,14 @@ impl SessionsEngine {
 
     pub(crate) fn set_scratch_root(&self, root: std::path::PathBuf) {
         let _ = self.inner.scratch_root.set(root);
+    }
+
+    pub fn set_secret_files(&self, files: Arc<crate::secret_requests::SecretFiles>) {
+        let _ = self.inner.secret_files.set(files);
+    }
+
+    pub fn secret_files(&self) -> Option<&Arc<crate::secret_requests::SecretFiles>> {
+        self.inner.secret_files.get()
     }
 
     pub fn set_generated_images(
@@ -2397,6 +2432,66 @@ impl SessionsEngine {
         ))
     }
 
+    /// Starts a `request_secret` card in the chat's live turn. Returns its request id and
+    /// the answer, which only `resolve_secret` can make a saved one.
+    pub fn request_secret(
+        &self,
+        chat_id: &str,
+        question: UserInputQuestion,
+    ) -> Option<(String, oneshot::Receiver<Vec<UserInputAnswer>>)> {
+        let target = lock(&self.inner.runs).get(chat_id).map(|h| {
+            (
+                h.pending_inputs.clone(),
+                h.engine_tx.clone(),
+                h.turn_state.clone(),
+                h.turn.clone(),
+            )
+        });
+        let (pending, engine_tx, turn_state, turn) = target?;
+        Some(register_pending_input_with_id(
+            &pending,
+            &engine_tx,
+            &turn_state,
+            &turn,
+            vec![question],
+        ))
+    }
+
+    /// The card a pending `request_secret` showed, while it still waits for an answer.
+    pub fn pending_secret(&self, chat_id: &str, request_id: &str) -> Option<zeronium_proto::SecretRequest> {
+        let pending = lock(&self.inner.runs).get(chat_id).map(|h| h.pending_inputs.clone())?;
+        lock(&pending).get(request_id).and_then(|p| p.secret.clone())
+    }
+
+    /// Ends a pending `request_secret` card as saved, once its values are in their files.
+    pub fn resolve_secret(&self, chat_id: &str, request_id: &str) -> bool {
+        let target = lock(&self.inner.runs)
+            .get(chat_id)
+            .map(|h| (h.pending_inputs.clone(), h.engine_tx.clone()));
+        let Some((pending, engine_tx)) = target else {
+            return false;
+        };
+        let resolver = {
+            let mut map = lock(&pending);
+            if !map.get(request_id).is_some_and(|p| p.secret.is_some()) {
+                return false;
+            }
+            map.remove(request_id)
+        };
+        let Some(resolver) = resolver else {
+            return false;
+        };
+        let answers = secret_answer(zeronium_proto::SECRET_SAVED_LABEL);
+        if resolver.tx.send(answers.clone()).is_err() {
+            return false;
+        }
+        let _ = engine_tx.send(AgentEvent::InputResolved {
+            request_id: request_id.to_string(),
+            answers: Some(answers),
+        });
+        true
+    }
+
     pub fn respond_input(
         &self,
         chat_id: &str,
@@ -2411,6 +2506,17 @@ impl SessionsEngine {
         };
         let Some(resolver) = lock(&pending).remove(request_id) else {
             return Ok(false);
+        };
+        // A secret card answered through the chat (an older app, another agent, a plugin)
+        // is declined: whatever was typed is never used or repeated.
+        let answers = if resolver.secret.is_some() {
+            if answers.is_empty() {
+                Vec::new()
+            } else {
+                secret_answer(zeronium_proto::SECRET_DECLINED_LABEL)
+            }
+        } else {
+            answers
         };
         let _ = resolver.tx.send(answers.clone());
         let _ = engine_tx.send(AgentEvent::InputResolved {
@@ -10699,6 +10805,7 @@ mod tests {
                 PendingInput {
                     turn_gen: 1,
                     tx: tx1,
+                    secret: None,
                 },
             );
             map.insert(
@@ -10706,6 +10813,7 @@ mod tests {
                 PendingInput {
                     turn_gen: 2,
                     tx: tx2,
+                    secret: None,
                 },
             );
         }

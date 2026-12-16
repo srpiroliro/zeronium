@@ -196,6 +196,19 @@ impl CoreClient {
         on_runtime(async move { client.stop_waiting(&chat_id).await }).await
     }
 
+    /// Answers a `request_secret` card (`UserInputQuestion.secret`): the values go straight
+    /// to the chat's device, never through the chat. Decline with `respond_input` and no answers.
+    pub async fn answer_secret_request(
+        &self,
+        chat_id: String,
+        request_id: String,
+        values: std::collections::HashMap<String, String>,
+    ) -> CoreResult<()> {
+        let client = self.client.clone();
+        let values = values.into_iter().collect();
+        on_runtime(async move { client.answer_secret_request(&chat_id, &request_id, values).await }).await
+    }
+
     pub fn rename_session(&self, chat_id: String, title: String) -> CoreResult<()> {
         Ok(self.client.rename_session(&chat_id, &title)?)
     }

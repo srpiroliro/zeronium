@@ -905,6 +905,7 @@ mod input_outcome_tests {
 
     fn question(id: &str, header: &str, text: &str, options: &[&str]) -> UserInputQuestion {
         UserInputQuestion {
+            secret: None,
             note: None,
             id: id.into(),
             header: header.into(),

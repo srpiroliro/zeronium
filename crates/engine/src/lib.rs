@@ -62,6 +62,7 @@ pub mod repos;
 pub mod rpc;
 pub mod run_journal;
 pub mod self_schedule;
+pub mod secret_requests;
 pub mod sessions;
 pub mod source_control;
 pub mod spaces;
@@ -319,6 +320,22 @@ impl EngineCore {
         doc_host.spawn_transcript_salvage(profile.store_root().join("journals"));
         let repos = Repos::new(data_dir, &device_id);
         sessions.set_scratch_root(repos.scratch_root());
+        {
+            let secrets = secret_requests::SecretFiles::open(data_dir);
+            sessions.set_secret_files(secrets.clone());
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                let secrets = Arc::downgrade(&secrets);
+                runtime.spawn(async move {
+                    let mut every = tokio::time::interval(std::time::Duration::from_secs(60 * 60));
+                    every.tick().await;
+                    loop {
+                        every.tick().await;
+                        let Some(secrets) = secrets.upgrade() else { break };
+                        tokio::task::spawn_blocking(move || secrets.sweep()).await.ok();
+                    }
+                });
+            }
+        }
         doc_host.set_repos(repos.clone());
         let change_requests = CheckoutChangeRequests::start(repos.clone(), &device_id);
         let workspace_files = WorkspaceFiles::new(repos.clone(), workspace.clone(), device_id.clone());

@@ -138,7 +138,7 @@ final class CoreSessionSource: SessionSource {
         next.uploadProgress = c.transferProgress
         if let input = c.openInput {
             next.questions = (input.requestId, input.questions.map {
-                SessionChrome.Question(id: $0.id, header: $0.header, text: $0.question, options: $0.options, multiSelect: $0.multiSelect, prefill: $0.prefill, multiline: $0.multiline)
+                SessionChrome.Question(id: $0.id, header: $0.header, text: $0.question, options: $0.options, multiSelect: $0.multiSelect, prefill: $0.prefill, multiline: $0.multiline, secret: $0.secret.map { Self.secret($0, host: c.host.name) })
             })
         }
         next.queue = c.queue.map { q in
@@ -187,6 +187,21 @@ final class CoreSessionSource: SessionSource {
 
     func answer(requestId: String, answers: [(questionId: String, labels: [String])]) {
         try? handle.respondInput(requestId: requestId, answers: answers.map { UserInputAnswer(questionId: $0.questionId, labels: $0.labels) })
+    }
+
+    func answerSecret(requestId: String, values: [String: String]) async throws {
+        try await client.answerSecretRequest(chatId: chatId, requestId: requestId, values: values)
+    }
+
+    static func secret(_ s: SecretRequest, host: String?) -> SessionChrome.Secret {
+        SessionChrome.Secret(
+            label: s.label,
+            reason: s.reason,
+            url: s.url.flatMap(URL.init(string:)).flatMap { ["http", "https"].contains($0.scheme?.lowercased()) ? $0 : nil },
+            fields: s.fields.map { .init(name: $0.name, label: $0.label, placeholder: $0.placeholder, visible: $0.visible, optional: $0.optional) },
+            forever: s.lifetime == .forever,
+            host: host
+        )
     }
 
     func queueAction(_ id: String, _ action: QueueAction) {

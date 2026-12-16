@@ -652,6 +652,7 @@
         "answer_text": "Type your answer…",
         "answer": "Type your own answer, or pick an option above",
         "instead": "Or say what to do instead…",
+        "secret": "Fill in the secret above…",
         "default": "Do anything…"
       },
       "message": "Message",
@@ -835,7 +836,16 @@
       "approval": "Approval",
       "close": "Close without answering",
       "close_esc": "Close without answering · Esc",
-      "multi": "Select one or more options."
+      "multi": "Select one or more options.",
+      "secret": "Secret",
+      "secret_optional": "{label} (optional)",
+      "secret_open": "Open {url}",
+      "secret_open_link": "Open link",
+      "secret_private": "Goes straight to the device this chat runs on, never into the chat. The agent gets a file path, not the value.",
+      "secret_temporary": "Deleted 24 hours after it's saved.",
+      "secret_forever": "Kept until you delete it.",
+      "secret_decline": "Decline",
+      "secret_save": "Save"
     },
     "composer_cargo": {
       "remove": "Remove {name}",
