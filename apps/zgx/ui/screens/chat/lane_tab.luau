@@ -595,8 +595,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			else function()
 				ui.open_files({ title = ui.t("chat.composer.attach_files"):get(), multiple = true }):after(function(files: any)
 					if files and #files > 0 then
-						Shared.attach_files(files, chat)
-						focus:add(1)
+						Shared.drop_files(files, chat, { text = draft, atoms = atoms })
 					end
 				end, function() end)
 			end,
@@ -605,8 +604,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			else function(): boolean
 				store.paste_image():after(function(path: string?)
 					if type(path) == "string" and path ~= "" then
-						Shared.attach_pasted_image(path, chat)
-						focus:add(1)
+						Shared.attach_pasted_image(path, chat, { text = draft, atoms = atoms })
 					end
 				end, function() end)
 				return true

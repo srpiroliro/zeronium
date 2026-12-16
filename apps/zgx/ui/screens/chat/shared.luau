@@ -422,23 +422,47 @@ function M.insert_cargo_chips(items: { any }, target: { text: State<string>, ato
 	end
 	local text_state = if target then target.text else M.text
 	local atoms_state = if target then target.atoms else M.atoms
-	local next_text = text_state:peek()
-	local next_atoms = ComposerAtoms.live(atoms_state)
-	local caret_byte = #next_text
-	local changed = false
+	local el = ComposerAtoms.editor_of(atoms_state)
+	local a, b = nil :: number?, nil :: number?
+	if el then
+		a, b = el:selection_bytes()
+	end
+	local specs: { ComposerAtoms.ChipSpec } = {}
 	for _, item in items do
 		local spec = Carried.chip_spec(item)
 		if spec then
-			next_text, next_atoms, caret_byte = ComposerAtoms.splice_insert(next_text, next_atoms, #next_text, #next_text, spec, true)
-			changed = true
+			table.insert(specs, spec)
 		end
+	end
+	local next_text = text_state:peek()
+	local at, to = #next_text, #next_text
+	if type(a) == "number" and type(b) == "number" then
+		at, to = math.clamp(math.min(a, b), 0, #next_text), math.clamp(math.max(a, b), 0, #next_text)
+		if el and #specs == 1 then
+			local caret = ComposerAtoms.insert_at(el, text_state, atoms_state, at, to, specs[1], true)
+			el:focus()
+			el:set_selection_bytes(caret, caret)
+			return
+		end
+	end
+	local next_atoms = ComposerAtoms.live(atoms_state)
+	local caret_byte = at
+	local changed = false
+	for _, spec in specs do
+		next_text, next_atoms, caret_byte = ComposerAtoms.splice_insert(next_text, next_atoms, at, to, spec, true)
+		at, to = caret_byte, caret_byte
+		changed = true
 	end
 	if changed then
 		ComposerAtoms.apply(text_state, atoms_state, next_text, next_atoms, nil, caret_byte)
+		if el then
+			el:focus()
+			el:set_selection_bytes(caret_byte, caret_byte)
+		end
 	end
 end
 
-function M.attach_files(files: { any }, key: string?): { any }
+function M.attach_files(files: { any }, key: string?, inline: boolean?): { any }
 	local added: { any } = {}
 	for _, f in files do
 		local raw = f.name or f.path or "file"
@@ -454,27 +478,39 @@ function M.attach_files(files: { any }, key: string?): { any }
 		M.push_cargo(key, item)
 		table.insert(added, item)
 	end
-	if key == nil then
+	if key == nil and not inline then
 		M.focus:add(1)
 	end
 	return added
 end
 
 function M.drop_files(files: { any }, key: string?, target: { text: State<string>, atoms: State<{ ComposerAtoms.AtomEntry }> }?)
-	local added = M.attach_files(files, key)
-	if target or key == nil then
+	local inline = target ~= nil or key == nil
+	local added = M.attach_files(files, key, inline)
+	if inline then
 		M.insert_cargo_chips(added, target)
 	end
 end
 
-function M.attach_pasted_image(path: string, key: string?)
-	local existing: { string } = {}
-	for _, item in M.peek_cargo(key) do
-		if type(item.name) == "string" then
-			table.insert(existing, item.name)
+function M.attach_pasted_image(path: string, key: string?, target: { text: State<string>, atoms: State<{ ComposerAtoms.AtomEntry }> }?)
+	local n = 1
+	for _, other in M.peek_cargo(key) do
+		if type(other.mention) == "number" and other.mention >= n then
+			n = other.mention + 1
 		end
 	end
-	M.attach_files({ { name = AttachmentMentions.pasted_name(existing), path = path } }, key)
+	local item = {
+		id = chip_id("file"),
+		kind = "image",
+		name = AttachmentMentions.image_label(n) .. (string.match(path, "(%.[%w]+)$") or ".png"),
+		src = path,
+		path = path,
+		mention = n,
+	}
+	M.push_cargo(key, item)
+	if target or key == nil then
+		M.insert_cargo_chips({ item }, target)
+	end
 end
 
 function M.add_to_chat(paths: { string }, root: string?, key: string?): { any }

@@ -85,6 +85,90 @@ pub fn attachment_lines_in(text: &str) -> Vec<String> {
         .collect()
 }
 
+const TRAILER_HEADER: &str = "\n\nAttached images (local files — open them to view):\n";
+const DESCRIBED_HEADER: &str =
+    "\n\nAttached files (saved on this device — open them from these paths when you need them):\n";
+const INLINE_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
+
+pub fn describe_attachments(prompt: &str) -> String {
+    let Some(at) = prompt.rfind(TRAILER_HEADER) else {
+        return prompt.to_owned();
+    };
+    let mut out = String::with_capacity(prompt.len() + 256);
+    out.push_str(&prompt[..at]);
+    out.push_str(DESCRIBED_HEADER);
+    let mut listing = true;
+    for (i, line) in prompt[at + TRAILER_HEADER.len()..].split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let path = line
+            .strip_prefix("- ")
+            .map(str::trim)
+            .filter(|p| !p.is_empty());
+        let Some(path) = path.filter(|_| listing) else {
+            listing = false;
+            out.push_str(line);
+            continue;
+        };
+        out.push_str(line);
+        if let Ok(meta) = std::fs::metadata(path)
+            && meta.is_file()
+        {
+            out.push_str(&describe_file(path, meta.len()));
+        }
+    }
+    out
+}
+
+fn describe_file(path: &str, size: u64) -> String {
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let kind = match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "heic" | "heif"
+        | "avif" | "svg" => "image",
+        "mp4" | "m4v" | "mov" | "mkv" | "webm" | "avi" | "wmv" | "flv" | "mpg" | "mpeg" => "video",
+        "mp3" | "wav" | "m4a" | "aac" | "flac" | "ogg" | "opus" => "audio",
+        "pdf" => "document",
+        "zip" | "tar" | "gz" | "tgz" | "7z" | "rar" | "xz" | "bz2" | "zst" => "archive",
+        _ => "file",
+    };
+    let named = if ext.is_empty() {
+        kind.to_owned()
+    } else {
+        format!("{} {kind}", ext.to_ascii_uppercase())
+    };
+    let shown = kind == "image" && size <= INLINE_IMAGE_BYTES && ext != "svg";
+    if shown {
+        format!(" ({named}, {})", human_size(size))
+    } else {
+        format!(
+            " ({named}, {} — not included in this message; open or inspect it from this path)",
+            human_size(size)
+        )
+    }
+}
+
+fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else if value < 10.0 {
+        format!("{value:.1} {}", UNITS[unit])
+    } else {
+        format!("{value:.0} {}", UNITS[unit])
+    }
+}
+
 fn foreign_file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
@@ -99,8 +183,11 @@ fn is_upload_name(name: &str) -> bool {
         && sanitize(name) == name
 }
 
-const MAX_BYTES: u64 = 32 * 1024 * 1024;
+// Uploads have no size limit; only reading one back over RPC is capped.
+const MAX_READ_BYTES: u64 = 32 * 1024 * 1024;
 const READ_CHUNK_BYTES: u64 = 45_000;
+const IMPORT_PART: &str = "import.part";
+const ASSEMBLE_PART: &str = "assembled.part";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -204,7 +291,7 @@ impl Uploads {
                 Some(seq) => seq,
                 None => entry.chunks.keys().map(|s| s + 1).max().unwrap_or(0),
             };
-            if at > 1_000_000 {
+            if at > 10_000_000 {
                 return Err(EngineError::Other("Invalid chunk index".into()));
             }
             let prev_len = entry.chunks.get(&at).copied().unwrap_or(0);
@@ -212,12 +299,6 @@ impl Uploads {
                 .total_len
                 .saturating_sub(prev_len)
                 .saturating_add(data.len() as u64);
-            if next_total * 3 / 4 > MAX_BYTES {
-                staged.remove(upload_id);
-                drop(staged);
-                let _ = std::fs::remove_dir_all(&dir);
-                return Err(EngineError::Other("Upload too large".into()));
-            }
             entry.chunks.insert(at, data.len() as u64);
             entry.total_len = next_total;
             entry.last_touched = Instant::now();
@@ -252,33 +333,62 @@ impl Uploads {
             return Err(EngineError::Other("Unknown or expired upload".into()));
         }
         parts.sort_by_key(|(seq, _)| *seq);
-        let hint_cap = lock(&self.inner.staged)
-            .get(upload_id)
-            .map(|s| s.total_len as usize)
-            .unwrap_or(0);
-        let mut joined = String::with_capacity(hint_cap);
-        for (i, (seq, path)) in parts.iter().enumerate() {
-            if *seq != i as u64 {
-                return Err(EngineError::Other("Upload is missing a chunk".into()));
-            }
-            joined.push_str(std::fs::read_to_string(path)?.trim());
-        }
-        let bytes = BASE64
-            .decode(joined.as_bytes())
-            .map_err(|e| EngineError::Other(format!("upload is not valid base64: {e}")))?;
-        if bytes.len() as u64 > MAX_BYTES {
-            lock(&self.inner.staged).remove(upload_id);
-            let _ = std::fs::remove_dir_all(&dir);
-            return Err(EngineError::Other("Upload too large".into()));
+        if parts
+            .iter()
+            .enumerate()
+            .any(|(i, (seq, _))| *seq != i as u64)
+        {
+            return Err(EngineError::Other("Upload is missing a chunk".into()));
         }
         std::fs::create_dir_all(&self.inner.dir)?;
-        let name = sanitize(file_name);
-        let id8: String = upload_id.chars().take(8).collect();
-        let path = self.inner.dir.join(format!("{id8}-{name}"));
-        std::fs::write(&path, &bytes)?;
+        let target = self.pending_target(upload_id, file_name);
+        let assembled = dir.join(ASSEMBLE_PART);
+        let joined = decode_chunks(&parts, &assembled)
+            .and_then(|()| std::fs::rename(&assembled, &target).map_err(EngineError::from));
         lock(&self.inner.staged).remove(upload_id);
         let _ = std::fs::remove_dir_all(&dir);
-        Ok(path.to_string_lossy().to_string())
+        joined?;
+        Ok(target.to_string_lossy().to_string())
+    }
+
+    // Only this device's own app may call this (the RPC checks): a peer or an agent naming a
+    // path here could otherwise read any file on the machine.
+    pub fn import(
+        &self,
+        upload_id: &str,
+        source: &Path,
+        file_name: &str,
+    ) -> Result<String, EngineError> {
+        let dir = self.staging_dir(upload_id)?;
+        if !source.is_absolute() {
+            return Err(EngineError::Other(
+                "Attachment path must be absolute".into(),
+            ));
+        }
+        let meta = std::fs::metadata(source)
+            .map_err(|e| EngineError::Other(format!("Can't read {}: {e}", source.display())))?;
+        if !meta.is_file() {
+            return Err(EngineError::Other("Attachment is not a file".into()));
+        }
+        std::fs::create_dir_all(&self.inner.dir)?;
+        std::fs::create_dir_all(&dir)?;
+        lock(&self.inner.staged).insert(
+            upload_id.to_owned(),
+            StagedUpload {
+                chunks: HashMap::new(),
+                total_len: meta.len(),
+                last_touched: Instant::now(),
+            },
+        );
+        let target = self.pending_target(upload_id, file_name);
+        let part = dir.join(IMPORT_PART);
+        let copied = std::fs::copy(source, &part)
+            .and_then(|_| std::fs::rename(&part, &target))
+            .map_err(|e| EngineError::Other(format!("Couldn't save the attachment: {e}")));
+        lock(&self.inner.staged).remove(upload_id);
+        let _ = std::fs::remove_dir_all(&dir);
+        copied?;
+        Ok(target.to_string_lossy().to_string())
     }
 
     pub fn commit_fetched(
@@ -288,9 +398,6 @@ impl Uploads {
         bytes: &[u8],
     ) -> Result<String, EngineError> {
         self.staging_dir(upload_id)?;
-        if bytes.len() as u64 > MAX_BYTES {
-            return Err(EngineError::Other("Upload too large".into()));
-        }
         std::fs::create_dir_all(&self.inner.dir)?;
         std::fs::create_dir_all(&self.inner.tmp)?;
         let target = self.pending_target(upload_id, file_name);
@@ -492,7 +599,7 @@ impl Uploads {
         if !meta.is_file() {
             return Err(EngineError::Other("Attachment is not a file".into()));
         }
-        if meta.len() > MAX_BYTES {
+        if meta.len() > MAX_READ_BYTES {
             return Err(EngineError::Other("Attachment is too large".into()));
         }
         let mime_type = match mime_by_ext(&resolved) {
@@ -713,6 +820,27 @@ fn lexical_components(path: &Path) -> Option<Vec<std::ffi::OsString>> {
         }
     }
     Some(out)
+}
+
+fn decode_chunks(parts: &[(u64, PathBuf)], out: &Path) -> Result<(), EngineError> {
+    use std::io::Write as _;
+    let invalid =
+        |e: base64::DecodeError| EngineError::Other(format!("upload is not valid base64: {e}"));
+    let mut file = std::io::BufWriter::new(std::fs::File::create(out)?);
+    let mut carry: Vec<u8> = Vec::new();
+    for (_, path) in parts {
+        let text = std::fs::read(path)?;
+        carry.extend_from_slice(text.trim_ascii());
+        let whole = carry.len() / 4 * 4;
+        file.write_all(&BASE64.decode(&carry[..whole]).map_err(invalid)?)?;
+        carry.drain(..whole);
+        let _ = std::fs::remove_file(path);
+    }
+    if !carry.is_empty() {
+        file.write_all(&BASE64.decode(&carry).map_err(invalid)?)?;
+    }
+    file.into_inner().map_err(|e| e.into_error())?;
+    Ok(())
 }
 
 fn chunk_files(dir: &Path) -> Result<Vec<(u64, PathBuf)>, EngineError> {
@@ -1338,17 +1466,132 @@ mod tests {
         combined.extend_from_slice(part_b);
         assert_eq!(std::fs::read(&path).unwrap(), combined);
 
-        // 3. Staged-size limit enforcement (including after restart lazy seeding).
-        let big_b64 = "A".repeat(16 * 1024 * 1024); // ~12 MiB decoded
-        uploads.append("upload-over", &big_b64, Some(0)).unwrap();
+        let big_b64 = "A".repeat(16 * 1024 * 1024);
+        uploads.append("upload-big", &big_b64, Some(0)).unwrap();
         let restarted2 = Uploads::from_root(dir.path());
-        restarted2.append("upload-over", &big_b64, Some(1)).unwrap(); // ~24 MiB
-        let err = restarted2
-            .append("upload-over", &big_b64, Some(2)) // ~36 MiB > MAX_BYTES (32 MiB)
+        restarted2.append("upload-big", &big_b64, Some(1)).unwrap();
+        restarted2.append("upload-big", &big_b64, Some(2)).unwrap();
+        let path = restarted2.commit("upload-big", "big.bin").unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().len(),
+            3 * 12 * 1024 * 1024
+        );
+        assert!(!dir.path().join("tmp").join("upload-big").exists());
+    }
+
+    #[test]
+    fn chunks_split_anywhere_in_the_base64_still_join() {
+        let dir = tempfile::tempdir().unwrap();
+        let uploads = Uploads::from_root(dir.path());
+        let bytes: Vec<u8> = (0..10_001u32).map(|i| (i * 7 % 256) as u8).collect();
+        let encoded = BASE64.encode(&bytes);
+        let cuts = [0, 1, 6, 4_003, 9_999, encoded.len()];
+        for (seq, pair) in cuts.windows(2).enumerate() {
+            uploads
+                .append("upload-odd", &encoded[pair[0]..pair[1]], Some(seq as u64))
+                .unwrap();
+        }
+        let path = uploads.commit("upload-odd", "odd.bin").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+        uploads.append("upload-bad", "@@@@", Some(0)).unwrap();
+        let err = uploads
+            .commit("upload-bad", "bad.bin")
             .unwrap_err()
             .to_string();
-        assert!(err.contains("Upload too large"), "{err}");
-        assert!(!dir.path().join("tmp").join("upload-over").exists());
+        assert!(err.contains("not valid base64"), "{err}");
+        assert!(!dir.path().join("tmp").join("upload-bad").exists());
+        assert!(!uploads.pending_target("upload-bad", "bad.bin").exists());
+    }
+
+    #[test]
+    fn a_missing_chunk_keeps_the_staged_upload() {
+        let dir = tempfile::tempdir().unwrap();
+        let uploads = Uploads::from_root(dir.path());
+        uploads
+            .append("upload-gap", &BASE64.encode(b"abc"), Some(0))
+            .unwrap();
+        uploads
+            .append("upload-gap", &BASE64.encode(b"ghi"), Some(2))
+            .unwrap();
+        let err = uploads
+            .commit("upload-gap", "gap.bin")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("missing a chunk"), "{err}");
+        uploads
+            .append("upload-gap", &BASE64.encode(b"def"), Some(1))
+            .unwrap();
+        let path = uploads.commit("upload-gap", "gap.bin").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"abcdefghi");
+    }
+
+    #[test]
+    fn imports_copy_a_local_file_where_its_pending_ref_resolves() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let uploads = Uploads::from_root(dir.path());
+        let source = elsewhere.path().join("Holiday movie.mp4");
+        std::fs::write(&source, b"not really a movie").unwrap();
+
+        let path = uploads
+            .import("abcd1234-ef", &source, "Holiday movie.mp4")
+            .unwrap();
+        assert!(path.ends_with("abcd1234-Holiday_movie.mp4"), "{path}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"not really a movie");
+        assert_eq!(std::fs::read(&source).unwrap(), b"not really a movie");
+        let reference = pending_ref("abcd1234-ef", "Holiday movie.mp4");
+        assert_eq!(uploads.resolve_pending(&reference), Some(path));
+        assert_eq!(
+            std::fs::read_dir(dir.path().join("tmp")).unwrap().count(),
+            0
+        );
+
+        for (source, why) in [
+            (PathBuf::from("relative.mp4"), "must be absolute"),
+            (elsewhere.path().to_path_buf(), "not a file"),
+            (elsewhere.path().join("gone.mp4"), "Can't read"),
+        ] {
+            let err = uploads
+                .import("upload-x", &source, "x.mp4")
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(why), "{source:?}: {err}");
+        }
+        assert!(uploads.import("../escape", &source, "x.mp4").is_err());
+    }
+
+    #[test]
+    fn the_agent_learns_each_attachments_type_and_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let shot = dir.path().join("ab12cd34-Image_1.png");
+        std::fs::write(&shot, vec![0u8; 2048]).unwrap();
+        let movie = dir.path().join("cd34ef56-trip.mp4");
+        std::fs::File::create(&movie)
+            .unwrap()
+            .set_len(3 * 1024 * 1024 * 1024 + 300 * 1024 * 1024)
+            .unwrap();
+        let gone = dir.path().join("ef56ab12-gone.txt");
+        let prompt = format!(
+            "- fix this Image 1\n- and this\n\nAttached images (local files — open them to view):\n- {}\n- {}\n- {}",
+            shot.display(),
+            movie.display(),
+            gone.display()
+        );
+        let described = describe_attachments(&prompt);
+        assert_eq!(
+            described,
+            format!(
+                "- fix this Image 1\n- and this\n\nAttached files (saved on this device — open them from these paths when you need them):\n- {} (PNG image, 2.0 KB)\n- {} (MP4 video, 3.3 GB — not included in this message; open or inspect it from this path)\n- {}",
+                shot.display(),
+                movie.display(),
+                gone.display()
+            )
+        );
+        let plain = "- a list\n- with no attachments";
+        assert_eq!(describe_attachments(plain), plain);
+        assert_eq!(human_size(999), "999 B");
+        assert_eq!(human_size(15 * 1024 * 1024), "15 MB");
     }
 }
 
