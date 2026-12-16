@@ -61,6 +61,7 @@ return {
 	Composer = composer,
 	HoverCard = require("@self/hover_card"),
 	context_usage = require("@self/context_usage"),
+	ContextPanel = require("@self/context_panel"),
 	ModelPicker = model_picker,
 	EffortSlider = require("@self/effort_slider"),
 	RollText = require("@self/roll_text"),

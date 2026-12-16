@@ -2068,6 +2068,7 @@ fn forwardable(method: &str) -> bool {
             | methods::SET_HARNESS_ENABLED
             | methods::LIST_MODELS
             | methods::LIST_SKILLS
+            | methods::GET_CHAT_CONTEXT
             | methods::LIST_COMMANDS
             | methods::QUEUE_COMMAND
             | methods::TAKE_PROJECT_ACTION_SETUP
@@ -2923,6 +2924,74 @@ impl RpcService for EngineRpc {
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&skills)
+            }
+            methods::GET_CHAT_CONTEXT => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    chat_id: String,
+                }
+                let p: Params = parse_params(params)?;
+                let chat = self
+                    .workspace
+                    .chat(&p.chat_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?
+                    .ok_or_else(|| RpcError::BadParams("chat not found".into()))?;
+                if chat.device_id != self.doc_host.device_id() {
+                    return Err(RpcError::BadParams("chat belongs to another device".into()));
+                }
+                // A chat with no settings yet runs with the device's default agent.
+                let harness = self.doc_host.harness_for(&p.chat_id);
+                let access = chat.config.map(|c| c.access).unwrap_or_default();
+                let root = self
+                    .catalog_root(&FileSearchParams {
+                        query: String::new(),
+                        chat_id: Some(p.chat_id.clone()),
+                        space_id: None,
+                        path: None,
+                    })
+                    .await?;
+                let home = session_home_dir().map_err(|e| RpcError::Failed(e.to_string()))?;
+                let found = self
+                    .registry
+                    .discover_skills(harness, &root)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let delivery = self.sessions.tool_delivery(&p.chat_id, harness, access);
+                let servers = match &self.mcp_servers {
+                    Some(mcp) => {
+                        use zeronium_mcp::pool::ExternalMcpPool;
+                        let counts: std::collections::HashMap<String, usize> = mcp
+                            .pool()
+                            .list_servers()
+                            .await
+                            .into_iter()
+                            .filter_map(|s| Some((s.id, s.tool_count?)))
+                            .collect();
+                        crate::chat_context::servers(
+                            mcp.snapshot().servers,
+                            mcp.chat_scope(Some(&p.chat_id)).as_ref(),
+                            &counts,
+                            delivery.external,
+                            &delivery.plugin_servers,
+                        )
+                    }
+                    None => crate::chat_context::servers(
+                        Vec::new(),
+                        None,
+                        &Default::default(),
+                        delivery.external,
+                        &delivery.plugin_servers,
+                    ),
+                };
+                RpcReply::value(&zeronium_proto::ChatContext {
+                    harness: harness.as_str().to_owned(),
+                    zeronium: delivery.zeronium,
+                    servers,
+                    // None: this harness has no skills.
+                    skills: crate::chat_context::skills(found.unwrap_or_default(), &root, &home),
+                    harness_servers_hidden: delivery.harness_servers_hidden,
+                })
             }
             methods::LIST_COMMANDS => {
                 #[derive(Deserialize)]

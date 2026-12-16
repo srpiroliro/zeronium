@@ -893,3 +893,161 @@ pub struct FileMatch {
 pub fn file_mention_link(path: String, is_dir: bool) -> String {
     zeronium_proto::file_mentions::local_file_link(&path, is_dir)
 }
+
+/// How a set of tools reaches a chat's agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ToolDelivery {
+    /// Every tool definition is sent with every message.
+    InContext,
+    /// Only names are in context; the agent lists tools through the CLI when it needs them.
+    OnDemand,
+    /// Not given to this chat's agent.
+    None,
+}
+
+impl From<zeronium_proto::ToolDelivery> for ToolDelivery {
+    fn from(d: zeronium_proto::ToolDelivery) -> Self {
+        match d {
+            zeronium_proto::ToolDelivery::InContext => Self::InContext,
+            zeronium_proto::ToolDelivery::OnDemand => Self::OnDemand,
+            zeronium_proto::ToolDelivery::None => Self::None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ChatServerState {
+    Ready,
+    Off,
+    NeedsSignIn,
+    Error,
+    NotAttached,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SkillScope {
+    Project,
+    Personal,
+    Plugin,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ChatContextServer {
+    pub id: String,
+    pub name: String,
+    pub account: Option<String>,
+    pub preset: Option<String>,
+    /// Brought by a plugin rather than set up in Settings → MCP.
+    pub from_plugin: bool,
+    pub state: ChatServerState,
+    pub delivery: ToolDelivery,
+    pub tools: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ChatContextSkill {
+    pub name: String,
+    pub description: String,
+    pub scope: SkillScope,
+    pub source: String,
+}
+
+/// The MCP servers and skills a chat's agent carries (`GetChatContext`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ChatContextInfo {
+    pub harness: String,
+    pub zeronium: ToolDelivery,
+    pub servers: Vec<ChatContextServer>,
+    pub skills: Vec<ChatContextSkill>,
+    pub harness_servers_hidden: bool,
+}
+
+impl From<zeronium_proto::ChatContext> for ChatContextInfo {
+    fn from(c: zeronium_proto::ChatContext) -> Self {
+        use zeronium_proto::{ChatServerSource, ChatServerState as S, SkillScope as K};
+        Self {
+            harness: c.harness,
+            zeronium: c.zeronium.into(),
+            servers: c
+                .servers
+                .into_iter()
+                .map(|s| ChatContextServer {
+                    id: s.id,
+                    name: s.name,
+                    account: s.account,
+                    preset: s.preset,
+                    from_plugin: s.source == ChatServerSource::Plugin,
+                    state: match s.state {
+                        S::Ready => ChatServerState::Ready,
+                        S::Off => ChatServerState::Off,
+                        S::NeedsSignIn => ChatServerState::NeedsSignIn,
+                        S::Error => ChatServerState::Error,
+                        S::NotAttached => ChatServerState::NotAttached,
+                    },
+                    delivery: s.delivery.into(),
+                    tools: s.tools,
+                })
+                .collect(),
+            skills: c
+                .skills
+                .into_iter()
+                .map(|s| ChatContextSkill {
+                    name: s.name,
+                    description: s.description,
+                    scope: match s.scope {
+                        K::Project => SkillScope::Project,
+                        K::Personal => SkillScope::Personal,
+                        K::Plugin => SkillScope::Plugin,
+                    },
+                    source: s.source,
+                })
+                .collect(),
+            harness_servers_hidden: c.harness_servers_hidden,
+        }
+    }
+}
+
+#[cfg(test)]
+mod chat_context_tests {
+    use super::*;
+    use zeronium_proto as p;
+
+    #[test]
+    fn chat_context_keeps_states_deliveries_and_sources() {
+        let info: ChatContextInfo = p::ChatContext {
+            harness: "claude-code".into(),
+            zeronium: p::ToolDelivery::OnDemand,
+            servers: vec![
+                p::ChatContextServer {
+                    id: "linear".into(),
+                    name: "Linear".into(),
+                    account: Some("Work".into()),
+                    state: p::ChatServerState::NeedsSignIn,
+                    delivery: p::ToolDelivery::None,
+                    ..Default::default()
+                },
+                p::ChatContextServer {
+                    id: "plugin:files".into(),
+                    name: "files".into(),
+                    source: p::ChatServerSource::Plugin,
+                    delivery: p::ToolDelivery::InContext,
+                    tools: Some(4),
+                    ..Default::default()
+                },
+            ],
+            skills: vec![p::ChatContextSkill {
+                name: "tidy".into(),
+                description: "Tidy up".into(),
+                scope: p::SkillScope::Personal,
+                source: "~/.claude/skills".into(),
+            }],
+            harness_servers_hidden: true,
+        }
+        .into();
+        assert_eq!(info.zeronium, ToolDelivery::OnDemand);
+        assert_eq!((info.servers[0].state, info.servers[0].from_plugin), (ChatServerState::NeedsSignIn, false));
+        assert_eq!((info.servers[1].delivery, info.servers[1].from_plugin, info.servers[1].tools), (ToolDelivery::InContext, true, Some(4)));
+        assert_eq!((info.skills[0].scope, info.skills[0].source.as_str()), (SkillScope::Personal, "~/.claude/skills"));
+        assert!(info.harness_servers_hidden);
+    }
+}

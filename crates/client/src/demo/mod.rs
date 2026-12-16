@@ -219,6 +219,16 @@ impl DemoHost {
         for entry in &entries {
             doc.push_message(entry).map_err(doc_err)?;
         }
+        if !entries.is_empty() {
+            // How full each demo chat's context window is: steady per chat, 12–83%.
+            let tokens = if chat_id == "chat-home" {
+                408_389
+            } else {
+                let seed = chat_id.bytes().fold(7u64, |h, b| h.wrapping_mul(31).wrapping_add(b as u64));
+                120_000 + seed % 710_000
+            };
+            doc.update_context_usage(Some(tokens), Some(1_000_000)).map_err(doc_err)?;
+        }
         Ok(doc)
     }
 

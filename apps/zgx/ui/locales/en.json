@@ -670,7 +670,8 @@
         "no_limit": "Context limit not reported",
         "capacity": "{n} token capacity",
         "waiting": "Waiting for context usage",
-        "unreported": "Context usage not reported by this agent yet"
+        "unreported": "Context usage not reported by this agent yet",
+        "open": "Context window and tools"
       }
     },
     "markdown": {
@@ -1154,6 +1155,49 @@
         "attachments": "No attachments match “{q}”"
       },
       "placeholder": "Search files, chats, attachments"
+    },
+    "context_panel": {
+      "title": "Context",
+      "used": "used",
+      "left": "{n} left ({p})",
+      "of": "{used} of {window} tokens, as of the last reply",
+      "servers": "MCP SERVERS",
+      "servers_count": "{ready} of {all} ready",
+      "servers_hint_demand": "The agent reaches these through the zeronium CLI: only their names are in context until it lists their tools.",
+      "servers_hint_direct": "Every tool from these servers is sent with each message.",
+      "no_servers": "No MCP servers are set up on this chat's device.",
+      "builtin": "Built in",
+      "from_plugin": "From a plugin",
+      "tool": "{n} tool",
+      "tools": "{n} tools",
+      "in_context": "In context",
+      "in_context_tip": "Every tool definition is sent with each message",
+      "on_demand": "On demand",
+      "on_demand_tip": "Only the name is in context: the agent lists and calls its tools through the zeronium CLI when it needs them",
+      "state": {
+        "off": "Off in Settings",
+        "needs_sign_in": "Needs sign-in",
+        "error": "Can't connect",
+        "not_attached": "Not attached to this project"
+      },
+      "skills": "SKILLS",
+      "skills_count": "{n, plural, one {# skill} other {# skills}}",
+      "skills_hint": "Only names and descriptions are in context. A skill's full instructions load when the agent uses it.",
+      "no_skills": "This agent found no skills for this chat's folder.",
+      "no_match": "No skills match \"{q}\"",
+      "no_description": "No description",
+      "search_skills": "Filter skills…",
+      "scope": {
+        "project": "Project",
+        "personal": "Personal",
+        "plugin": "Plugins"
+      },
+      "loading": "Asking this chat's device…",
+      "failed": "Couldn't read this chat's tools",
+      "retry": "Retry",
+      "harness_servers": "{agent} may also load MCP servers from its own settings, which Zeronium can't see.",
+      "the_agent": "The agent",
+      "manage": "Manage servers"
     }
   },
   "settings": {

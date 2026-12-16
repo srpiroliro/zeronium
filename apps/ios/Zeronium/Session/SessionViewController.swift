@@ -112,8 +112,14 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             return AttachmentPicker.menu(host: self, limit: 8 - self.composer.images.count) { [weak self] in self?.composer.addImages($0) }
         }
         composer.onChipTap = { [weak self] id, _ in
-            guard let self, id == "model", let picker = self.source.modelPicker() else { return }
-            self.present(picker, animated: true)
+            guard let self else { return }
+            let sheet = switch id {
+            case "model": self.source.modelPicker()
+            case "context": self.source.contextSheet()
+            default: nil as UIViewController?
+            }
+            guard let sheet else { return }
+            self.present(sheet, animated: true)
         }
         composer.onSend = { [weak self] text, images, mode in
             guard let self else { return .kept }
@@ -483,6 +489,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
 
     #if DEBUG
     private static var debugPickerShown = false
+    private static var debugContextShown = false
     private static var debugCompanionShown = false
     private static var debugSendDone = false
 
@@ -515,6 +522,13 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         if ProcessInfo.processInfo.arguments.contains("-model-picker"), !Self.debugPickerShown, let picker = source.modelPicker() {
             Self.debugPickerShown = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.present(picker, animated: true) }
+        }
+        if ProcessInfo.processInfo.arguments.contains("-context-sheet"), !Self.debugContextShown, let sheet = source.contextSheet() {
+            Self.debugContextShown = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.present(sheet, animated: true) }
+        }
+        if ProcessInfo.processInfo.arguments.contains("-focus-composer") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in _ = self?.composer.becomeFirstResponder() }
         }
         #endif
         #if DEBUG
