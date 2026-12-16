@@ -7,7 +7,7 @@
   - **Amp:** docs at ampcode.com: `docs/threads`, `docs/prompting`, `news/read-threads`, `news/find-threads`, `news/handoff`, `docs/orbs/agent-to-agent`.
   - **Claude Code Agent SDK:** code.claude.com `docs/en/agent-sdk/typescript` and `/sessions`.
   - **Cursor Cloud Agents API v1:** docs.grok.com `build/agents-window/cloud-agent/api/endpoints`.
-- **Outcome in `zeronium`:** `DIV-020`, and features.md §1 "Reading across threads".
+- **Outcome in `zeronium`:** `DIV-021`, and features.md §1 "Reading across threads".
 
 ## What the others do
 

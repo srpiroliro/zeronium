@@ -22,6 +22,7 @@ local locale = require("@self/locale")
 local Tooltip = require("@self/tooltip")
 local VoiceWave = require("@self/voice_wave").VoiceWave
 local context_usage = require("@self/context_usage")
+local ContextPanel = require("@self/context_panel")
 local TextMetrics = require("@self/composer_metrics")
 local Draft = require("@self/draft_text")
 local Layout = require("@self/composer_layout")
@@ -86,6 +87,8 @@ export type Props = {
 	on_accounts_open: (() -> ())?,
 	context: (number | () -> number)?,
 	usage: (() -> Usage?)?,
+	-- Makes the context ring a button that opens the context panel (usage, MCP servers, skills).
+	context_panel: ContextPanel.Props?,
 	over_art: (() -> boolean)?,
 	device: State<string?>?,
 	devices: ({ Device } | State<{ Device }> | () -> { Device })?,
@@ -394,12 +397,59 @@ local function fixed_work_in(corridor: Menu.Corridor, fixed: () -> Fixed?): Node
 	return ui.column { w_full = true, gap = "$zeronium.list.gap", table.unpack(rows) }
 end
 
-local function ring(used: number | () -> number, usage: (() -> Usage?)?, side: () -> string): Node
+local function ring(used: number | () -> number, usage: (() -> Usage?)?, side: () -> string, panel: ContextPanel.Props?): Node
 	local function fraction(): number
 		if usage then
 			return context_usage.fraction(usage()) or 0
 		end
 		return math.clamp(if type(used) == "function" then used() else used, 0, 1)
+	end
+	if panel and usage then
+		-- A button: the ring and how full the window is, opening the whole panel.
+		local open = ui.use_state(false)
+		local source = table.clone(panel)
+		source.usage = source.usage or usage
+		local function trigger(): Node
+			return ui.row {
+				id = "composer-context",
+				h = CHIP_H,
+				px = "$zeronium.space.tight",
+				gap = "$space.1",
+				items = "center",
+				rounded = CHIP_RADIUS,
+				cursor = "pointer",
+				role = "button",
+				focusable = true,
+				label = locale.t("ds.composer.context.open"),
+				bg = function(): string
+					return if open:get() then "$hover" else "#00000000"
+				end,
+				hover = { bg = "$hover" },
+				active = { bg = "$pressed" },
+				on_click = function()
+					open:toggle()
+				end,
+				context_usage.Ring { fraction = fraction },
+				ui.text {
+					function(): string
+						return locale.s("ds.composer.context.percent", { n = math.floor(fraction() * 100 + 0.5) })
+					end,
+					id = "composer-context-percent",
+					tabular = true,
+					text_size = "$font.size.sm",
+					color = function(): string
+						local f = fraction()
+						return if f >= 0.75 then context_usage.ink(f) else "$text.tertiary"
+					end,
+				},
+			}
+		end
+		-- The popover draws its anchor (the trigger) in place.
+		return ui.presence(side, function(at: string): Node
+			local p: any = table.clone(source)
+			p.open, p.anchor, p.placement = open, trigger(), { side = at, align = "end", offset = 8 }
+			return ContextPanel.Popover(p)
+		end)
 	end
 	local function build(at: string?): Node
 		return ui.row {
@@ -2293,7 +2343,7 @@ return ui.component(function(props: Props): Node
 					then ui.show(function(): boolean
 						local u = (props.usage :: () -> Usage?)()
 						return u ~= nil and u.window ~= nil and u.window > 0
-					end, ring(0, props.usage, side))
+					end, ring(0, props.usage, side, props.context_panel))
 					elseif props.context then ring(props.context, nil, side)
 					else nil,
 			},

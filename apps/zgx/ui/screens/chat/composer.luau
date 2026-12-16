@@ -24,6 +24,7 @@ local Appshots = require("@app/screens/chat/appshots")
 local Carried = require("@app/screens/chat/carried")
 local ComposerAtoms = require("@ds/composer_atoms")
 local Completions = require("@app/screens/chat/completions")
+local ChatContext = require("@app/screens/chat/context")
 
 local DOCK: SpringOptions = { stiffness = 730, damping = 54 }
 -- A new chat's headline before it is measured: its question and the line under it.
@@ -1059,6 +1060,14 @@ local function Composer(): Node
 				end
 				return { tokens = s.context_tokens, window = s.context_window }
 			end,
+			context_panel = ChatContext.panel(open, function(id: string): string?
+				for _, h in store.catalog:peek().harnesses do
+					if h.id == id then
+						return h.label
+					end
+				end
+				return nil
+			end),
 			over_art = function(): boolean
 				return shown_new() and art.showing:get()
 			end,

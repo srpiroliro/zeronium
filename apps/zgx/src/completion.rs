@@ -8,10 +8,32 @@ use crate::engine;
 
 pub fn install(host: &ScriptHost) {
     let local: Rc<RefCell<Option<String>>> = Rc::default();
+    let here = local.clone();
     host.async_action("chat.invocations", move |arg| {
         let local = local.clone();
         async move { invocations(arg, local).await }
     });
+    host.async_action("chat.context", move |arg| {
+        let local = here.clone();
+        async move { chat_context(arg, local).await }
+    });
+}
+
+/// The MCP servers and skills a chat's agent carries (`GetChatContext`), asked
+/// of the device that runs the chat.
+async fn chat_context(arg: Value, local: Rc<RefCell<Option<String>>>) -> Result<Value, String> {
+    let chat = text(arg.field("chat"));
+    if chat.is_empty() {
+        return Err("no chat".into());
+    }
+    let mut params = Map::new();
+    params.insert("chatId".into(), Json::String(chat));
+    let device = text(arg.field("device"));
+    if !device.is_empty() && local_device(&local).await.is_none_or(|here| here != device) {
+        params.insert("targetDeviceId".into(), Json::String(device));
+    }
+    let got = engine::get().call("GetChatContext", Json::Object(params)).await?;
+    Ok(crate::host_util::json_to_value(&got))
 }
 
 fn text(value: Option<&Value>) -> String {
