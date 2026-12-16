@@ -2626,6 +2626,8 @@ fn antigravity_detection_and_missing_server_never_install() {
     use std::os::unix::fs::PermissionsExt;
     for scenario in [
         "cli-only",
+        "unified-cli",
+        "old-cli",
         "partial",
         "server",
         "par",
@@ -2644,7 +2646,12 @@ fn antigravity_detection_and_missing_server_never_install() {
             _ => "agy",
         };
         let exe = bin.join(name);
-        std::fs::write(&exe, "#!/bin/sh\nexit 0\n").unwrap();
+        let script = match scenario {
+            "unified-cli" => "#!/bin/sh\n[ \"$1\" = --version ] && echo 1.5.21\nexit 0\n",
+            "old-cli" => "#!/bin/sh\n[ \"$1\" = --version ] && echo 1.5.0\nexit 0\n",
+            _ => "#!/bin/sh\nexit 0\n",
+        };
+        std::fs::write(&exe, script).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         let adapters = dir.path().join("adapters");
         if scenario == "partial" {
@@ -2684,10 +2691,18 @@ async fn antigravity_detection_subprocess() {
         return;
     };
     let harness = AcpHarness::antigravity();
-    let installed = matches!(scenario.as_str(), "server" | "par" | "exe" | "override");
-    assert_eq!(harness.installed(), installed);
+    let installed = matches!(
+        scenario.as_str(),
+        "unified-cli" | "server" | "par" | "exe" | "override"
+    );
+    assert_eq!(harness.installed(), installed, "{scenario}");
     if installed {
-        assert!(harness.resolve_program(false).await.is_ok());
+        let (exe, args) = harness.resolve_program(false).await.unwrap();
+        if scenario == "unified-cli" {
+            assert_eq!(exe.file_name().unwrap(), "agy");
+            assert_eq!(args, ["acp", "--disable-telemetry"]);
+            assert!(harness.uses_unified_antigravity_cli());
+        }
         return;
     }
     for block in [false, true] {

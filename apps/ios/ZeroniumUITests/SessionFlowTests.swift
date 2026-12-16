@@ -437,6 +437,26 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
+    func testContextChipOpensTheContextSheet() {
+        let app = launch(["-route", "chat:chat-home"])
+        let input = app.textViews["composer-input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        input.tap()
+        let chip = app.buttons["composer-chip-context"]
+        XCTAssertTrue(chip.waitForExistence(timeout: 5))
+        XCTAssertEqual(chip.label, "41%")
+        chip.tap()
+        XCTAssertTrue(app.staticTexts["Context"].waitForExistence(timeout: 5), "the sheet opens")
+        XCTAssertTrue(app.staticTexts["408,389 of 1,000,000 tokens, as of the last reply"].exists)
+        let linear = app.cells["context-server-linear"]
+        XCTAssertTrue(linear.waitForExistence(timeout: 5), "servers load from the chat's device")
+        XCTAssertTrue(app.staticTexts["Work · On demand · 23 tools"].exists)
+        snapshot(app, "context-sheet")
+        app.collectionViews["context-sheet"].swipeUp()
+        XCTAssertTrue(app.staticTexts["Personal · Needs sign-in"].waitForExistence(timeout: 5), "a server waiting for sign-in says so")
+        XCTAssertEqual(app.switches.count, 0, "display only: nothing to switch")
+    }
+
     func testModelChipNamesAModelAtOnce() {
         let app = launch(["-route", "new"])
         let chip = app.buttons["composer-chip-model"]

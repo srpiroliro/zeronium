@@ -1335,6 +1335,25 @@ impl Client {
         }
     }
 
+    /// The MCP servers and skills a chat's agent carries, asked of the device
+    /// that runs the chat. Display only.
+    pub async fn chat_context(&self, device_id: &str, chat_id: &str) -> Result<zeronium_proto::ChatContext> {
+        match self.inner.backend() {
+            Backend::Demo(_) => Ok(demo_chat_context()),
+            Backend::Live(live) => {
+                let value = live
+                    .relay
+                    .call(
+                        device_id,
+                        zeronium_rpc::methods::GET_CHAT_CONTEXT,
+                        serde_json::json!({ "chatId": chat_id }),
+                    )
+                    .await?;
+                serde_json::from_value(value).map_err(|e| ClientError::HostError(e.to_string()))
+            }
+        }
+    }
+
     pub async fn search_files(
         &self,
         device_id: &str,
@@ -1715,6 +1734,51 @@ impl Client {
         mesh.open_preview_stream(device_id, service)
             .await
             .map_err(|e| ClientError::Network(e.to_string()))
+    }
+}
+
+/// What demo mode's chats carry: a few servers in each state and skills from
+/// every place they can come from.
+fn demo_chat_context() -> zeronium_proto::ChatContext {
+    use zeronium_proto::{
+        ChatContext, ChatContextServer as Server, ChatContextSkill as Skill, ChatServerSource,
+        ChatServerState as State, SkillScope, ToolDelivery,
+    };
+    let server = |id: &str, name: &str, account: Option<&str>, state: State, delivery: ToolDelivery, tools: Option<u32>| Server {
+        id: id.into(),
+        name: name.into(),
+        account: account.map(Into::into),
+        preset: Some(id.into()),
+        source: ChatServerSource::Settings,
+        state,
+        delivery,
+        tools,
+    };
+    let skill = |name: &str, scope: SkillScope, source: &str, description: &str| Skill {
+        name: name.into(),
+        description: description.into(),
+        scope,
+        source: source.into(),
+    };
+    ChatContext {
+        harness: "claude-code".into(),
+        zeronium: ToolDelivery::OnDemand,
+        servers: vec![
+            server("linear", "Linear", Some("Work"), State::Ready, ToolDelivery::OnDemand, Some(23)),
+            server("context7", "Context7", None, State::Ready, ToolDelivery::OnDemand, Some(2)),
+            server("sentry", "Sentry", None, State::Off, ToolDelivery::None, None),
+            server("notion", "Notion", Some("Personal"), State::NeedsSignIn, ToolDelivery::None, None),
+        ],
+        skills: vec![
+            skill("prior-art-research", SkillScope::Project, ".agents/skills", "Investigate how other ADEs and open-source projects solve a problem before building it."),
+            skill("upstream-sync", SkillScope::Project, ".agents/skills", "Analyze, triage and selectively integrate upstream changes."),
+            skill("release-notes", SkillScope::Personal, "~/.claude/skills", "Draft release notes from merged pull requests since the last tag."),
+            skill("tidy", SkillScope::Personal, "~/.claude/skills", "Clean up imports, dead code and formatting in the files you touched."),
+            skill("code-review", SkillScope::Plugin, "review", "Review the current diff for correctness bugs at a chosen effort level."),
+            skill("dataviz", SkillScope::Plugin, "design", "Charts, dashboards and data visualizations that read as one system."),
+            skill("simplify", SkillScope::Plugin, "review", "Review changed code for reuse, simplification and efficiency."),
+        ],
+        harness_servers_hidden: true,
     }
 }
 

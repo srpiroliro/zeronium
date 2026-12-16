@@ -60,7 +60,7 @@ pub(super) fn list_properties() -> Value {
         "text": { "type": "string", "description": "Only chats whose title or recent messages have all these words (\"quote\" phrases); adds snippets." },
         "digest": { "type": "boolean", "description": "Add each chat's digest: asks, latest reply, files, links, errors." },
         "include_archived": { "type": "boolean", "default": false },
-        "parent": { "type": "string", "description": "Only chats created by this chat (id, prefix, or title) — e.g. your own id to list the chats you spawned." },
+        "parent": { "type": "string", "description": "Only chats this chat created (id, prefix, or title), e.g. your own id." },
         "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 50, "description": "20 at most with text or digest." }
     })
 }

@@ -9,8 +9,14 @@ M.FOOTER = 32
 M.REST = 81
 M.TITLE_H = 38
 M.LIFT = 48
+-- The room a new chat's headline takes over its composer (the headline and its gap to it), 0 while none shows.
+M.headline_room = ui.state("chat_headline_room", 0)
+-- How far a new chat's composer sits from the window's middle: lifted a little, and down by half its headline's room, so the two together sit where the composer alone would.
+function M.hero_offset_with(room: number): number
+	return M.TITLE_H / 2 - M.LIFT + room / 2
+end
 function M.hero_offset(): number
-	return M.TITLE_H / 2 - M.LIFT
+	return M.hero_offset_with(M.headline_room:get())
 end
 M.SIDES = ui.raw(32, "the composer's room from the page's edges")
 

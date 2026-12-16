@@ -569,3 +569,40 @@ async fn project_catalog_rpcs_hold_update_leases_through_cancelled_discovery_cle
         core.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn chat_context_reports_the_chats_agent_folder_skills_and_servers() {
+    let (tmp, core, _harness, _rx) = setup(HarnessId::Codex).await;
+    let client = zeronium_rpc::memory_client(core.rpc_service());
+    let cwd = tmp.path().join("context-folder");
+    std::fs::create_dir(&cwd).unwrap();
+    core.workspace
+        .set_chat_cwd(CHAT, cwd.to_str().unwrap())
+        .unwrap();
+    let got: zeronium_proto::ChatContext = serde_json::from_value(
+        client
+            .call(
+                zeronium_rpc::methods::GET_CHAT_CONTEXT,
+                serde_json::json!({"chatId": CHAT}),
+            )
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    // No settings yet: the device's default agent, asked about the chat's own folder.
+    assert_eq!(got.harness, "codex");
+    assert_eq!(got.skills.len(), 1);
+    assert_eq!(got.skills[0].name, "probe");
+    assert_eq!(got.skills[0].description, cwd.to_str().unwrap());
+    assert_eq!(got.skills[0].scope, zeronium_proto::SkillScope::Project);
+    assert!(got.servers.is_empty(), "no MCP servers are set up: {:?}", got.servers);
+    assert!(
+        client
+            .call(
+                zeronium_rpc::methods::GET_CHAT_CONTEXT,
+                serde_json::json!({"chatId": "missing-chat"}),
+            )
+            .await
+            .is_err()
+    );
+}

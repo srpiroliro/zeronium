@@ -323,6 +323,18 @@ pub(super) enum ZeroniumToolsMode {
     LegacyMcp,
 }
 
+/// See [`SessionsEngine::tool_delivery`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatToolDelivery {
+    pub zeronium: zeronium_proto::ToolDelivery,
+    /// The servers set up in Settings → MCP.
+    pub external: zeronium_proto::ToolDelivery,
+    /// The names of servers plugins bring, which always go to the agent directly.
+    pub plugin_servers: Vec<String>,
+    /// The harness may load servers from its own config too.
+    pub harness_servers_hidden: bool,
+}
+
 pub(super) struct ZeroniumToolsSetup {
     pub(super) mode: ZeroniumToolsMode,
     pub(super) mcp: Option<zeronium_proto::McpServer>,
@@ -2399,6 +2411,42 @@ impl SessionsEngine {
 
     pub fn has_run(&self, chat_id: &str) -> bool {
         lock(&self.inner.runs).contains_key(chat_id)
+    }
+
+    /// How a chat's next run would give its agent Zeronium's own tools and the
+    /// managed MCP servers, by the same rules the run uses.
+    pub fn tool_delivery(
+        &self,
+        chat_id: &str,
+        harness_id: HarnessId,
+        access: zeronium_proto::AccessMode,
+    ) -> ChatToolDelivery {
+        use zeronium_proto::ToolDelivery;
+        let inner = &self.inner;
+        let mode = inner.zeronium_tools_mode_for_access(harness_id, access);
+        let zeronium = match mode {
+            ZeroniumToolsMode::None => ToolDelivery::None,
+            ZeroniumToolsMode::CliOnly => ToolDelivery::OnDemand,
+            ZeroniumToolsMode::CompactBridge | ZeroniumToolsMode::LegacyMcp => ToolDelivery::InContext,
+        };
+        let external = if inner.include_managed_external_mcp_for(mode, access) {
+            ToolDelivery::InContext
+        } else {
+            ToolDelivery::OnDemand
+        };
+        ChatToolDelivery {
+            zeronium,
+            external,
+            plugin_servers: inner
+                .plugins
+                .get()
+                .map(crate::plugins::Plugins::native_mcp_servers)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|server| server.name)
+                .collect(),
+            harness_servers_hidden: !inner.zeronium_mcp_only(chat_id, harness_id),
+        }
     }
 
     pub(crate) fn revival_pending(&self, chat_id: &str) -> bool {
