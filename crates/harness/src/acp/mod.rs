@@ -733,6 +733,20 @@ fn antigravity_legacy_entry() -> &'static str {
     }
 }
 
+/// Oldest unified CLI Zeronium has shipped (`antigravity_legacy_1_5_15_archive`).
+/// A PATH `agy` must report at least this, so an unrelated or pre-`acp` `agy`
+/// never reads as installed.
+const MIN_PATH_ANTIGRAVITY_CLI: semver::Version = semver::Version::new(1, 5, 15);
+
+/// A unified `agy` CLI the user installed themselves (Nix, Homebrew, a manual
+/// download). It launches as `agy acp`, exactly like the managed archive.
+fn find_unified_antigravity_cli() -> Option<PathBuf> {
+    let cli = find_on_paths("agy", Vec::new())?;
+    crate::executable::binary_version(&cli)
+        .is_some_and(|version| version >= MIN_PATH_ANTIGRAVITY_CLI)
+        .then_some(cli)
+}
+
 pub fn is_unified_antigravity_cli(executable: &Path) -> bool {
     let Some(name) = executable.to_str().and_then(|s| s.rsplit(['/', '\\']).next()) else {
         return false;
@@ -3071,6 +3085,7 @@ impl AcpHarness {
                 ["agy_acp_server.par", "agy_acp_server.exe"]
                     .into_iter()
                     .find_map(|name| find_on_paths(name, (self.spec.cli_extra_paths)()))
+                    .or_else(find_unified_antigravity_cli)
             } else {
                 None
             }
