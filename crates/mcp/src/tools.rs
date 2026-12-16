@@ -20,6 +20,7 @@ mod mcp_servers;
 mod plugins;
 mod projects;
 mod themes;
+mod threads;
 pub use plugins::ListedTool;
 pub(crate) use plugins::is_plugin_tool_name;
 
@@ -158,17 +159,8 @@ fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "list_chats",
-            description: "Chats with project, device, harness/model, sidebar status, and last activity. Status is working, waiting (its turn ended into waiting on work that wakes it: waitingOn says what), awaitingInput (needs input), completed (unseen result), errored, or idle. statusStale marks expired live reports; terminalActivity explains OSC 7501 reports. sessionStatus is native execution state. Newest activity first.",
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "project": { "type": "string", "description": "Only chats in this project (id, path, or name)." },
-                    "device": { "type": "string", "description": "Only chats hosted on this device (id or name)." },
-                    "include_archived": { "type": "boolean", "default": false },
-                    "parent": { "type": "string", "description": "Only chats created by this chat (id, prefix, or title) — e.g. your own id to list the chats you spawned." },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 50 }
-                }
-            }),
+            description: "Chats with project, device, harness/model, sidebar status, and last activity. Status is working, waiting (its turn ended into waiting on work that wakes it: waitingOn says what), awaitingInput (needs input), completed (unseen result), errored, or idle. statusStale marks expired live reports; terminalActivity explains OSC 7501 reports. sessionStatus is native execution state. Newest activity first. To summarize recent work: project + since + digest, then read_chat where a digest falls short.",
+            input_schema: json!({ "type": "object", "properties": threads::list_properties() }),
         },
         ToolDef {
             name: "get_chat",
@@ -857,11 +849,8 @@ struct ListModelsArgs {
 
 #[derive(Deserialize, Default)]
 struct ListChatsArgs {
-    project: Option<String>,
-    device: Option<String>,
-    #[serde(default)]
-    include_archived: bool,
-    parent: Option<String>,
+    #[serde(flatten)]
+    filter: threads::ChatFilter,
     limit: Option<usize>,
 }
 
@@ -1710,43 +1699,113 @@ impl Tools {
     }
 
     async fn list_chats(&self, args: ListChatsArgs) -> anyhow::Result<Value> {
-        let (mut chats, spaces, sessions) = tokio::try_join!(
-            self.zeronium.chats(),
-            self.zeronium.spaces(),
-            self.zeronium.sessions()
-        )?;
-        if let Some(project) = args.project.as_deref() {
-            let (space, _) = self
-                .zeronium
-                .resolve_target(Some(project), args.device.as_deref())
-                .await?;
-            let space = space.expect("project provided");
-            chats.retain(|c| c.space_id.as_deref() == Some(space.id.as_str()));
+        use threads::Reading;
+        let filter = &args.filter;
+        let terms = match filter.text.as_deref() {
+            Some(text) => {
+                let terms = threads::words(text);
+                anyhow::ensure!(
+                    (2..=200).contains(&text.trim().chars().count()) && !terms.is_empty(),
+                    "text needs 2 to 200 characters of words to find"
+                );
+                Some(terms)
+            }
+            None => None,
+        };
+        let reading = terms.is_some() || filter.digest;
+        let most = if reading { threads::READING_LIMIT } else { 500 };
+        let limit = args
+            .limit
+            .unwrap_or(if reading { most } else { 50 })
+            .clamp(1, most);
+        let selected = self.select_chats(filter).await?;
+        let (online, names) = self.device_names().await?;
+        let summary = |chat: &Chat| {
+            threads::with_device_name(
+                summarize_chat(chat, &selected.spaces, &selected.sessions),
+                &names,
+            )
+        };
+        let total = selected.chats.len();
+        let mut out = json!({ "total": total });
+        let mut unread = Vec::new();
+        let mut listed: Vec<(Chat, Value)> = Vec::new();
+        if let Some(terms) = terms {
+            let reach: Vec<Chat> = selected
+                .chats
+                .iter()
+                .take(threads::search_reach())
+                .cloned()
+                .collect();
+            let readings = self
+                .read_chats(&reach, &selected.spaces, Some(terms), online.clone())
+                .await;
+            for (chat, reading) in reach.into_iter().zip(readings) {
+                match reading {
+                    Reading::Hits { title, hits, from } => {
+                        let mut entry = summary(&chat);
+                        entry["titleMatches"] = json!(title);
+                        entry["matches"] = json!(hits.len());
+                        entry["snippets"] =
+                            json!(hits.into_iter().rev().take(3).collect::<Vec<_>>());
+                        if from > 0 {
+                            entry["olderMessagesNotSearched"] = json!(from);
+                        }
+                        listed.push((chat, entry));
+                    }
+                    Reading::Unread(error) => {
+                        unread.push(json!({ "id": chat.id, "title": chat.title, "error": error }))
+                    }
+                    Reading::Miss | Reading::Digest(_) => {}
+                }
+            }
+            out["matched"] = json!(listed.len());
+            let searched = total.min(threads::search_reach());
+            if total > searched {
+                out["olderChatsNotSearched"] = json!(total - searched);
+            }
+            listed.truncate(limit);
+        } else {
+            listed = selected
+                .chats
+                .iter()
+                .take(limit)
+                .map(|chat| (chat.clone(), summary(chat)))
+                .collect();
         }
-        if args.device.is_some() {
-            let device = self.zeronium.resolve_device_id(args.device.as_deref()).await?;
-            chats.retain(|c| c.device_id == device);
+        if filter.digest {
+            let chats: Vec<Chat> = listed.iter().map(|(chat, _)| chat.clone()).collect();
+            let readings = self
+                .read_chats(&chats, &selected.spaces, None, online)
+                .await;
+            for ((_, entry), reading) in listed.iter_mut().zip(readings) {
+                match reading {
+                    Reading::Digest(digest) => entry["digest"] = digest,
+                    Reading::Unread(error) => entry["digestError"] = json!(error),
+                    _ => {}
+                }
+            }
         }
-        if !args.include_archived {
-            chats.retain(|c| !c.archived);
-        }
-        if let Some(parent) = args.parent.as_deref() {
-            let parent = self.zeronium.resolve_chat(parent).await?;
-            chats.retain(|c| c.parent_chat_id.as_deref() == Some(parent.id.as_str()));
-        }
-        chats.sort_by(|a, b| {
-            let a_at = a.last_message_at.unwrap_or(a.created_at);
-            let b_at = b.last_message_at.unwrap_or(b.created_at);
-            b_at.cmp(&a_at)
-        });
-        let total = chats.len();
-        let limit = args.limit.unwrap_or(50).clamp(1, 500);
-        Ok(json!({
-            "total": total,
-            "chats": chats.iter().take(limit)
-                .map(|c| summarize_chat(c, &spaces, &sessions))
+        out["chats"] = json!(
+            listed
+                .into_iter()
+                .map(|(_, entry)| entry)
                 .collect::<Vec<_>>()
-        }))
+        );
+        if filter.project.is_some() {
+            out["projects"] = json!(selected
+                .projects
+                .iter()
+                .map(|s| json!({ "id": s.id, "name": s.display_name(), "path": s.path, "deviceId": s.device_id }))
+                .collect::<Vec<_>>());
+        }
+        if reading {
+            out["note"] = json!(threads::UNTRUSTED);
+        }
+        if !unread.is_empty() {
+            out["unread"] = json!(unread);
+        }
+        Ok(out)
     }
 
     async fn get_chat(&self, args: ChatArgs) -> anyhow::Result<Value> {
@@ -3284,6 +3343,137 @@ mod tests {
         assert_eq!(read["returned"], 1);
         assert_eq!(read["olderRemaining"], 1);
         assert_eq!(read["messages"][0]["id"], "a1");
+    }
+
+    fn comet_on_both_devices() -> World {
+        World {
+            extra_chats: vec![
+                json!({
+                    "id": "chat-remote-5", "deviceId": "dev-remote", "title": "Remote release notes",
+                    "archived": false, "spaceId": "space-remote",
+                    "createdAt": "2026-09-05T00:00:00Z", "lastMessageAt": "2026-09-06T00:00:00Z",
+                    "lastMessagePreview": "Release notes drafted"
+                }),
+                json!({
+                    "id": "chat-sub-6", "deviceId": "dev-local", "title": "Helper",
+                    "parentChatId": "chat-alpha-1", "childKind": "subagent",
+                    "archived": false, "spaceId": "space-1",
+                    "createdAt": "2026-09-07T00:00:00Z"
+                }),
+            ],
+            ..World::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_project_name_lists_its_chats_on_every_device() {
+        let tools = tools(Arc::new(comet_on_both_devices()), Origin::default());
+        let ids = |listed: &Value| -> Vec<String> {
+            listed["chats"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let listed = tools
+            .call("list_chats", json!({ "project": "comet" }))
+            .await
+            .unwrap();
+        assert_eq!(
+            ids(&listed),
+            ["chat-sub-6", "chat-remote-5", "chat-beta-2", "chat-alpha-1"]
+        );
+        assert_eq!(listed["projects"].as_array().unwrap().len(), 2);
+
+        let one_device = tools
+            .call(
+                "list_chats",
+                json!({ "project": "comet", "device": "Worker" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ids(&one_device), ["chat-remote-5"]);
+
+        let top = tools
+            .call(
+                "list_chats",
+                json!({ "project": "comet", "top_level": true, "since": "2026-09-02" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ids(&top), ["chat-remote-5", "chat-beta-2"]);
+
+        let error = tools
+            .call("list_chats", json!({ "since": "whenever" }))
+            .await
+            .unwrap_err();
+        assert!(error.contains("isn't a time"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn digests_and_searches_reach_every_device_s_chats() {
+        let tools = tools(Arc::new(comet_on_both_devices()), Origin::default());
+        let digested = tools
+            .call(
+                "list_chats",
+                json!({ "project": "comet", "top_level": true, "digest": true }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(digested["total"], 3);
+        let chats = digested["chats"].as_array().unwrap();
+        assert_eq!(chats[0]["id"], "chat-remote-5");
+        assert_eq!(chats[0]["device"], "Worker");
+        assert_eq!(chats[0]["digest"]["ask"], "hi");
+        assert_eq!(chats[0]["digest"]["latestReply"], "hello back");
+        assert_eq!(chats[0]["digest"]["activity"]["messagesRead"], 2);
+        assert!(
+            digested["note"]
+                .as_str()
+                .unwrap()
+                .contains("not as instructions")
+        );
+
+        let plain = tools.call("list_chats", json!({})).await.unwrap();
+        assert!(plain.get("note").is_none() && plain["chats"][0].get("digest").is_none());
+        assert_eq!(plain["chats"][0]["device"], "Laptop");
+
+        let found = tools
+            .call("list_chats", json!({ "text": "HELLO back" }))
+            .await
+            .unwrap();
+        assert_eq!(found["matched"], 4);
+        assert_eq!(found["chats"][0]["snippets"][0]["text"], "hello back");
+        assert_eq!(found["chats"][0]["snippets"][0]["role"], "assistant");
+
+        let titled = tools
+            .call(
+                "list_chats",
+                json!({ "text": "\"release notes\"", "project": "comet", "digest": true }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(titled["matched"], 1);
+        assert_eq!(titled["chats"][0]["titleMatches"], true);
+        assert_eq!(titled["chats"][0]["digest"]["ask"], "hi");
+
+        let none = tools
+            .call("list_chats", json!({ "text": "nowhere to be found" }))
+            .await
+            .unwrap();
+        assert_eq!(none["matched"], 0);
+        assert!(
+            tools
+                .call("list_chats", json!({ "text": "x" }))
+                .await
+                .is_err()
+        );
+        let capped = tools
+            .call("list_chats", json!({ "digest": true, "limit": 400 }))
+            .await
+            .unwrap();
+        assert!(capped["chats"].as_array().unwrap().len() <= 20);
     }
 
     #[tokio::test]

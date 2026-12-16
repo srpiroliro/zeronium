@@ -866,6 +866,29 @@ pub fn resolve_space_in(spaces: &[Space], key: &str) -> anyhow::Result<Space> {
     bail!("no project matches {key:?} (id, path, or name); try list_projects")
 }
 
+// Every project a key names: one by id, or each with that path or name (the same project
+// on several devices), or a single partial-path match. Filters (list, digest, search)
+// take them all; a target for new work still uses resolve_space_in.
+pub fn resolve_spaces_in(spaces: &[Space], key: &str) -> anyhow::Result<Vec<Space>> {
+    let key = key.trim();
+    if let Some(space) = spaces.iter().find(|s| s.id == key) {
+        return Ok(vec![space.clone()]);
+    }
+    let normalized = key.trim_end_matches(['/', '\\']);
+    let exact: Vec<Space> = spaces
+        .iter()
+        .filter(|s| {
+            s.path.trim_end_matches(['/', '\\']) == normalized
+                || s.display_name().eq_ignore_ascii_case(normalized)
+        })
+        .cloned()
+        .collect();
+    if !exact.is_empty() {
+        return Ok(exact);
+    }
+    resolve_space_in(spaces, key).map(|space| vec![space])
+}
+
 pub fn short(id: &str) -> &str {
     &id[..id.len().min(8)]
 }
@@ -1124,5 +1147,33 @@ mod tests {
         assert_eq!(resolve_space_in(&spaces, "comet-ios").unwrap().id, "s2");
         assert_eq!(resolve_space_in(&spaces, "comet").unwrap().id, "s1");
         assert!(resolve_space_in(&spaces, "GitHub").is_err());
+    }
+
+    #[test]
+    fn a_filter_takes_every_device_s_copy_of_a_project() {
+        let mut remote = space("s2", "/Users/me/comet", None);
+        remote.device_id = "other-device".into();
+        let spaces = [
+            space("s1", "/home/me/comet", None),
+            remote,
+            space("s3", "/home/me/comet-ios", None),
+        ];
+        let ids = |key: &str| -> Vec<String> {
+            resolve_spaces_in(&spaces, key)
+                .unwrap()
+                .into_iter()
+                .map(|s| s.id)
+                .collect()
+        };
+        assert_eq!(ids("comet"), ["s1", "s2"]);
+        assert_eq!(ids("COMET"), ["s1", "s2"]);
+        assert_eq!(ids("s2"), ["s2"]);
+        assert_eq!(ids("/home/me/comet/"), ["s1"]);
+        assert_eq!(ids("comet-ios"), ["s3"]);
+        assert!(
+            resolve_spaces_in(&spaces, "me").is_err(),
+            "a loose partial path stays ambiguous"
+        );
+        assert!(resolve_spaces_in(&spaces, "nothing").is_err());
     }
 }

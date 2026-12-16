@@ -87,6 +87,13 @@ only those children (docs/design/cloud-device.md, "Delegation").
 
 For children, `parent` (id, prefix, or title) overrides the origin (`ZERONIUM_CHAT_ID`).
 `list_chats { parent }` returns children, and chat summaries carry `parentChatId`.
+`list_chats` also reads across a project's threads: `project` by name covers that
+project on every device, `since`/`until` take a date, an RFC 3339 time or `24h`/`7d`/`2w`,
+`top_level` skips subagents and side chats, `text` keeps chats whose title or newest
+300 messages hold every word (up to the 100 newest chats; snippets attached), and
+`digest` attaches each chat's digest built without a model (first ask, latest ask and
+reply, files changed with +/- lines, PR/issue links, command, edit and error counts,
+messages left unread). With `text` or `digest`, at most 20 chats come back.
 Rows from older engines read as parentless; a dangling parent id is tolerated.
 
 The left sidebar hides chats that have a parent: `AppState::visible_chats`
@@ -160,7 +167,7 @@ name (default: the local engine's device).
 | `list_projects`    | `WatchSpaces` snapshot                                    |
 | `list_harnesses`   | `ListHarnesses` + `ListAgentAccounts` (`targetDeviceId?`) |
 | `list_models`      | `ListModels {harness, targetDeviceId?}`                                    |
-| `list_chats`       | `WatchChats` + `WatchSessions` snapshots (status merged)  |
+| `list_chats`       | `WatchChats` + `WatchSessions` + `WatchDevices` snapshots (status merged); with `text` or `digest`, `WatchDocMessages` windows of the selected chats, 4 at a time, from each chat's host (this device's copy when the host is offline) |
 | `get_chat`         | above + `WatchDocMessages` opening frame (pending input)  |
 | `create_chat`      | `Mutate createChat` (+ `renameChat`; optional first send) |
 | `create_chats`     | Concurrent `create_chat` requests with per-request results |
