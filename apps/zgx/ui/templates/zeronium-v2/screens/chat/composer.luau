@@ -1019,7 +1019,7 @@ local function Composer(): Node
 			on_attach = function()
 				ui.open_files({ title = ui.t("chat.composer.attach_files"):get(), multiple = true }):after(function(files: any)
 					if files and #files > 0 then
-						shared.attach_files(files)
+						shared.drop_files(files)
 					end
 				end, function() end)
 			end,

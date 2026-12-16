@@ -408,6 +408,11 @@ function M.setup()
 					bg = if dark then "#ffffff17" else "#00000017",
 					well = well .. (if glass then "52" else "29"),
 					glyph = "{text.secondary}",
+					image = {
+						bg = if dark then "alpha({accent}, 0.24)" else "alpha({accent}, 0.16)",
+						well = if dark then "alpha({accent}, 0.36)" else "alpha({accent}, 0.24)",
+						glyph = if dark then "{accent.hover}" else "{accent}",
+					},
 				},
 			},
 		}

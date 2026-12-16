@@ -70,6 +70,7 @@ pub mod terminals;
 pub mod titles;
 pub mod tool_output;
 mod transcript_history;
+mod upload_push;
 pub mod uploads;
 pub mod voice;
 pub mod workspace_files;

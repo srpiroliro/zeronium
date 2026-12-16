@@ -514,6 +514,24 @@ ui.command {
 		CLIPBOARD_IMAGE:set(false)
 	end,
 }
+ui.command {
+	id = "draft_feedback_list",
+	title = "A draft listing feedback, a screenshot pasted on two of its items and a log attached",
+	run = function()
+		local shared = require("@app/screens/chat/shared") :: any
+		local el = require("@ds/composer_atoms").editor_of(shared.atoms)
+		if not el then
+			return
+		end
+		el:focus()
+		el:replace_selection("- the header is cut off")
+		shared.attach_pasted_image("assets/favicons/zgx.png")
+		el:replace_selection("\n- the footer is fine\n- this button is misaligned")
+		shared.attach_pasted_image("assets/favicons/zgx.png")
+		el:replace_selection("\n- the crash is in")
+		shared.drop_files({ { name = "server.log", path = "/tmp/zeronium-drop/server.log" } })
+	end,
+}
 REFS["/tmp/atlas-wt/pr"] = {
 	{ name = "main", current = false },
 	{ name = "zeronium/readme-pr", current = true, worktree = "/tmp/atlas-wt/pr" },

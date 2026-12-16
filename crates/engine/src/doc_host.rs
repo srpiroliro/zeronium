@@ -3,7 +3,6 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
-use base64::Engine as _;
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::watch;
@@ -2933,7 +2932,6 @@ impl DocHost {
         target: &str,
         transfers: &[crate::uploads::AttachmentTransfer],
     ) -> Result<(), TransferError> {
-        use futures::StreamExt as _;
         use TransferError::{Permanent, Transient};
         let Some(links) = self.inner.links.get() else {
             return Err(Permanent("peer links not wired".into()));
@@ -2945,96 +2943,43 @@ impl DocHost {
             .client(target)
             .await
             .map_err(|e| Transient(format!("peer link: {e}")))?;
+        let plan = crate::upload_push::PushPlan {
+            chunk_raw: TRANSFER_CHUNK_RAW,
+            pipeline: TRANSFER_CHUNK_PIPELINE,
+            chunk_timeout: TRANSFER_CHUNK_TIMEOUT,
+            commit_timeout: TRANSFER_COMMIT_TIMEOUT,
+        };
         for transfer in transfers {
             let source = uploads.pending_target(&transfer.upload_id, &transfer.file_name);
-            let bytes = tokio::fs::read(&source)
-                .await
-                .map_err(|e| Permanent(format!("staged attachment missing: {e}")))?;
-            let total = bytes.len() as u64;
-            self.transfer_progress_set(&transfer.upload_id, &transfer.file_name, 0, total);
             let _progress = TransferProgressGuard {
                 host: self,
                 upload_id: &transfer.upload_id,
             };
-            let chunk_ranges: Vec<(u64, usize, usize)> = if bytes.is_empty() {
-                vec![(0, 0, 0)]
-            } else {
-                (0..bytes.len())
-                    .step_by(TRANSFER_CHUNK_RAW)
-                    .enumerate()
-                    .map(|(i, start)| {
-                        (i as u64, start, (start + TRANSFER_CHUNK_RAW).min(bytes.len()))
-                    })
-                    .collect()
-            };
-            let mut next_idx = 0usize;
-            let mut sent_bytes = 0u64;
-            let mut in_flight = futures::stream::FuturesUnordered::new();
-            while next_idx < chunk_ranges.len() || !in_flight.is_empty() {
-                while in_flight.len() < TRANSFER_CHUNK_PIPELINE && next_idx < chunk_ranges.len() {
-                    let (seq, start, end) = chunk_ranges[next_idx];
-                    next_idx += 1;
-                    let raw_len = (end - start) as u64;
-                    let data = base64::engine::general_purpose::STANDARD.encode(&bytes[start..end]);
-                    let client = client.clone();
-                    let upload_id = transfer.upload_id.clone();
-                    in_flight.push(async move {
-                        let params = serde_json::json!({
-                            "uploadId": upload_id, "seq": seq, "data": data,
-                        });
-                        let call = client.call(zeronium_rpc::methods::UPLOAD_CHUNK, params);
-                        match tokio::time::timeout(TRANSFER_CHUNK_TIMEOUT, call).await {
-                            Err(_) => Err((
-                                true,
-                                Transient("chunk push timed out; peer link suspect".into()),
-                            )),
-                            Ok(Err(zeronium_rpc::RpcError::Failed(err))) => {
-                                Err((false, Permanent(format!("host refused chunk: {err}"))))
-                            }
-                            Ok(Err(err)) => {
-                                Err((true, Transient(format!("chunk push failed: {err}"))))
-                            }
-                            Ok(Ok(_)) => Ok(raw_len),
-                        }
-                    });
-                }
-                if let Some(res) = in_flight.next().await {
-                    match res {
-                        Ok(chunk_bytes) => {
-                            sent_bytes = sent_bytes.saturating_add(chunk_bytes).min(total);
-                            self.transfer_progress_set(
-                                &transfer.upload_id,
-                                &transfer.file_name,
-                                sent_bytes,
-                                total,
-                            );
-                        }
-                        Err((invalidate, err)) => {
-                            if invalidate {
-                                links.invalidate(target);
-                            }
-                            return Err(err);
-                        }
-                    }
-                }
-            }
-            let params = serde_json::json!({
-                "uploadId": transfer.upload_id, "fileName": transfer.file_name,
-            });
-            let call = client.call(zeronium_rpc::methods::UPLOAD_COMMIT, params);
-            match tokio::time::timeout(TRANSFER_COMMIT_TIMEOUT, call).await {
-                Err(_) => {
+            let pushed = crate::upload_push::push_file(
+                &client,
+                &transfer.upload_id,
+                &source,
+                &transfer.file_name,
+                &plan,
+                |done, total| {
+                    self.transfer_progress_set(
+                        &transfer.upload_id,
+                        &transfer.file_name,
+                        done,
+                        total,
+                    )
+                },
+            )
+            .await;
+            if let Err(err) = pushed {
+                if err.link_suspect {
                     links.invalidate(target);
-                    return Err(Transient("commit timed out; peer link suspect".into()));
                 }
-                Ok(Err(zeronium_rpc::RpcError::Failed(err))) => {
-                    return Err(Permanent(format!("host refused commit: {err}")));
-                }
-                Ok(Err(err)) => {
-                    links.invalidate(target);
-                    return Err(Transient(format!("commit failed: {err}")));
-                }
-                Ok(Ok(_)) => {}
+                return Err(if err.permanent {
+                    Permanent(err.message)
+                } else {
+                    Transient(err.message)
+                });
             }
         }
         Ok(())

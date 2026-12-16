@@ -1679,6 +1679,49 @@ async fn remote_target_without_links_fails_clearly() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_local_file_attached_for_another_device_streams_to_it() {
+    let dirs = tempfile::tempdir().expect("tempdir");
+    let core_b = assemble(&dirs.path().join("b"), "device-b");
+    let core_a = assemble(&dirs.path().join("a"), "device-a");
+    core_a.set_links(link_to("device-a", "device-b", core_b.rpc_service()));
+    let client = zeronium_rpc::memory_client(core_a.rpc_service());
+
+    let source = dirs.path().join("screen recording.mov");
+    let bytes: Vec<u8> = (0..(3 * 1024 * 1024 + 17u32)).map(|i| (i % 253) as u8).collect();
+    std::fs::write(&source, &bytes).unwrap();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let on_host = loop {
+        let sent = client
+            .call(
+                "UploadImport",
+                serde_json::json!({
+                    "uploadId": "imp-1",
+                    "path": source.to_string_lossy(),
+                    "fileName": "screen recording.mov",
+                    "targetDeviceId": "device-b",
+                }),
+            )
+            .await;
+        match sent {
+            Ok(reply) => break reply["path"].as_str().expect("its path there").to_owned(),
+            Err(error) => {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "relay never came up: {error}"
+                );
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+    };
+    assert!(on_host.starts_with(&*dirs.path().join("b").to_string_lossy()), "{on_host}");
+    assert!(on_host.ends_with("imp-1-screen_recording.mov"), "{on_host}");
+    assert_eq!(std::fs::read(&on_host).unwrap(), bytes);
+    core_a.shutdown().await;
+    core_b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn files_with_no_words_queued_on_another_device_reach_the_host() {
     const CHAT: &str = "chat-files-alone";
     let dirs = tempfile::tempdir().expect("tempdir");

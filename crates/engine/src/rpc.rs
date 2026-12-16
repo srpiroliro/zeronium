@@ -601,6 +601,18 @@ struct UploadCommitParams {
     file_name: String,
 }
 
+const UPLOAD_IMPORT: &str = "UploadImport";
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UploadImportParams {
+    upload_id: String,
+    path: String,
+    file_name: String,
+    #[serde(default)]
+    target_device_id: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ReadAttachmentChunkParams {
@@ -1358,6 +1370,54 @@ impl EngineRpc {
         self.forward(target, methods::ADD_AGENT_API_KEY, params)
             .await
             .map_err(older_key_engine)
+    }
+
+    async fn import_upload(&self, p: UploadImportParams) -> Result<String, RpcError> {
+        let source = std::path::PathBuf::from(&p.path);
+        let target = p
+            .target_device_id
+            .filter(|t| !t.is_empty() && t != self.doc_host.device_id());
+        let Some(target) = target else {
+            let uploads = self.uploads.clone();
+            return tokio::task::spawn_blocking(move || {
+                uploads.import(&p.upload_id, &source, &p.file_name)
+            })
+            .await
+            .map_err(|e| RpcError::Failed(e.to_string()))?
+            .map_err(|e| RpcError::Failed(e.to_string()));
+        };
+        let is_file = tokio::fs::metadata(&source).await.is_ok_and(|m| m.is_file());
+        if !source.is_absolute() || !is_file {
+            return Err(RpcError::Failed(format!("Can't read {}", source.display())));
+        }
+        let Some(links) = &self.links else {
+            return Err(RpcError::Failed(format!(
+                "cannot reach device {target}: remote routing unavailable (offline)"
+            )));
+        };
+        let client = links.client(&target).await?;
+        let pushed = crate::upload_push::push_file(
+            &client,
+            &p.upload_id,
+            &source,
+            &p.file_name,
+            &crate::upload_push::DIRECT,
+            |_, _| {},
+        )
+        .await;
+        pushed.map_err(|err| {
+            if err.link_suspect {
+                links.invalidate(&target);
+            }
+            if err.message.contains("Upload too large") {
+                return RpcError::Failed(
+                    "That device's Zeronium only takes files up to 32 MB. Update Zeronium there \
+                     to send it bigger files."
+                        .into(),
+                );
+            }
+            RpcError::Failed(err.message)
+        })
     }
 
     async fn forward(
@@ -5119,6 +5179,17 @@ impl RpcService for EngineRpc {
                 .await
                 .map_err(|e| RpcError::Failed(e.to_string()))?
                 .map_err(|e| RpcError::Failed(e.to_string()))?;
+                self.doc_host.kick_drains();
+                RpcReply::value(&serde_json::json!({ "path": path }))
+            }
+            UPLOAD_IMPORT => {
+                if !zeronium_rpc::caller().is_local() {
+                    return Err(RpcError::Failed(
+                        "Only this device's own Zeronium window can attach its files".into(),
+                    ));
+                }
+                let p: UploadImportParams = parse_params(params)?;
+                let path = self.import_upload(p).await?;
                 self.doc_host.kick_drains();
                 RpcReply::value(&serde_json::json!({ "path": path }))
             }

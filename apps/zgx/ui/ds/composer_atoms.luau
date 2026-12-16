@@ -96,7 +96,23 @@ function M.style_of(data: ChipData): { [string]: any }
 	local is_action = data.kind == "command" or data.kind == "skill"
 	local color = if is_action then "$zeronium.composer.token.action" else "$text.primary"
 	local icon: { [string]: any }
-	if data.file_icon or data.kind == "file" then
+	if data.kind == "image" then
+		return {
+			bg = "$zeronium.chip.image.bg",
+			color = color,
+			padding = CHIP_PADDING,
+			radius = CHIP_RADIUS,
+			icon = {
+				src = `assets/icons/ui/{ui_glyph_of(data)}.svg`,
+				size = 13,
+				gap = 2,
+				bg = "$zeronium.chip.image.well",
+				radius = 3,
+				pad = 2,
+				tint = "$zeronium.chip.image.glyph",
+			},
+		}
+	elseif data.file_icon or data.kind == "file" then
 		local fname = data.file_icon or data.label
 		icon = {
 			src = `assets/icons/files/{icon_set()}/{FileIcon.of(fname, data.dir == true)}.svg`,
@@ -145,6 +161,7 @@ end
 function M.chip_preview(data: ChipData?): Node
 	local d: ChipData = data or { kind = "attachment", label = "Item" }
 	local is_action = d.kind == "command" or d.kind == "skill"
+	local is_image = d.kind == "image"
 	local ink = if is_action then "$zeronium.composer.token.action" else "$text.primary"
 	local lead: Node
 	if d.file_icon or d.kind == "file" then
@@ -153,7 +170,10 @@ function M.chip_preview(data: ChipData?): Node
 		lead = Icon {
 			name = ui_glyph_of(d) :: any,
 			size = 13,
-			color = if is_action then "$zeronium.composer.token.action" else "$zeronium.chip.glyph",
+			color = if is_action
+				then "$zeronium.composer.token.action"
+				elseif is_image then "$zeronium.chip.image.glyph"
+				else "$zeronium.chip.glyph",
 		}
 	end
 	return ui.row {
@@ -163,7 +183,7 @@ function M.chip_preview(data: ChipData?): Node
 		gap = ui.raw(2, "inline chip drag preview icon gap"),
 		items = "center",
 		rounded = ui.raw(5, "inline chip drag preview corner"),
-		bg = "$zeronium.chip.bg",
+		bg = if is_image then "$zeronium.chip.image.bg" else "$zeronium.chip.bg",
 		border = 1,
 		border_color = "$zeronium.composer.edge",
 		shadow = "$zeronium.composer.shadow",
@@ -176,7 +196,7 @@ function M.chip_preview(data: ChipData?): Node
 			items = "center",
 			justify = "center",
 			rounded = ui.raw(3, "inline chip drag preview icon well corner"),
-			bg = "$zeronium.chip.well",
+			bg = if is_image then "$zeronium.chip.image.well" else "$zeronium.chip.well",
 			lead,
 		},
 		ui.text {
@@ -546,6 +566,10 @@ local function bound_target(atoms_state: State<{ AtomEntry }>, el: any?): any
 	end
 	local ref = bound_editors[atoms_state]
 	return if ref then ref:peek() else nil
+end
+
+function M.editor_of(atoms_state: State<{ AtomEntry }>): any?
+	return bound_target(atoms_state, nil)
 end
 
 function M.live(atoms_state: State<{ AtomEntry }>, el: any?): { AtomEntry }

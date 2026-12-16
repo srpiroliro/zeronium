@@ -510,14 +510,18 @@ local function attachment_chip(span: { [any]: any }, name: string, item: { kind:
 	span.underline_offset = nil
 	span.hover = {}
 	span.color = nil
-	span.bg = "$zeronium.chip.bg"
+	local image = item.kind == "image"
+	span.bg = if image then "$zeronium.chip.image.bg" else "$zeronium.chip.bg"
 	span[1] = name
 	span.padding = chip_padding(span)
 	span.radius = CHIP_RADIUS
-	local glyph = if item.kind == "chat" then "side-chat" elseif item.kind == "image" then "gallery" else item.icon
+	local glyph = if item.kind == "chat" then "side-chat" elseif image then "gallery" else item.icon
 	span.icon = if glyph
-		then chip_icon { src = `assets/icons/ui/{glyph}.svg`, tint = "$zeronium.chip.glyph" }
+		then chip_icon { src = `assets/icons/ui/{glyph}.svg`, tint = if image then "$zeronium.chip.image.glyph" else "$zeronium.chip.glyph" }
 		else chip_icon { src = `assets/icons/files/{set}/{FileIcon.of(name, false)}.svg` }
+	if image then
+		span.icon.bg = "$zeronium.chip.image.well"
+	end
 end
 
 local function invocation_chip(span: { [any]: any }, name: string)
