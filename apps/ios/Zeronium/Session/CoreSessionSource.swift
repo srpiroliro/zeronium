@@ -9,6 +9,7 @@ final class CoreSessionSource: SessionSource {
     private let chatId: String
     private var token: AnyObject?
     private var appToken: AnyObject?
+    private var contextUsage: ContextUsage?
     private var hostDevice = "" {
         didSet { if hostDevice != oldValue { connectVisuals() } }
     }
@@ -99,6 +100,17 @@ final class CoreSessionSource: SessionSource {
         if let model = row?.modelLabel ?? row.flatMap({ defaultModel(for: $0)?.label }) ?? row?.harnessLabel {
             chips.append(ComposerChip(id: "model", title: model, symbol: nil, icon: BrandMarks.image(for: row?.harness ?? "claude-code", side: 13)))
         }
+        // How full the context window is, right after the model: it opens the context sheet.
+        contextUsage = c.contextUsage
+        if let usage = c.contextUsage, let tokens = usage.tokens, let window = usage.window, window > 0 {
+            let fraction = min(Double(tokens) / Double(window), 1)
+            chips.append(ComposerChip(
+                id: "context",
+                title: "\(Int((fraction * 100).rounded()))%",
+                symbol: fraction >= 0.85 ? "exclamationmark.circle" : "circle.dashed",
+                tint: fraction >= 0.85 ? Palette.warning : nil
+            ))
+        }
         if let r = row?.reasoning, !r.isEmpty {
             chips.append(ComposerChip(id: "effort", title: reasoningLabel(level: r), symbol: "gauge.with.dots.needle.67percent"))
         }
@@ -107,17 +119,6 @@ final class CoreSessionSource: SessionSource {
             chips.append(ComposerChip(id: "pr", title: "\(pr.number)", symbol: nil, tint: PRBadgeView.tone(state), icon: PRIcon.image(side: 12)))
         } else if let b = row?.branch, !b.isEmpty {
             chips.append(ComposerChip(id: "branch", title: b, symbol: nil, icon: BranchIcon.sized()))
-        }
-        if let usage = c.contextUsage, let tokens = usage.tokens, let window = usage.window, window > 0 {
-            let fraction = Double(tokens) / Double(window)
-            if fraction >= 0.5 {
-                chips.append(ComposerChip(
-                    id: "context",
-                    title: "\(Int((fraction * 100).rounded()))% context",
-                    symbol: fraction >= 0.85 ? "exclamationmark.circle" : "circle.lefthalf.filled",
-                    tint: fraction >= 0.85 ? Palette.warning : nil
-                ))
-            }
         }
         next.chips = chips
         if let sendFailure {
@@ -327,6 +328,22 @@ final class CoreSessionSource: SessionSource {
                 }
                 $0.model = model.id
             }
+        }
+    }
+
+    func contextSheet() -> UIViewController? {
+        guard let usage = contextUsage else { return nil }
+        let row = app?.row(chatId)
+        let words = [row?.harnessLabel, row?.modelLabel ?? row.flatMap { defaultModel(for: $0)?.label }]
+            .compactMap { $0 }
+        let device = hostDevice
+        let chat = chatId
+        let client = client
+        return ContextSheetViewController.sheet(
+            usage: .init(tokens: usage.tokens, window: usage.window),
+            agent: words.isEmpty ? nil : words.joined(separator: " · ")
+        ) {
+            try await client.chatContext(deviceId: device, chatId: chat)
         }
     }
 

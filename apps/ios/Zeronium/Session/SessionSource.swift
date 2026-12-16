@@ -110,6 +110,8 @@ protocol SessionSource: AnyObject {
     func finishEdit(text: String?) async
     func chipMenu(_ id: String) -> UIMenu?
     func modelPicker() -> UIViewController?
+    /// The context sheet (window, MCP servers, skills), when the chat reports usage.
+    func contextSheet() -> UIViewController?
     func signInTarget() -> AgentAccountsViewController.Target?
     func loadImage(_ reference: String, into view: UIImageView)
     func image(_ reference: String) async -> UIImage?
@@ -118,6 +120,7 @@ protocol SessionSource: AnyObject {
 
 extension SessionSource {
     func pause() {}
+    func contextSheet() -> UIViewController? { nil }
 
     func answerSecret(requestId: String, values: [String: String]) async throws {
         throw SecretUnsupported()

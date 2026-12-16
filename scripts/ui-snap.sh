@@ -25,6 +25,7 @@ Presets:
   question    Chat interactive question composer (single-select, multi-select, paged)
   secret      Chat request_secret card (masked fields, link, forever, narrow)
   bots        Bot projects: the panel's bot page (each section, a new bot), New bot project, Settings → Skills
+  context     Composer context panel: the ring, the open panel, on-demand/in-context servers, skills, nearly full, loading, failed
   all         Every preset above
 
 Options:
@@ -49,7 +50,7 @@ EOF
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
-		devices|question|secret|bots|all)
+		devices|question|secret|bots|context|all)
 			PRESETS+=("$1")
 			shift
 			;;
@@ -145,11 +146,24 @@ add_preset() {
 				'bot_shell@1402x1000|^#shell-sidebar >> role:button "Fix the build"|^#titlebar >> role:button "Panel"|+400|~panel'
 			)
 			;;
+		context)
+			SPECS+=(
+				'context_panel@1000x980|#ctx-stage|~1-rest'
+				'context_panel@1000x980|^#composer-context|+300|~2-open'
+				'context_panel@1000x980|=ctx_card:true|#ctx-card-shot|~3-servers-on-demand'
+				'context_panel@1000x980|=ctx_card:true|=ctx_mode:"direct"|#ctx-card-shot|~4-servers-in-context'
+				'context_panel@1000x980|=ctx_card:true|=ctx_offset:420|#ctx-card-shot|~5-skills'
+				'context_panel@1000x980|=ctx_card:true|=ctx_level:"full"|#ctx-card-shot|~6-nearly-full'
+				'context_panel@1000x980|=ctx_card:true|=ctx_level:"none"|=ctx_answer:"loading"|#ctx-card-shot|~7-loading'
+				'context_panel@1000x980|=ctx_card:true|=ctx_answer:"failed"|#ctx-card-shot|~8-failed'
+			)
+			;;
 		all)
 			add_preset devices
 			add_preset question
 			add_preset secret
 			add_preset bots
+			add_preset context
 			;;
 	esac
 }

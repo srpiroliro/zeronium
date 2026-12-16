@@ -671,7 +671,8 @@
         "no_limit": "未报告上下文上限",
         "capacity": "容量 {n} tokens",
         "waiting": "正在等待上下文用量",
-        "unreported": "此智能体尚未报告上下文用量"
+        "unreported": "此智能体尚未报告上下文用量",
+        "open": "上下文窗口与工具"
       }
     },
     "markdown": {
@@ -1164,6 +1165,49 @@
         "attachments": "没有与“{q}”匹配的附件"
       },
       "placeholder": "搜索文件、对话和附件"
+    },
+    "context_panel": {
+      "title": "上下文",
+      "used": "已用",
+      "left": "剩余 {n}（{p}）",
+      "of": "{used} / {window} 个 token，截至上一条回复",
+      "servers": "MCP 服务器",
+      "servers_count": "{ready}/{all} 个可用",
+      "servers_hint_demand": "智能体通过 zeronium CLI 使用这些服务器：在它列出工具之前，上下文中只有它们的名称。",
+      "servers_hint_direct": "这些服务器的每个工具都会随每条消息发送。",
+      "no_servers": "此对话所在的设备上尚未设置 MCP 服务器。",
+      "builtin": "内置",
+      "from_plugin": "来自插件",
+      "tool": "{n} 个工具",
+      "tools": "{n} 个工具",
+      "in_context": "在上下文中",
+      "in_context_tip": "每个工具定义都会随每条消息发送",
+      "on_demand": "按需",
+      "on_demand_tip": "上下文中只有名称：智能体需要时通过 zeronium CLI 列出并调用它的工具",
+      "state": {
+        "off": "已在设置中关闭",
+        "needs_sign_in": "需要登录",
+        "error": "无法连接",
+        "not_attached": "未附加到此项目"
+      },
+      "skills": "技能",
+      "skills_count": "{n} 个技能",
+      "skills_hint": "上下文中只有名称和描述。智能体使用技能时才会加载完整说明。",
+      "no_skills": "智能体在此对话的文件夹中没有找到技能。",
+      "no_match": "没有匹配“{q}”的技能",
+      "no_description": "无描述",
+      "search_skills": "筛选技能…",
+      "scope": {
+        "project": "项目",
+        "personal": "个人",
+        "plugin": "插件"
+      },
+      "loading": "正在询问此对话所在的设备…",
+      "failed": "无法读取此对话的工具",
+      "retry": "重试",
+      "harness_servers": "{agent} 也可能从它自己的设置中加载 MCP 服务器，Zeronium 无法看到这些服务器。",
+      "the_agent": "智能体",
+      "manage": "管理服务器"
     }
   },
   "settings": {

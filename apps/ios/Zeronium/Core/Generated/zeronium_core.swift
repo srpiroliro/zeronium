@@ -1030,6 +1030,12 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     
     func assignSection(chatId: String, sectionId: String?) throws 
     
+    /**
+     * The MCP servers and skills a chat's agent carries, asked of the device
+     * that runs the chat. Fetch it when the person opens the context sheet.
+     */
+    func chatContext(deviceId: String, chatId: String) async throws  -> ChatContextInfo
+    
     func childSessions(parentId: String)  -> [SessionRow]
     
     func closeSession(chatId: String) 
@@ -1326,6 +1332,26 @@ open func assignSection(chatId: String, sectionId: String?)throws   {try rustCal
         FfiConverterOptionString.lower(sectionId),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * The MCP servers and skills a chat's agent carries, asked of the device
+     * that runs the chat. Fetch it when the person opens the context sheet.
+     */
+open func chatContext(deviceId: String, chatId: String)async throws  -> ChatContextInfo  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeronium_mobile_fn_method_coreclient_chat_context(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(deviceId),FfiConverterString.lower(chatId)
+                )
+            },
+            pollFunc: ffi_zeronium_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeronium_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeronium_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeChatContextInfo_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
 }
     
 open func childSessions(parentId: String) -> [SessionRow]  {
@@ -6172,6 +6198,221 @@ public func FfiConverterTypeChatConfig_lift(_ buf: RustBuffer) throws -> ChatCon
 #endif
 public func FfiConverterTypeChatConfig_lower(_ value: ChatConfig) -> RustBuffer {
     return FfiConverterTypeChatConfig.lower(value)
+}
+
+
+/**
+ * The MCP servers and skills a chat's agent carries (`GetChatContext`).
+ */
+public struct ChatContextInfo: Equatable, Hashable {
+    public var harness: String
+    public var zeronium: ToolDelivery
+    public var servers: [ChatContextServer]
+    public var skills: [ChatContextSkill]
+    public var harnessServersHidden: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(harness: String, zeronium: ToolDelivery, servers: [ChatContextServer], skills: [ChatContextSkill], harnessServersHidden: Bool) {
+        self.harness = harness
+        self.zeronium = zeronium
+        self.servers = servers
+        self.skills = skills
+        self.harnessServersHidden = harnessServersHidden
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ChatContextInfo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeChatContextInfo: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ChatContextInfo {
+        return
+            try ChatContextInfo(
+                harness: FfiConverterString.read(from: &buf), 
+                zeronium: FfiConverterTypeToolDelivery.read(from: &buf), 
+                servers: FfiConverterSequenceTypeChatContextServer.read(from: &buf), 
+                skills: FfiConverterSequenceTypeChatContextSkill.read(from: &buf), 
+                harnessServersHidden: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ChatContextInfo, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.harness, into: &buf)
+        FfiConverterTypeToolDelivery.write(value.zeronium, into: &buf)
+        FfiConverterSequenceTypeChatContextServer.write(value.servers, into: &buf)
+        FfiConverterSequenceTypeChatContextSkill.write(value.skills, into: &buf)
+        FfiConverterBool.write(value.harnessServersHidden, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeChatContextInfo_lift(_ buf: RustBuffer) throws -> ChatContextInfo {
+    return try FfiConverterTypeChatContextInfo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeChatContextInfo_lower(_ value: ChatContextInfo) -> RustBuffer {
+    return FfiConverterTypeChatContextInfo.lower(value)
+}
+
+
+public struct ChatContextServer: Equatable, Hashable {
+    public var id: String
+    public var name: String
+    public var account: String?
+    public var preset: String?
+    /**
+     * Brought by a plugin rather than set up in Settings → MCP.
+     */
+    public var fromPlugin: Bool
+    public var state: ChatServerState
+    public var delivery: ToolDelivery
+    public var tools: UInt32?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, account: String?, preset: String?, 
+        /**
+         * Brought by a plugin rather than set up in Settings → MCP.
+         */fromPlugin: Bool, state: ChatServerState, delivery: ToolDelivery, tools: UInt32?) {
+        self.id = id
+        self.name = name
+        self.account = account
+        self.preset = preset
+        self.fromPlugin = fromPlugin
+        self.state = state
+        self.delivery = delivery
+        self.tools = tools
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ChatContextServer: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeChatContextServer: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ChatContextServer {
+        return
+            try ChatContextServer(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                account: FfiConverterOptionString.read(from: &buf), 
+                preset: FfiConverterOptionString.read(from: &buf), 
+                fromPlugin: FfiConverterBool.read(from: &buf), 
+                state: FfiConverterTypeChatServerState.read(from: &buf), 
+                delivery: FfiConverterTypeToolDelivery.read(from: &buf), 
+                tools: FfiConverterOptionUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ChatContextServer, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterOptionString.write(value.account, into: &buf)
+        FfiConverterOptionString.write(value.preset, into: &buf)
+        FfiConverterBool.write(value.fromPlugin, into: &buf)
+        FfiConverterTypeChatServerState.write(value.state, into: &buf)
+        FfiConverterTypeToolDelivery.write(value.delivery, into: &buf)
+        FfiConverterOptionUInt32.write(value.tools, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeChatContextServer_lift(_ buf: RustBuffer) throws -> ChatContextServer {
+    return try FfiConverterTypeChatContextServer.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeChatContextServer_lower(_ value: ChatContextServer) -> RustBuffer {
+    return FfiConverterTypeChatContextServer.lower(value)
+}
+
+
+public struct ChatContextSkill: Equatable, Hashable {
+    public var name: String
+    public var description: String
+    public var scope: SkillScope
+    public var source: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, description: String, scope: SkillScope, source: String) {
+        self.name = name
+        self.description = description
+        self.scope = scope
+        self.source = source
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ChatContextSkill: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeChatContextSkill: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ChatContextSkill {
+        return
+            try ChatContextSkill(
+                name: FfiConverterString.read(from: &buf), 
+                description: FfiConverterString.read(from: &buf), 
+                scope: FfiConverterTypeSkillScope.read(from: &buf), 
+                source: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ChatContextSkill, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.description, into: &buf)
+        FfiConverterTypeSkillScope.write(value.scope, into: &buf)
+        FfiConverterString.write(value.source, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeChatContextSkill_lift(_ buf: RustBuffer) throws -> ChatContextSkill {
+    return try FfiConverterTypeChatContextSkill.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeChatContextSkill_lower(_ value: ChatContextSkill) -> RustBuffer {
+    return FfiConverterTypeChatContextSkill.lower(value)
 }
 
 
@@ -11886,6 +12127,93 @@ public func FfiConverterTypeChatIndicator_lower(_ value: ChatIndicator) -> RustB
 
 
 
+public enum ChatServerState: Equatable, Hashable {
+    
+    case ready
+    case off
+    case needsSignIn
+    case error
+    case notAttached
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension ChatServerState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeChatServerState: FfiConverterRustBuffer {
+    typealias SwiftType = ChatServerState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ChatServerState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .ready
+        
+        case 2: return .off
+        
+        case 3: return .needsSignIn
+        
+        case 4: return .error
+        
+        case 5: return .notAttached
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ChatServerState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .ready:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .off:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .needsSignIn:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .error:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .notAttached:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeChatServerState_lift(_ buf: RustBuffer) throws -> ChatServerState {
+    return try FfiConverterTypeChatServerState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeChatServerState_lower(_ value: ChatServerState) -> RustBuffer {
+    return FfiConverterTypeChatServerState.lower(value)
+}
+
+
+
+
 public enum ClientEvent: Equatable, Hashable {
     
     case workspaceChanged(revision: UInt64
@@ -14423,6 +14751,79 @@ public func FfiConverterTypeSessionTarget_lower(_ value: SessionTarget) -> RustB
 
 
 
+public enum SkillScope: Equatable, Hashable {
+    
+    case project
+    case personal
+    case plugin
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SkillScope: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSkillScope: FfiConverterRustBuffer {
+    typealias SwiftType = SkillScope
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SkillScope {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .project
+        
+        case 2: return .personal
+        
+        case 3: return .plugin
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SkillScope, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .project:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .personal:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .plugin:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSkillScope_lift(_ buf: RustBuffer) throws -> SkillScope {
+    return try FfiConverterTypeSkillScope.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSkillScope_lower(_ value: SkillScope) -> RustBuffer {
+    return FfiConverterTypeSkillScope.lower(value)
+}
+
+
+
+
 public enum StreamSpeed: Equatable, Hashable {
     
     case realistic
@@ -14971,6 +15372,91 @@ public func FfiConverterTypeTerminalPhase_lift(_ buf: RustBuffer) throws -> Term
 #endif
 public func FfiConverterTypeTerminalPhase_lower(_ value: TerminalPhase) -> RustBuffer {
     return FfiConverterTypeTerminalPhase.lower(value)
+}
+
+
+
+/**
+ * How a set of tools reaches a chat's agent.
+ */
+
+public enum ToolDelivery: Equatable, Hashable {
+    
+    /**
+     * Every tool definition is sent with every message.
+     */
+    case inContext
+    /**
+     * Only names are in context; the agent lists tools through the CLI when it needs them.
+     */
+    case onDemand
+    /**
+     * Not given to this chat's agent.
+     */
+    case none
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension ToolDelivery: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeToolDelivery: FfiConverterRustBuffer {
+    typealias SwiftType = ToolDelivery
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ToolDelivery {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .inContext
+        
+        case 2: return .onDemand
+        
+        case 3: return .none
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ToolDelivery, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .inContext:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .onDemand:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .none:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeToolDelivery_lift(_ buf: RustBuffer) throws -> ToolDelivery {
+    return try FfiConverterTypeToolDelivery.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeToolDelivery_lower(_ value: ToolDelivery) -> RustBuffer {
+    return FfiConverterTypeToolDelivery.lower(value)
 }
 
 
@@ -17044,6 +17530,56 @@ fileprivate struct FfiConverterSequenceTypeCaptionSpan: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeChatContextServer: FfiConverterRustBuffer {
+    typealias SwiftType = [ChatContextServer]
+
+    public static func write(_ value: [ChatContextServer], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeChatContextServer.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ChatContextServer] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ChatContextServer]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeChatContextServer.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeChatContextSkill: FfiConverterRustBuffer {
+    typealias SwiftType = [ChatContextSkill]
+
+    public static func write(_ value: [ChatContextSkill], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeChatContextSkill.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ChatContextSkill] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ChatContextSkill]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeChatContextSkill.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeDebugEntry: FfiConverterRustBuffer {
     typealias SwiftType = [DebugEntry]
 
@@ -18367,6 +18903,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeronium_mobile_checksum_method_coreclient_assign_section() != 24691) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeronium_mobile_checksum_method_coreclient_chat_context() != 37281) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeronium_mobile_checksum_method_coreclient_child_sessions() != 30215) {

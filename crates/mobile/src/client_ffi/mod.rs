@@ -349,6 +349,14 @@ impl CoreClient {
             .collect()
     }
 
+    /// The MCP servers and skills a chat's agent carries, asked of the device
+    /// that runs the chat. Fetch it when the person opens the context sheet.
+    pub async fn chat_context(&self, device_id: String, chat_id: String) -> CoreResult<ChatContextInfo> {
+        let client = self.client.clone();
+        let context = on_runtime(async move { client.chat_context(&device_id, &chat_id).await }).await?;
+        Ok(context.into())
+    }
+
     pub async fn list_refs(
         &self,
         device_id: String,

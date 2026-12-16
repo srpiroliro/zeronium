@@ -32,6 +32,7 @@ pub fn builtin_plugins_digest() -> &'static str {
 }
 mod change_request_store;
 pub mod change_requests;
+mod chat_context;
 mod chat_persistence;
 pub mod commands;
 pub mod commit_credit;
