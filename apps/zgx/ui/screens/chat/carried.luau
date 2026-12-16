@@ -125,8 +125,18 @@ function M.kind(item: any): (string, string)
 	return "file", "paperclip"
 end
 
+-- A pasted picture is named "Image N" after its mention number, and reads as that.
+function M.numbered_image(item: any): number?
+	if item.kind ~= "image" or type(item.mention) ~= "number" or type(item.name) ~= "string" then
+		return nil
+	end
+	return if AttachmentMentions.image_index(item.name) == item.mention then item.mention else nil
+end
+
 function M.mention(item: any): string?
-	if item.kind == "chat" and item.chat then
+	if M.numbered_image(item) then
+		return AttachmentMentions.link(item.mention, nil)
+	elseif item.kind == "chat" and item.chat then
 		return ChatLinks.link(item.name, item.chat)
 	elseif item.kind == "annotation" and item.annotation then
 		return Annotation.token(item.annotation)
@@ -158,7 +168,8 @@ function M.chip_spec(item: any): ComposerAtoms.ChipSpec?
 		return nil
 	end
 	local what, icon = M.kind(item)
-	local label = M.mention_name(item) or name
+	local numbered = M.numbered_image(item)
+	local label = if numbered then AttachmentMentions.image_label(numbered) else M.mention_name(item) or name
 	return ComposerAtoms.from_cargo(item, label, link, what, icon)
 end
 

@@ -3869,7 +3869,8 @@ impl View {
                 }
                 Err(why) => {
                     self.mark_failed(&id, &message_id, None);
-                    return Err(why);
+                    self.note_failure(&id, &message_id, why.reason);
+                    return Err(why.outcome);
                 }
             }
         }
@@ -4061,6 +4062,15 @@ impl View {
         {
             p.waiting = "failed";
             p.retry = retry;
+        }
+        self.publish_messages();
+    }
+
+    fn note_failure(&self, id: &str, message_id: &str, reason: String) {
+        if let Some(pending) = self.pending.borrow_mut().get_mut(id)
+            && let Some(p) = pending.iter_mut().find(|p| p.id == message_id)
+        {
+            p.failure = Some(reason);
         }
         self.publish_messages();
     }
@@ -4633,7 +4643,33 @@ async fn command_with(chat: &str, command: Json, transfers: &[Json]) -> Result<(
         })
 }
 
-const MAX_ATTACHMENT_BYTES: u64 = 24 * 1024 * 1024;
+const OLD_ENGINE_MAX_BYTES: u64 = 32 * 1024 * 1024;
+
+struct UploadFailed {
+    outcome: Outcome,
+    reason: String,
+}
+
+impl From<UploadFailed> for Outcome {
+    fn from(failed: UploadFailed) -> Self {
+        failed.outcome
+    }
+}
+
+impl UploadFailed {
+    fn because(name: &str, error: &str) -> Self {
+        let lower = error.to_ascii_lowercase();
+        let outcome = if lower.contains("only takes files up to") || lower.contains("too large") {
+            "too_large"
+        } else {
+            engine::outcome(error)
+        };
+        Self {
+            outcome,
+            reason: format!("Couldn't attach {}: {error}", base_name(name)),
+        }
+    }
+}
 
 async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (tx, mut rx) = zgx::task::latest();
@@ -4662,13 +4698,13 @@ fn stored_file(upload_id: &str, name: &str) -> (String, Json) {
     )
 }
 
-async fn stage(path: &str, name: &str) -> Result<(String, Json), Outcome> {
+async fn stage(path: &str, name: &str) -> Result<(String, Json), UploadFailed> {
     let upload_id = new_id();
     upload_as(&upload_id, path, name, None).await?;
     Ok(stored_file(&upload_id, name))
 }
 
-async fn upload(path: &str, name: &str, target: Option<&str>) -> Result<String, Outcome> {
+async fn upload(path: &str, name: &str, target: Option<&str>) -> Result<String, UploadFailed> {
     upload_as(&new_id(), path, name, target).await
 }
 
@@ -4677,21 +4713,46 @@ async fn upload_as(
     path: &str,
     name: &str,
     target: Option<&str>,
-) -> Result<String, Outcome> {
+) -> Result<String, UploadFailed> {
+    let file_name = base_name(name);
+    let mut params = json!({ "uploadId": upload_id, "path": path, "fileName": file_name });
+    if let Some(t) = target {
+        params["targetDeviceId"] = json!(t);
+    }
+    match engine::get().call("UploadImport", params).await {
+        Ok(reply) => {
+            return reply["path"]
+                .as_str()
+                .map(Into::into)
+                .ok_or_else(|| UploadFailed::because(name, "the engine gave no path"));
+        }
+        Err(e) if e.starts_with("unknown method") => {}
+        Err(e) => return Err(UploadFailed::because(name, &e)),
+    }
+    upload_in_chunks(upload_id, path, name, target).await
+}
+
+async fn upload_in_chunks(
+    upload_id: &str,
+    path: &str,
+    name: &str,
+    target: Option<&str>,
+) -> Result<String, UploadFailed> {
     let owned = path.to_owned();
-    let encoded = off_thread(move || -> Result<String, Outcome> {
-        let meta = std::fs::metadata(&owned).map_err(|_| "failed")?;
+    let encoded = off_thread(move || -> Result<String, &'static str> {
+        let meta = std::fs::metadata(&owned).map_err(|_| "it can't be read")?;
         if !meta.is_file() {
-            return Err("failed");
+            return Err("it isn't a file");
         }
-        if meta.len() > MAX_ATTACHMENT_BYTES {
-            return Err("too_large");
+        if meta.len() > OLD_ENGINE_MAX_BYTES {
+            return Err("this Zeronium engine is too old for files over 32 MB; restart Zeronium to update it");
         }
-        let bytes = std::fs::read(&owned).map_err(|_| "failed")?;
+        let bytes = std::fs::read(&owned).map_err(|_| "it can't be read")?;
         Ok(base64(&bytes))
     })
     .await
-    .ok_or("failed")??;
+    .ok_or_else(|| UploadFailed::because(name, "it can't be read"))?
+    .map_err(|why| UploadFailed::because(name, why))?;
     let routed = |mut p: Json| {
         if let Some(t) = target {
             p["targetDeviceId"] = json!(t);
@@ -4708,7 +4769,7 @@ async fn upload_as(
                 routed(json!({ "uploadId": upload_id, "seq": seq, "data": &encoded[at..end] })),
             )
             .await
-            .map_err(|e| engine::outcome(&e))?;
+            .map_err(|e| UploadFailed::because(name, &e))?;
         seq += 1;
         at = end;
     }
@@ -4716,8 +4777,11 @@ async fn upload_as(
     let committed = engine::get()
         .call("UploadCommit", routed(json!({ "uploadId": upload_id, "fileName": file_name })))
         .await
-        .map_err(|e| engine::outcome(&e))?;
-    committed["path"].as_str().map(Into::into).ok_or("failed")
+        .map_err(|e| UploadFailed::because(name, &e))?;
+    committed["path"]
+        .as_str()
+        .map(Into::into)
+        .ok_or_else(|| UploadFailed::because(name, "the engine gave no path"))
 }
 
 fn runs_otherwise(chat: &Json, run: &Json) -> bool {
