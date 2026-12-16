@@ -59,6 +59,7 @@ return {
 	Segmented = require("@self/segmented"),
 	Dropdown = require("@self/dropdown"),
 	Composer = composer,
+	ComposerHeadline = require("@self/composer_headline"),
 	HoverCard = require("@self/hover_card"),
 	context_usage = require("@self/context_usage"),
 	ContextPanel = require("@self/context_panel"),

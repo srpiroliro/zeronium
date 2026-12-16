@@ -27,6 +27,8 @@ local Completions = require("@app/screens/chat/completions")
 local ChatContext = require("@app/screens/chat/context")
 
 local DOCK: SpringOptions = { stiffness = 730, damping = 54 }
+-- A new chat's headline before it is measured: its question and the line under it.
+local HEADLINE_H = 78
 local Dock = require("@app/screens/chat/dock")
 local FOOT = Dock.GAP
 
@@ -924,7 +926,65 @@ local function Composer(): Node
 		return asks.question:get() ~= nil or asks.approval:get() ~= nil or asks.secret:get() ~= nil or route.current:get().name == "settings" or route.current:get().name == "plugin"
 	end, "main")
 
+	local function new_project()
+		local add: any = require("@app/screens/shell/boundary").load("@app/screens/shell/add_project")
+		if add then
+			add.open()
+		end
+	end
+	-- A new chat's headline shows its project, device and checkout over the composer, while the page has room above it; short of room, they stay in the composer's toolbar.
+	local page = ui.ref()
+	local page_h = ui.state("chat_page_h", 0)
+	local headline_h = ui.state("chat_headline_h", HEADLINE_H)
+	local hold = ui.state("chat_composer_hold", 0)
 	local composer_sizes = ui.state("chat_composer_sizes", nil :: ds.ComposerSizes?)
+	local rest_tall = ui.computed(function(): number?
+		local sizes = composer_sizes:get()
+		return if sizes then sizes.rest else nil
+	end)
+	local function presented_height(): number
+		local sizes = composer_sizes:get()
+		return if sizes then sizes.presented else shared.dock_h:get()
+	end
+	local function page_height(): number
+		local h = page.height or 0
+		return if h > 0 then h else page_h:get()
+	end
+	-- How far a new chat's composer sits from the page's middle, at a given lift from it.
+	local function new_at_with(hero: number): number
+		local tall = presented_height()
+		if tall <= 0 then
+			tall = shared.dock_h:get()
+		end
+		local rest = rest_tall:get() or tall
+		return Placement.new_offset(page.height or 0, rest, tall, FOOT, hero) + hold:get()
+	end
+	local function new_at(): number
+		return new_at_with(Dock.hero_offset())
+	end
+	local function headline_below(): number
+		return (ui.theme.get("zeronium.composer.headline.below") :: number?) or 20
+	end
+	local function headline_room(): number
+		return headline_h:get() + headline_below()
+	end
+	-- Whether the headline's top would clear the title strip, the composer moved down to make room for it.
+	local headline_fits = ui.computed(function(): boolean
+		local room = headline_room()
+		return page_height() / 2 + new_at_with(Dock.hero_offset_with(room)) - room >= Dock.TITLE_H
+	end)
+	local function headline_shown(): boolean
+		return shown_new() and route.current:get().name == "home" and not route.needs_project:get() and headline_fits:get()
+	end
+	ui.effect(function()
+		local room = if headline_shown() then headline_room() else 0
+		if math.abs(Dock.headline_room:peek() - room) >= 0.5 then
+			Dock.headline_room:set(room)
+		end
+	end)
+	ui.on_cleanup(function()
+		Dock.headline_room:set(0)
+	end)
 	local function composer(): Node
 		return ds.Composer {
 			dictation = dictation,
@@ -1014,12 +1074,10 @@ local function Composer(): Node
 			project = project,
 			projects = where.projects,
 			place_apart = shown_new,
-			on_new_project = function()
-				local add: any = require("@app/screens/shell/boundary").load("@app/screens/shell/add_project")
-				if add then
-					add.open()
-				end
+			place_shown = function(): boolean
+				return not headline_shown()
 			end,
+			on_new_project = new_project,
 			device = device,
 			devices = where.devices,
 			checkout = checkout,
@@ -1141,8 +1199,6 @@ local function Composer(): Node
 		}
 	end
 
-	local page = ui.ref()
-	local page_h = ui.state("chat_page_h", 0)
 	local composer_zone = shared.drop_zone("composer")
 	local counted = false
 	ui.on_mount(function()
@@ -1157,14 +1213,6 @@ local function Composer(): Node
 			shared.composer_gone()
 		end
 	end)
-	local rest_tall = ui.computed(function(): number?
-		local sizes = composer_sizes:get()
-		return if sizes then sizes.rest else nil
-	end)
-	local function presented_height(): number
-		local sizes = composer_sizes:get()
-		return if sizes then sizes.presented else shared.dock_h:get()
-	end
 	local function target_y(): number
 		if not new_chat() then
 			return 0
@@ -1183,7 +1231,6 @@ local function Composer(): Node
 	local GLIDE = { duration = 260, ease = "out(3)" }
 	local place = ui.state("chat_composer_place", 0)
 	local was_new: boolean? = nil
-	local hold = ui.state("chat_composer_hold", 0)
 	local held_tall: number? = nil
 	local gliding, holding: any = nil, nil
 	local glide_goal: number? = nil
@@ -1286,6 +1333,50 @@ local function Composer(): Node
 		bottom = 0,
 		pointer_events = "none",
 		ui.row {
+			id = "chat-headline",
+			absolute = true,
+			pointer_events = "none",
+			left = 0,
+			right = 0,
+			bottom = "50%",
+			px = Dock.SIDES,
+			justify = "center",
+			y = function(): number
+				return new_at() - headline_below()
+			end,
+			ui.presence(function(): string?
+				return if headline_shown() then "new" else nil
+			end, function(): Node
+				return ui.div {
+					w_full = true,
+					on_resize = function(size: { w: number, h: number })
+						if size.h >= 1 and math.abs(headline_h:peek() - size.h) >= 1 then
+							headline_h:set(size.h)
+						end
+					end,
+					ds.ComposerHeadline {
+						project = project,
+						projects = where.projects,
+						on_new_project = new_project,
+						device = device,
+						devices = where.devices,
+						checkout = checkout,
+						branch = branch,
+						branches = where.branches,
+						branches_empty = where.branches_empty,
+					},
+				}
+			end, {
+				w_full = true,
+				pointer_events = "none",
+				max_w = function(): number
+					return prefs.conversation_width:get()
+				end,
+				enter = { opacity = { 0, 1 }, duration = 220, ease = "out(3)" },
+				exit = { opacity = 0, duration = 140 },
+			}),
+		},
+		ui.row {
 			absolute = true,
 			pointer_events = "none",
 			left = 0,
@@ -1303,13 +1394,7 @@ local function Composer(): Node
 				if not new_chat() then
 					return place:get()
 				end
-				local tall = presented_height()
-				if tall <= 0 then
-					tall = shared.dock_h:get()
-				end
-				local rest = rest_tall:get() or tall
-				local at = Placement.new_offset(page.height or 0, rest, tall, FOOT, Dock.hero_offset())
-				return at + hold:get()
+				return new_at()
 			end,
 			ui.div {
 				id = "chat-composer",

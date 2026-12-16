@@ -1179,10 +1179,18 @@ M.Page = ui.component(function(props: Props): Node
 	local view = ui.ref()
 	local block = ui.ref()
 	local room = ui.use_state(0)
-	local lift = (props.above or 0) / 2 - Dock.hero_offset()
+	local function lift(): number
+		return (props.above or 0) / 2 - Dock.hero_offset()
+	end
+	local function spare(): number
+		return math.max(room:get() - (block.height or 0), 0)
+	end
 	local function under(): number
-		local spare = room:get() - (block.height or 0)
-		return ui.raw(math.clamp(2 * lift, 0, math.max(spare, 0)), "the composer's lift, as room under the block")
+		return ui.raw(math.clamp(2 * lift(), 0, spare()), "the composer's lift, as room under the block")
+	end
+	-- A new chat's headline can set its composer under the middle: the block follows it down.
+	local function over(): number
+		return ui.raw(math.clamp(-2 * lift(), 0, spare()), "the composer's drop, as room over the block")
 	end
 	local bot_view = ui.scroll {
 		id = "panel-bot",
@@ -1231,6 +1239,7 @@ M.Page = ui.component(function(props: Props): Node
 			end,
 			justify = "center",
 			items = "center",
+			pt = over,
 			pb = under,
 			ui.column {
 				id = "panel-home-block",

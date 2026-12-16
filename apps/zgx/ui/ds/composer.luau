@@ -29,6 +29,7 @@ local Layout = require("@self/composer_layout")
 local ComposerMotion = require("@self/composer_motion")
 local EditorMenu = require("@self/editor_menu")
 local ComposerAtoms = require("@self/composer_atoms")
+local where = require("@self/composer_where")
 
 type ViewGeometry = {
 	height: number, header_height: number, tray_inset: number,
@@ -38,14 +39,7 @@ type ViewGeometry = {
 
 export type Usage = context_usage.Usage
 
-export type Device = {
-	value: string,
-	label: string,
-	you: boolean?,
-	offline: boolean?,
-	description: string?,
-	disabled: boolean?,
-}
+export type Device = where.Device
 export type Notice = {
 	tone: ("neutral" | "info" | "success" | "warning" | "danger")?,
 	text: string,
@@ -113,6 +107,8 @@ export type Props = {
 	on_new_project: (() -> ())?,
 	-- The device and project as chips of their own beside the branch (a new chat), not rows of its menu.
 	place_apart: (boolean | () -> boolean)?,
+	-- Whether the toolbar shows where the chat works (a new chat's headline, ComposerHeadline, can show it instead).
+	place_shown: (boolean | () -> boolean)?,
 
 	cargo: State<{ cargo.Item }>?,
 	on_remove_cargo: ((id: string) -> ())?,
@@ -205,13 +201,7 @@ local function read<T>(v: T | () -> T): T
 	return if type(v) == "function" then (v :: () -> T)() else v :: T
 end
 
-local function worded(t: { [string]: any }, words: { [string]: string }): any
-	local out = table.clone(t)
-	for field, key in words do
-		out[field] = locale.s(key)
-	end
-	return out
-end
+local worded = where.worded
 
 local function ACCESS(auto: boolean, chosen: string?): { Dropdown.Item }
 	local items = {
@@ -268,20 +258,9 @@ local function plan_row(plan: State<boolean>): Node
 	return ui.row(row)
 end
 
-type Choice = Dropdown.Item
+type Choice = where.Choice
 
-local function CHECKOUTS(): { Choice }
-	return {
-	worded({ value = "local", icon = "folder" }, {
-		label = "ds.composer.checkout.local",
-		description = "ds.composer.checkout.local_hint",
-	}),
-	worded({ value = "worktree", icon = "worktree" }, {
-		label = "ds.composer.checkout.worktree",
-		description = "ds.composer.checkout.worktree_hint",
-	}),
-	}
-end
+local CHECKOUTS = where.checkouts
 
 local function menu_row(props: ContainerProps): Node
 	local row = table.clone(props)
@@ -289,52 +268,8 @@ local function menu_row(props: ContainerProps): Node
 	return ui.row(row)
 end
 
-local glyph = Menu.glyph
-
-local function list_of(given: any): any
-	if type(given) == "function" then
-		local call: () -> any = given
-		return call()
-	elseif type(given) == "userdata" then
-		local state: State<any> = given
-		return state:get()
-	end
-	return given or {}
-end
-
-local function choice_mark(current: () -> Choice, ink: string?): Node
-	return ui.presence(function(): string
-		local c = current()
-		return if c.hue or c.src or c.emoji then "tile" else "icon"
-	end, function(kind: string): Node
-		if kind == "tile" then
-			return Tile {
-				label = function(): string?
-					return current().label
-				end,
-				hue = function(): string?
-					return current().hue
-				end,
-				seed = function(): string?
-					return (current() :: any).seed
-				end,
-				src = function(): string?
-					return current().src
-				end,
-				emoji = function(): string?
-					return current().emoji
-				end,
-				project = function(): string?
-					return (current() :: any).project
-				end,
-				size = 18,
-			}
-		end
-		return glyph(function(): Icon.Name
-			return current().icon or "monitor"
-		end, ink)
-	end)
-end
+local list_of = where.list_of
+local choice_mark = where.choice_mark
 
 local function fixed_row(label: Message, current: () -> Choice): Node
 	return ui.menu_item(Menu.look {
@@ -355,164 +290,15 @@ local function fixed_row(label: Message, current: () -> Choice): Node
 	})
 end
 
-local function chosen_of(
-	value: State<string?>,
-	choices: { Choice } | () -> { Choice },
-	fallback: number | () -> number,
-	unlisted: ({ Choice } | () -> { Choice })?
-): () -> Choice
-	local current_state = ui.computed(function(): Choice
-		local v = value:get()
-		local listed = list_of(choices) :: { Choice }
-		for _, c in listed do
-			if c.value == v then
-				return c
-			end
-		end
-		if unlisted then
-			for _, c in list_of(unlisted) :: { Choice } do
-				if c.value == v then
-					return c
-				end
-			end
-		end
-		local at: number = if type(fallback) == "function" then fallback() else fallback
-		return listed[at] or listed[1] or { value = "", label = "" }
-	end)
-	return function(): Choice
-		return current_state:get()
-	end
-end
+local chosen_of = where.chosen_of
+local submenu = where.submenu
 
-local function submenu(
-	corridor: Menu.Corridor,
-	label: Message,
-	value: State<string?>,
-	choices: { Choice } | () -> { Choice },
-	fallback: number | () -> number,
-	search: string?,
-	actions: { Dropdown.Action }?,
-	unlisted: ({ Choice } | () -> { Choice })?,
-	on_choose: ((v: string) -> ())?
-): Node
-	local current = chosen_of(value, choices, fallback, unlisted)
-	return Dropdown {
-		corridor = corridor,
-		on_choose = on_choose,
-		value = value,
-		items = choices,
-		actions = actions,
-		label = label :: any,
-		search = search or false,
-		width = 260,
-		submenu = true,
-		placement = { side = "right", align = "start", offset = 7 },
-		trigger = function(menu: Dropdown.Menu): Node
-			return ui.menu_item(Menu.look {
-				label = label,
-				bg = function()
-					return if menu.open:get() then "$hover" else "#00000000"
-				end,
-				on_mount = menu.on_mount,
-				on_click = menu.on_click,
-				on_hover = menu.on_hover,
-				on_pointer_move = menu.on_pointer_move,
-				choice_mark(current),
-				FadeText {
-					function()
-						return current().label
-					end,
-					text_size = "$font.size.md",
-					color = "$text.primary",
-					grow = 1,
-				},
-				ui.show(function()
-					return current().warn == true
-				end, ui.div {
-					self = "center",
-					shrink = 0,
-					color = "$warning",
-					Icon { name = "wifi-off", size = 12 },
-				}),
-				Menu.chevron(),
-			})
-		end,
-	}
-end
-
-export type Project = {
-	value: string,
-	label: string,
-	hue: string?,
-	src: string?,
-	emoji: string?,
-	warn: boolean?,
-	disabled: boolean?,
-	description: string?,
-	plain: boolean?,
-}
-local NO_PROJECT = "none"
-
-local function device_choices(devices: { Device } | State<{ Device }> | () -> { Device }): () -> { Choice }
-	local choices_state = ui.computed(function(): { Choice }
-		local out: { Choice } = {}
-		for _, d in list_of(devices) :: { Device } do
-			table.insert(out, {
-				value = d.value,
-				label = d.label,
-				icon = "monitor",
-				tag = if d.you then locale.s("ds.composer.device.you") else nil,
-				warn = d.offline,
-				description = d.description,
-				disabled = d.disabled,
-			})
-		end
-		return out
-	end)
-	return function(): { Choice }
-		return choices_state:get()
-	end
-end
-
-local function project_choices(projects: { Project } | State<{ Project }> | () -> { Project }): () -> { Choice }
-	local choices_state = ui.computed(function(): { Choice }
-		local out: { Choice } = {}
-		for _, p in list_of(projects) :: { Project } do
-			local icon: Icon.Name? = if p.hue or p.src or p.emoji then nil else "folder"
-			table.insert(out, {
-				value = p.value,
-				label = p.label,
-				hue = p.hue,
-				src = p.src,
-				emoji = p.emoji,
-				icon = icon,
-				warn = p.warn,
-				disabled = p.disabled,
-				description = p.description,
-			})
-		end
-		return out
-	end)
-	return function(): { Choice }
-		return choices_state:get()
-	end
-end
-
-local function project_actions(project: State<string?>, on_new_project: (() -> ())?): { Dropdown.Action }
-	return {
-		worded({
-			icon = "close",
-			on_click = function()
-				project:set(NO_PROJECT)
-			end,
-		}, { label = "ds.composer.project.none_action" }),
-		worded({ icon = "plus", on_click = on_new_project }, { label = "ds.composer.project.new" }),
-	}
-end
-
-local function no_project(): { Choice }
-	return { worded({ value = NO_PROJECT, icon = "folder" }, { label = "ds.composer.project.none" }) }
-end
+export type Project = where.Project
+local NO_PROJECT = where.NO_PROJECT
+local device_choices = where.device_choices
+local project_choices = where.project_choices
+local project_actions = where.project_actions
+local no_project = where.no_project
 
 local function work_in(
 	corridor: Menu.Corridor,
@@ -1217,6 +1003,10 @@ return ui.component(function(props: Props): Node
 	local function left_fold(lv: number): number
 		return math.clamp(lv - 1, 0, 3)
 	end
+	local function where_here(): boolean
+		local shown = props.place_shown
+		return props.branch ~= nil and (shown == nil or read(shown))
+	end
 	local function model_fold(lv: number): number
 		return if lv == 0 then 0 elseif lv >= 5 then 2 else 1
 	end
@@ -1255,8 +1045,9 @@ return ui.component(function(props: Props): Node
 			return level
 		end
 		local a = if props.access then access_w:get() else 0
-		local w = if props.branch then where_w:get() else 0
-		if (props.access and a <= 0) or (props.branch and w <= 0) then
+		local here = where_here()
+		local w = if here then where_w:get() else 0
+		if (props.access and a <= 0) or (here and w <= 0) then
 			return level
 		end
 		local says = `{props.model:get()}/{props.effort:get()}`
@@ -1271,12 +1062,12 @@ return ui.component(function(props: Props): Node
 			where_icon = math.max(where_icon or 0, w)
 		end
 		model_at[model_fold(level)] = m
-		local chips = (if props.branch then 1 else 0) + (if props.access then 1 else 0)
+		local chips = (if here then 1 else 0) + (if props.access then 1 else 0)
 		local room = f - FOOTER_SIDES - FOOTER_GAP * math.max(chips, 1) - math.max(0, r - m)
 		local function needs(lv: number): number?
 			-- The access chip sits on the right, a glyph alone: the right side's width (r - m) holds it.
 			local left = left_fold(lv)
-			local where_w = if not props.branch then 0 elseif left >= 3 then where_icon else where_min(left)
+			local where_w = if not here then 0 elseif left >= 3 then where_icon else where_min(left)
 			local chip_w = model_at[model_fold(lv)]
 			if where_w == nil or chip_w == nil then
 				return nil
@@ -2494,7 +2285,7 @@ return ui.component(function(props: Props): Node
 					end, static, branch_chip)
 					else branch_chip
 			)
-			table.insert(left, ui.row(place :: any))
+			table.insert(left, ui.show(where_here, ui.row(place :: any)))
 		end
 		footer = ui.row {
 			id = props.toolbar_id,
