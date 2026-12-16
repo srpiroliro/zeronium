@@ -5,6 +5,7 @@ local FileIcon = require("@self/file_icons")
 local FadeText = require("@self/fade_text")
 local control = require("@self/control")
 local locale = require("@self/locale")
+local AttachmentMentions = require("@self/attachment_mentions")
 
 local M = {}
 
@@ -26,6 +27,7 @@ export type Item = {
 	appshot: any?,
 	bytes: number?,
 	index: number?,
+	mention: number?,
 	note: string?,
 	code: boolean?,
 }
@@ -239,6 +241,26 @@ local function image_chip(item: Item, row: State<Item>, props: Props): Node
 			end, "$zeronium.composer.chip.scrim_ink", "#ffffff4d"))),
 			ui.show(failed, scrim(ui.div { color = "$zeronium.tone.danger.ink", Icon { name = "danger-triangle", size = 16 } })),
 		},
+		if type(item.mention) == "number" and AttachmentMentions.image_index(item.name) == item.mention
+			then ui.div {
+				absolute = true,
+				left = 3,
+				bottom = 3,
+				px = 4,
+				rounded = 4,
+				bg = "$accent",
+				pointer_events = "none",
+				aria_hidden = true,
+				ui.text {
+					tostring(item.mention),
+					literal = true,
+					text_size = "$font.size.xs",
+					line_height = "$font.line.xs",
+					weight = "$font.weight.semibold",
+					color = "$accent.text",
+				},
+			}
+			else nil,
 		if on_remove
 			then cross(item, lit, on_remove, function(on: boolean)
 				if removing then

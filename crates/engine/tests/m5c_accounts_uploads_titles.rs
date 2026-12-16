@@ -1087,6 +1087,35 @@ async fn rpc_dispatch_for_m5c_methods() {
             .is_err()
     );
 
+    let source = tmp.path().join("big recording.mov");
+    std::fs::write(&source, b"pretend this is gigabytes").unwrap();
+    let import = serde_json::json!({
+        "uploadId": "rpc-import",
+        "path": source.to_string_lossy(),
+        "fileName": "big recording.mov",
+    });
+    let imported = client
+        .call("UploadImport", import.clone())
+        .await
+        .expect("UploadImport");
+    let imported = imported["path"].as_str().expect("path");
+    assert!(imported.ends_with("rpc-impo-big_recording.mov"), "{imported}");
+    assert_eq!(std::fs::read(imported).unwrap(), b"pretend this is gigabytes");
+    for caller in [
+        zeronium_rpc::Caller::Agent { chat: Some("chat-1".into()) },
+        zeronium_rpc::Caller::Peer { device: Some("other".into()) },
+    ] {
+        use zeronium_rpc::RpcService as _;
+        let rpc = core.rpc_service();
+        let params = import.clone();
+        let refused = zeronium_rpc::with_caller(caller, async move {
+            rpc.handle("UploadImport", params).await.map(|_| ())
+        })
+        .await
+        .expect_err("only this device's own window imports its files");
+        assert!(refused.to_string().contains("own Zeronium window"), "{refused}");
+    }
+
     let snapshot = client
         .call(methods::LIST_AGENT_ACCOUNTS, serde_json::json!({}))
         .await

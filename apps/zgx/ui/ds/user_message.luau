@@ -5,6 +5,7 @@ local ReplyPicture = require("@self/reply_picture")
 local Markdown = require("@self/markdown")
 local FadeText = require("@self/fade_text")
 local locale = require("@self/locale")
+local AttachmentMentions = require("@self/attachment_mentions")
 
 export type Attachment = { kind: "image" | "file" | "chat", name: string, src: string?, meta: string?, icon: string?, chat: string?, mark: string?, appshot: { app: string, title: string?, bundle: string? }? }
 export type Now = { attachments: { Attachment }?, here: boolean? }
@@ -58,6 +59,7 @@ local function thumb(a: Attachment, source: () -> (string, boolean), group: stri
 			end
 		end)
 	end
+	local number = AttachmentMentions.image_index(a.name)
 	return Lightbox.Thumb {
 		group = group,
 		index = index,
@@ -106,6 +108,30 @@ local function thumb(a: Attachment, source: () -> (string, boolean), group: stri
 					Icon { name = "gallery", size = 18 },
 				}
 			),
+			if number
+				then ui.column {
+					w_full = true,
+					h_full = true,
+					justify = "end",
+					items = "start",
+					p = 4,
+					pointer_events = "none",
+					aria_hidden = true,
+					ui.div {
+						px = 4,
+						rounded = 4,
+						bg = "$accent",
+						ui.text {
+							tostring(number),
+							literal = true,
+							text_size = "$font.size.xs",
+							line_height = "$font.line.xs",
+							weight = "$font.weight.semibold",
+							color = "$accent.text",
+						},
+					},
+				}
+				else nil,
 		},
 	}
 end

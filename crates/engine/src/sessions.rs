@@ -1469,12 +1469,13 @@ impl SessionsEngine {
                 bootstrap =
                     self.warm_fork_history(chat_id, harness_id, &request.prompt, &history_sent);
                 let delivered = bootstrap.as_deref().unwrap_or(&request.prompt);
+                let delivered = if harness_id == HarnessId::Opencode {
+                    delivered.to_owned()
+                } else {
+                    zeronium_proto::invocation::harness_prompt(delivered, harness_id)
+                };
                 let message = SteerMessage {
-                    prompt: if harness_id == HarnessId::Opencode {
-                        delivered.to_owned()
-                    } else {
-                        zeronium_proto::invocation::harness_prompt(delivered, harness_id)
-                    },
+                    prompt: crate::uploads::describe_attachments(&delivered),
                     message_id: Some(user_id.clone()),
                     attachments: request.attachments.clone(),
                     config: reconfigure.then(|| Box::new(request.clone())),
@@ -2042,12 +2043,13 @@ impl SessionsEngine {
             request.attachments = attachments.clone();
             Box::new(request)
         });
+        let wire_prompt = if harness_id == HarnessId::Opencode {
+            delivered.to_owned()
+        } else {
+            zeronium_proto::invocation::harness_prompt(delivered, harness_id)
+        };
         let message = SteerMessage {
-            prompt: if harness_id == HarnessId::Opencode {
-                delivered.to_owned()
-            } else {
-                zeronium_proto::invocation::harness_prompt(delivered, harness_id)
-            },
+            prompt: crate::uploads::describe_attachments(&wire_prompt),
             message_id: Some(user_id.clone()),
             attachments,
             config: None,
@@ -6256,6 +6258,7 @@ async fn drive_run(
                     wire_request.prompt =
                         zeronium_proto::invocation::harness_prompt(&wire_request.prompt, harness_id);
                 }
+                wire_request.prompt = crate::uploads::describe_attachments(&wire_request.prompt);
                 wire_request.env.insert(
                     zeronium_proto::ORIGIN_ENV.into(),
                     zeronium_proto::chat_origin(&chat_id),
