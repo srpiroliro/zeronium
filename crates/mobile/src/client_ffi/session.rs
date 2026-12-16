@@ -172,6 +172,58 @@ pub struct UserInputQuestion {
     pub multi_select: bool,
     pub prefill: Option<String>,
     pub multiline: bool,
+    /// A `request_secret` card: show masked fields and answer with
+    /// `CoreClient.answer_secret_request`, never `respond_input`.
+    pub secret: Option<SecretRequest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SecretRequest {
+    pub label: String,
+    pub reason: String,
+    pub url: Option<String>,
+    pub fields: Vec<SecretField>,
+    pub lifetime: SecretLifetime,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SecretField {
+    pub name: String,
+    pub label: String,
+    pub placeholder: Option<String>,
+    pub visible: bool,
+    pub optional: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SecretLifetime {
+    Temporary,
+    Forever,
+}
+
+impl From<&zeronium_proto::SecretRequest> for SecretRequest {
+    fn from(s: &zeronium_proto::SecretRequest) -> Self {
+        Self {
+            label: s.label.clone(),
+            reason: s.reason.clone(),
+            url: s.url.clone(),
+            fields: s
+                .fields
+                .iter()
+                .map(|f| SecretField {
+                    name: f.name.clone(),
+                    label: f.label.clone(),
+                    placeholder: f.placeholder.clone(),
+                    visible: f.visible,
+                    optional: f.optional,
+                })
+                .collect(),
+            lifetime: match s.lifetime {
+                zeronium_proto::SecretLifetime::Temporary => SecretLifetime::Temporary,
+                zeronium_proto::SecretLifetime::Forever => SecretLifetime::Forever,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -320,6 +372,7 @@ impl From<&zc::ComposerState> for ComposerState {
                     .questions
                     .iter()
                     .map(|q| UserInputQuestion {
+                        secret: q.secret.as_ref().map(Into::into),
                         id: q.id.clone(),
                         header: q.header.clone(),
                         question: q.question.clone(),

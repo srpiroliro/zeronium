@@ -14,7 +14,12 @@ struct DelegatedAsk: Equatable {
         questionId = q.id
         isApproval = input.isApproval
         let text = q.question.isEmpty ? q.header : q.question
-        if input.isApproval {
+        if let secret = q.secret {
+            // Typed only in the chat's own secret form, which sends it privately.
+            code = nil
+            words = "Needs a secret: \(secret.label). Open the chat to enter it."
+            options = []
+        } else if input.isApproval {
             code = Self.backticked(text)
             words = code == nil ? text : nil
             options = []

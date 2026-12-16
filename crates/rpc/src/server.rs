@@ -200,10 +200,11 @@ pub(crate) struct AgentGuard {
     pub(crate) pinned: bool,
 }
 
-const CALLING_CHAT_METHODS: [&str; 8] = [
+const CALLING_CHAT_METHODS: [&str; 9] = [
     crate::methods::PUBLISH_VISUAL,
     crate::methods::PUBLISH_IMAGE,
     crate::methods::ASK_USER,
+    crate::methods::REQUEST_SECRET,
     crate::methods::AWAIT_BACKGROUND,
     crate::methods::REGISTER_DELEGATED_TASK,
     crate::methods::UPDATE_DELEGATED_TASK,

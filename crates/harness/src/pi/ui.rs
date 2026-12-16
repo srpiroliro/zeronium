@@ -36,6 +36,7 @@ impl Dialogs {
         let title = string(frame, "title");
         let message = string(frame, "message");
         let question = UserInputQuestion {
+            secret: None,
             note: None,
             id: uuid::Uuid::new_v4().to_string(),
             header: "Pi".into(),

@@ -1,4 +1,5 @@
 local Button = require("@self/button")
+local links = require("@self/links")
 local Icon = require("@self/icon")
 local control = require("@self/control")
 local FadeText = require("@self/fade_text")
@@ -154,6 +155,9 @@ export type Props = {
 	on_back: (() -> ())?,
 	on_close_question: (() -> ())?,
 	approval: State<ask.Approval?>?,
+	secret: State<ask.Secret?>?,
+	on_save_secret: ((values: { [string]: string }, done: (err: string?) -> ()) -> ())?,
+	on_decline_secret: (() -> ())?,
 	on_approve: ((scope: "once" | "always") -> ())?,
 	on_deny: (() -> ())?,
 	can_always: (boolean | () -> boolean)?,
@@ -962,8 +966,11 @@ return ui.component(function(props: Props): Node
 	local function approval(): ask.Approval?
 		return if props.approval then props.approval:get() else nil
 	end
+	local function secret(): ask.Secret?
+		return if props.secret then props.secret:get() else nil
+	end
 	local function asking(): boolean
-		return question() ~= nil or approval() ~= nil
+		return question() ~= nil or approval() ~= nil or secret() ~= nil
 	end
 	local function has_cargo(): boolean
 		return props.cargo ~= nil and #props.cargo:get() > 0
@@ -1724,10 +1731,20 @@ return ui.component(function(props: Props): Node
 				return `question:{q.text}:{q.page or 1}:{if q.multi then 1 else 0}`
 			elseif approval() then
 				return "approval"
+			elseif secret() then
+				return `secret:{(secret() :: ask.Secret).label}`
 			end
 			return nil
 		end, function(key: string): Node
 			local kind = string.match(key, "^(%a+)")
+			if kind == "secret" then
+				return ask.Secret {
+					secret = secret() :: ask.Secret,
+					on_save = props.on_save_secret,
+					on_decline = props.on_decline_secret,
+					on_open_url = links.open,
+				}
+			end
 			if kind == "question" then
 				local q = question() :: ask.Question
 				return ask.Question {
@@ -1768,6 +1785,8 @@ return ui.component(function(props: Props): Node
 			return locale.s("ds.composer.placeholder.answer")
 		elseif approval() then
 			return locale.s("ds.composer.placeholder.instead")
+		elseif secret() then
+			return locale.s("ds.composer.placeholder.secret")
 		end
 		local own = props.placeholder :: any
 		if own == nil then

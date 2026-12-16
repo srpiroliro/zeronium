@@ -1018,6 +1018,12 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     
     func addPeerRouteJson(deviceId: String, addr: String, port: UInt16?) throws  -> String
     
+    /**
+     * Answers a `request_secret` card (`UserInputQuestion.secret`): the values go straight
+     * to the chat's device, never through the chat. Decline with `respond_input` and no answers.
+     */
+    func answerSecretRequest(chatId: String, requestId: String, values: [String: String]) async throws 
+    
     func archiveSession(chatId: String) throws 
     
     func archivedSessions()  -> [SessionRow]
@@ -1278,6 +1284,26 @@ open func addPeerRouteJson(deviceId: String, addr: String, port: UInt16?)throws 
         FfiConverterOptionUInt16.lower(port),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * Answers a `request_secret` card (`UserInputQuestion.secret`): the values go straight
+     * to the chat's device, never through the chat. Decline with `respond_input` and no answers.
+     */
+open func answerSecretRequest(chatId: String, requestId: String, values: [String: String])async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeronium_mobile_fn_method_coreclient_answer_secret_request(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(chatId),FfiConverterString.lower(requestId),FfiConverterDictionaryStringString.lower(values)
+                )
+            },
+            pollFunc: ffi_zeronium_mobile_rust_future_poll_void,
+            completeFunc: ffi_zeronium_mobile_rust_future_complete_void,
+            freeFunc: ffi_zeronium_mobile_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
 }
     
 open func archiveSession(chatId: String)throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
@@ -9556,6 +9582,138 @@ public func FfiConverterTypeSearchHit_lower(_ value: SearchHit) -> RustBuffer {
 }
 
 
+public struct SecretField: Equatable, Hashable {
+    public var name: String
+    public var label: String
+    public var placeholder: String?
+    public var visible: Bool
+    public var optional: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, label: String, placeholder: String?, visible: Bool, optional: Bool) {
+        self.name = name
+        self.label = label
+        self.placeholder = placeholder
+        self.visible = visible
+        self.optional = optional
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SecretField: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSecretField: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SecretField {
+        return
+            try SecretField(
+                name: FfiConverterString.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                placeholder: FfiConverterOptionString.read(from: &buf), 
+                visible: FfiConverterBool.read(from: &buf), 
+                optional: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SecretField, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterOptionString.write(value.placeholder, into: &buf)
+        FfiConverterBool.write(value.visible, into: &buf)
+        FfiConverterBool.write(value.optional, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSecretField_lift(_ buf: RustBuffer) throws -> SecretField {
+    return try FfiConverterTypeSecretField.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSecretField_lower(_ value: SecretField) -> RustBuffer {
+    return FfiConverterTypeSecretField.lower(value)
+}
+
+
+public struct SecretRequest: Equatable, Hashable {
+    public var label: String
+    public var reason: String
+    public var url: String?
+    public var fields: [SecretField]
+    public var lifetime: SecretLifetime
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(label: String, reason: String, url: String?, fields: [SecretField], lifetime: SecretLifetime) {
+        self.label = label
+        self.reason = reason
+        self.url = url
+        self.fields = fields
+        self.lifetime = lifetime
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SecretRequest: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSecretRequest: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SecretRequest {
+        return
+            try SecretRequest(
+                label: FfiConverterString.read(from: &buf), 
+                reason: FfiConverterString.read(from: &buf), 
+                url: FfiConverterOptionString.read(from: &buf), 
+                fields: FfiConverterSequenceTypeSecretField.read(from: &buf), 
+                lifetime: FfiConverterTypeSecretLifetime.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SecretRequest, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterString.write(value.reason, into: &buf)
+        FfiConverterOptionString.write(value.url, into: &buf)
+        FfiConverterSequenceTypeSecretField.write(value.fields, into: &buf)
+        FfiConverterTypeSecretLifetime.write(value.lifetime, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSecretRequest_lift(_ buf: RustBuffer) throws -> SecretRequest {
+    return try FfiConverterTypeSecretRequest.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSecretRequest_lower(_ value: SecretRequest) -> RustBuffer {
+    return FfiConverterTypeSecretRequest.lower(value)
+}
+
+
 public struct SectionView: Equatable, Hashable {
     public var id: String
     public var name: String
@@ -10932,10 +11090,19 @@ public struct UserInputQuestion: Equatable, Hashable {
     public var multiSelect: Bool
     public var prefill: String?
     public var multiline: Bool
+    /**
+     * A `request_secret` card: show masked fields and answer with
+     * `CoreClient.answer_secret_request`, never `respond_input`.
+     */
+    public var secret: SecretRequest?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, header: String, question: String, options: [String], multiSelect: Bool, prefill: String?, multiline: Bool) {
+    public init(id: String, header: String, question: String, options: [String], multiSelect: Bool, prefill: String?, multiline: Bool, 
+        /**
+         * A `request_secret` card: show masked fields and answer with
+         * `CoreClient.answer_secret_request`, never `respond_input`.
+         */secret: SecretRequest?) {
         self.id = id
         self.header = header
         self.question = question
@@ -10943,6 +11110,7 @@ public struct UserInputQuestion: Equatable, Hashable {
         self.multiSelect = multiSelect
         self.prefill = prefill
         self.multiline = multiline
+        self.secret = secret
     }
 
     
@@ -10967,7 +11135,8 @@ public struct FfiConverterTypeUserInputQuestion: FfiConverterRustBuffer {
                 options: FfiConverterSequenceString.read(from: &buf), 
                 multiSelect: FfiConverterBool.read(from: &buf), 
                 prefill: FfiConverterOptionString.read(from: &buf), 
-                multiline: FfiConverterBool.read(from: &buf)
+                multiline: FfiConverterBool.read(from: &buf), 
+                secret: FfiConverterOptionTypeSecretRequest.read(from: &buf)
         )
     }
 
@@ -10979,6 +11148,7 @@ public struct FfiConverterTypeUserInputQuestion: FfiConverterRustBuffer {
         FfiConverterBool.write(value.multiSelect, into: &buf)
         FfiConverterOptionString.write(value.prefill, into: &buf)
         FfiConverterBool.write(value.multiline, into: &buf)
+        FfiConverterOptionTypeSecretRequest.write(value.secret, into: &buf)
     }
 }
 
@@ -14288,6 +14458,72 @@ public func FfiConverterTypeSearchField_lower(_ value: SearchField) -> RustBuffe
 
 
 
+public enum SecretLifetime: Equatable, Hashable {
+    
+    case temporary
+    case forever
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SecretLifetime: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSecretLifetime: FfiConverterRustBuffer {
+    typealias SwiftType = SecretLifetime
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SecretLifetime {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .temporary
+        
+        case 2: return .forever
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SecretLifetime, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .temporary:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .forever:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSecretLifetime_lift(_ buf: RustBuffer) throws -> SecretLifetime {
+    return try FfiConverterTypeSecretLifetime.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSecretLifetime_lower(_ value: SecretLifetime) -> RustBuffer {
+    return FfiConverterTypeSecretLifetime.lower(value)
+}
+
+
+
+
 public enum SendOutcome: Equatable, Hashable {
     
     case started(messageId: String
@@ -16905,6 +17141,30 @@ fileprivate struct FfiConverterOptionTypeRowPlacement: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeSecretRequest: FfiConverterRustBuffer {
+    typealias SwiftType = SecretRequest?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeSecretRequest.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeSecretRequest.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeSessionRow: FfiConverterRustBuffer {
     typealias SwiftType = SessionRow?
 
@@ -17870,6 +18130,31 @@ fileprivate struct FfiConverterSequenceTypeSearchHit: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeSecretField: FfiConverterRustBuffer {
+    typealias SwiftType = [SecretField]
+
+    public static func write(_ value: [SecretField], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSecretField.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SecretField] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SecretField]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSecretField.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeSectionView: FfiConverterRustBuffer {
     typealias SwiftType = [SectionView]
 
@@ -18606,6 +18891,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeronium_mobile_checksum_method_coreclient_add_peer_route_json() != 38949) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeronium_mobile_checksum_method_coreclient_answer_secret_request() != 53161) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeronium_mobile_checksum_method_coreclient_archive_session() != 55779) {

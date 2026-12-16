@@ -566,7 +566,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		return `{chat}|{name}|{if edit then edit.item else ""}`
 	end, function(): boolean
 		local current = session:get()
-		return asks.question:get() ~= nil or asks.approval:get() ~= nil
+		return asks.question:get() ~= nil or asks.approval:get() ~= nil or asks.secret:get() ~= nil
 			or (current ~= nil and (current.state == "missing" or current.state == "offline"))
 			or (focused ~= nil and not focused())
 	end, name)
@@ -776,6 +776,9 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		on_close_question = asks.on_close_question,
 		on_back = asks.on_back,
 		approval = asks.approval,
+		secret = asks.secret,
+		on_save_secret = asks.on_save_secret,
+		on_decline_secret = asks.on_decline_secret,
 		can_always = asks.can_always,
 		on_approve = asks.on_approve,
 		on_deny = asks.on_deny,

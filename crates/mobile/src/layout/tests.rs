@@ -317,6 +317,7 @@ fn transcript_one(text: &str) -> TranscriptInput {
 #[test]
 fn question_chip_reads_what_was_answered() {
     let question = |id: &str, header: &str| zeronium_proto::UserInputQuestion {
+        secret: None,
         note: None,
         id: id.into(),
         header: header.into(),

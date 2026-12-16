@@ -673,6 +673,32 @@ struct AskUserParams {
     questions: Vec<zeronium_proto::UserInputQuestion>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RequestSecretParams {
+    chat_id: String,
+    #[serde(flatten)]
+    request: zeronium_proto::SecretRequest,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AnswerSecretParams {
+    chat_id: String,
+    request_id: String,
+    values: std::collections::BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for AnswerSecretParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AnswerSecretParams")
+            .field("chat_id", &self.chat_id)
+            .field("request_id", &self.request_id)
+            .field("fields", &self.values.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
 fn no_turn_for_visual() -> RpcError {
     no_turn_for("show_visual")
 }
@@ -2101,6 +2127,7 @@ fn forwardable(method: &str) -> bool {
     matches!(
         method,
         methods::FORK_SIDE_CHAT
+            | methods::ANSWER_SECRET_REQUEST
             | methods::LIST_HARNESSES
             | methods::LIST_ACP_REGISTRY
             | methods::ADD_ACP_AGENT
@@ -5438,6 +5465,8 @@ impl RpcService for EngineRpc {
                         .map(|s| s.chars().take(4000).collect::<String>())
                         .filter(|s| !s.is_empty());
                     q.note = None;
+                    // Only `request_secret` makes a secret card, so its values reach files.
+                    q.secret = None;
                     questions.push(q);
                 }
                 let rx = self
@@ -5469,6 +5498,62 @@ impl RpcService for EngineRpc {
                     "answered": !dismissed,
                     "dismissed": dismissed,
                     "answers": mapped,
+                }))
+            }
+            methods::REQUEST_SECRET => {
+                let p: RequestSecretParams = parse_params(params)?;
+                let files = self
+                    .sessions
+                    .secret_files()
+                    .cloned()
+                    .ok_or_else(|| RpcError::Failed("Secrets aren't available on this device".into()))?;
+                let request = crate::secret_requests::checked_request(p.request).map_err(RpcError::BadParams)?;
+                let (request_id, rx) = self
+                    .sessions
+                    .request_secret(&p.chat_id, crate::secret_requests::question(&request))
+                    .ok_or_else(|| no_turn_for("request_secret"))?;
+                let unclaimed = crate::secret_requests::Unclaimed {
+                    files: files.clone(),
+                    request_id: request_id.clone(),
+                };
+                let outcome = match rx.await {
+                    Err(_) => crate::secret_requests::Outcome::Cancelled,
+                    Ok(answers) => {
+                        let saved = answers.iter().any(|a| a.labels == [zeronium_proto::SECRET_SAVED_LABEL]);
+                        match files.take(&request_id) {
+                            Some(paths) if saved => crate::secret_requests::Outcome::Saved(paths),
+                            _ if answers.is_empty() => crate::secret_requests::Outcome::Cancelled,
+                            _ => crate::secret_requests::Outcome::Declined,
+                        }
+                    }
+                };
+                drop(unclaimed);
+                RpcReply::value(&crate::secret_requests::reply(&request, outcome))
+            }
+            methods::ANSWER_SECRET_REQUEST => {
+                if matches!(zeronium_rpc::caller(), zeronium_rpc::Caller::Agent { .. }) {
+                    return Err(RpcError::Failed("Only the person answers a secret request".into()));
+                }
+                let p: AnswerSecretParams = parse_params(params)?;
+                let files = self
+                    .sessions
+                    .secret_files()
+                    .cloned()
+                    .ok_or_else(|| RpcError::Failed("Secrets aren't available on this device".into()))?;
+                let request = self
+                    .sessions
+                    .pending_secret(&p.chat_id, &p.request_id)
+                    .ok_or_else(|| RpcError::Failed("This secret request has already ended.".into()))?;
+                let saved = files.save(&p.request_id, &request, &p.values).map_err(RpcError::Failed)?;
+                if !self.sessions.resolve_secret(&p.chat_id, &p.request_id) {
+                    files.discard(&p.request_id);
+                    return Err(RpcError::Failed(
+                        "This secret request ended before it was saved.".into(),
+                    ));
+                }
+                RpcReply::value(&serde_json::json!({
+                    "saved": true,
+                    "fields": saved.keys().collect::<Vec<_>>(),
                 }))
             }
             methods::FETCH_TOOL_BLOB => {

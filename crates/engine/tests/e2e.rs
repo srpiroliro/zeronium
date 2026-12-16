@@ -1648,6 +1648,7 @@ impl Harness for EchoAnswerHarness {
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<AgentEvent, HarnessError>>(16);
         tokio::spawn(async move {
             let answers = (controls.request_input)(vec![zeronium_proto::UserInputQuestion {
+                secret: None,
                 note: None,
                 id: "q1".into(),
                 header: "Pick".into(),
@@ -1780,6 +1781,7 @@ async fn closing_a_dead_runs_question_records_it_without_a_new_turn() {
                 id: "req-dead".into(),
                 request_id: "req-dead".into(),
                 questions: vec![zeronium_proto::UserInputQuestion {
+                    secret: None,
                     note: None,
                     id: "q1".into(),
                     header: "Pick".into(),
@@ -1951,6 +1953,7 @@ async fn wrong_id_respond_is_rejected_and_correct_answer_still_resumes() {
             let (tx, rx) = tokio::sync::mpsc::channel::<Result<AgentEvent, HarnessError>>(16);
             tokio::spawn(async move {
                 let answers = (controls.request_input)(vec![zeronium_proto::UserInputQuestion {
+                    secret: None,
                     note: None,
                     id: "q1".into(),
                     header: "Pick".into(),
@@ -2133,6 +2136,7 @@ async fn interrupt_unblocks_a_run_awaiting_input() {
                 let interrupt = controls.interrupt.clone();
                 tokio::spawn(async move {
                     let _ = (controls.request_input)(vec![zeronium_proto::UserInputQuestion {
+                        secret: None,
                         note: None,
                         id: "q1".into(),
                         header: "Pick".into(),
@@ -2272,6 +2276,7 @@ async fn harness_emitted_input_twin_is_dropped_and_answer_resumes() {
             let (tx, rx) = tokio::sync::mpsc::channel::<Result<AgentEvent, HarnessError>>(16);
             tokio::spawn(async move {
                 let question = zeronium_proto::UserInputQuestion {
+                    secret: None,
                     note: None,
                     id: "q1".into(),
                     header: "Pick".into(),
@@ -3753,6 +3758,165 @@ async fn ask_user_rpc_displays_question_and_returns_user_answers() {
             "labels": ["Cherry-pick just the fix"]
         }])
     );
+
+    tx.send(done(DoneStatus::Completed)).unwrap();
+    wait_for(|| !core.sessions.turn_in_flight(CHAT), "turn finishes").await;
+    core.shutdown().await;
+}
+
+fn pending_secret_card(core: &EngineCore) -> Option<(String, zeronium_proto::SecretRequest)> {
+    entries(core).iter().rev().find_map(|e| {
+        e.parts.iter().rev().find_map(|p| match p {
+            MessagePart::Input {
+                request_id,
+                resolved: false,
+                questions,
+                ..
+            } => zeronium_proto::secret_request(questions).map(|s| (request_id.clone(), s.clone())),
+            _ => None,
+        })
+    })
+}
+
+#[tokio::test]
+async fn request_secret_saves_values_to_files_and_never_into_the_chat() {
+    const VALUE: &str = "ghp_live_secret_value_123";
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let dir = tempfile::tempdir().unwrap();
+    let core = assemble(
+        dir.path(),
+        Arc::new(HoldsTurn {
+            events: std::sync::Mutex::new(Some(rx)),
+        }),
+    );
+    let client = Arc::new(zeronium_rpc::memory_client(core.rpc_service()));
+    core.sessions
+        .dispatch(CHAT, HarnessId::Mock, run_request("open the PR"), None)
+        .await
+        .unwrap();
+    tx.send(mock_script()[0].clone()).unwrap();
+    wait_for(|| core.sessions.turn_in_flight(CHAT), "turn starts").await;
+
+    let asking = client.clone();
+    let ask_task = tokio::spawn(async move {
+        asking
+            .call(
+                zeronium_rpc::methods::REQUEST_SECRET,
+                serde_json::json!({
+                    "chatId": CHAT,
+                    "label": "GitHub token",
+                    "reason": "To open the pull request",
+                    "url": "https://github.com/settings/tokens",
+                }),
+            )
+            .await
+    });
+    wait_for(|| pending_secret_card(&core).is_some(), "secret card shown").await;
+    let (request_id, card) = pending_secret_card(&core).unwrap();
+    assert_eq!(card.label, "GitHub token");
+    assert_eq!(card.fields.len(), 1);
+    assert_eq!(card.lifetime, zeronium_proto::SecretLifetime::Temporary);
+
+    let refused = client
+        .call(
+            zeronium_rpc::methods::ANSWER_SECRET_REQUEST,
+            serde_json::json!({ "chatId": CHAT, "requestId": request_id, "values": { "nope": VALUE } }),
+        )
+        .await;
+    assert!(refused.is_err(), "a field the card doesn't ask for is refused");
+
+    let answered = client
+        .call(
+            zeronium_rpc::methods::ANSWER_SECRET_REQUEST,
+            serde_json::json!({ "chatId": CHAT, "requestId": request_id, "values": { "value": VALUE } }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(answered["saved"], true);
+
+    let reply = ask_task.await.unwrap().unwrap();
+    assert_eq!(reply["status"], "saved");
+    let file = reply["file"].as_str().expect("one value comes back as `file`");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), VALUE);
+    assert!(!reply.to_string().contains(VALUE), "the agent never sees the value");
+    assert!(
+        !format!("{:?}", entries(&core)).contains(VALUE),
+        "the value never lands in the chat"
+    );
+    wait_for(|| pending_secret_card(&core).is_none(), "the card is resolved").await;
+
+    tx.send(done(DoneStatus::Completed)).unwrap();
+    wait_for(|| !core.sessions.turn_in_flight(CHAT), "turn finishes").await;
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_secret_typed_into_the_chat_is_declined_and_not_repeated() {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let dir = tempfile::tempdir().unwrap();
+    let core = assemble(
+        dir.path(),
+        Arc::new(HoldsTurn {
+            events: std::sync::Mutex::new(Some(rx)),
+        }),
+    );
+    let client = Arc::new(zeronium_rpc::memory_client(core.rpc_service()));
+    core.sessions
+        .dispatch(CHAT, HarnessId::Mock, run_request("deploy"), None)
+        .await
+        .unwrap();
+    tx.send(mock_script()[0].clone()).unwrap();
+    wait_for(|| core.sessions.turn_in_flight(CHAT), "turn starts").await;
+
+    let asking = client.clone();
+    let ask_task = tokio::spawn(async move {
+        asking
+            .call(
+                zeronium_rpc::methods::REQUEST_SECRET,
+                serde_json::json!({
+                    "chatId": CHAT,
+                    "label": "Deploy login",
+                    "reason": "To push the release",
+                    "lifetime": "forever",
+                    "fields": [
+                        { "name": "user", "label": "Username", "visible": true },
+                        { "name": "password", "label": "Password" }
+                    ],
+                }),
+            )
+            .await
+    });
+    wait_for(|| pending_secret_card(&core).is_some(), "secret card shown").await;
+    let (request_id, _) = pending_secret_card(&core).unwrap();
+
+    // An older app shows only the fallback question, and someone types the secret there.
+    let handle = core.doc_host.open(CHAT).unwrap();
+    queue_as_viewer(
+        handle.doc(),
+        "cmd-secret-typed",
+        SessionCommandPayload::RespondInput {
+            request_id,
+            answers: vec![zeronium_proto::UserInputAnswer {
+                question_id: "secret".into(),
+                labels: vec!["typed-in-the-old-app".into()],
+            }],
+        },
+    );
+    let reply = ask_task.await.unwrap().unwrap();
+    assert_eq!(reply["status"], "declined");
+    assert!(!reply.to_string().contains("typed-in-the-old-app"));
+    let resolution = || {
+        entries(&core)
+            .iter()
+            .flat_map(|e| e.parts.clone())
+            .find_map(|p| match p {
+                MessagePart::Input { resolved: true, answers, .. } => answers,
+                _ => None,
+            })
+    };
+    wait_for(|| resolution().is_some(), "the card is resolved").await;
+    let resolved = resolution().unwrap();
+    assert_eq!(resolved[0].labels, vec![zeronium_proto::SECRET_DECLINED_LABEL.to_owned()]);
 
     tx.send(done(DoneStatus::Completed)).unwrap();
     wait_for(|| !core.sessions.turn_in_flight(CHAT), "turn finishes").await;

@@ -79,6 +79,7 @@ async fn play(
     }
     if prompt.starts_with("ask") || prompt.starts_with("approve") {
         let question = UserInputQuestion {
+            secret: None,
             id: "q1".into(),
             header: if prompt.starts_with("approve") { "Approve command".into() } else { "Branch".into() },
             question: "Which branch?".into(),

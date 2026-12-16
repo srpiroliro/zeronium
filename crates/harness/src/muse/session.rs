@@ -800,6 +800,7 @@ impl Runner {
                     descriptions.clear();
                 }
                 UserInputQuestion {
+                    secret: None,
                     note: None,
                     id: string(q, "id").into(),
                     header: string(q, "header").into(),
@@ -982,6 +983,7 @@ mod tests {
 
     fn question(multi: bool) -> UserInputQuestion {
         UserInputQuestion {
+            secret: None,
             note: None,
             id: "q".into(),
             header: "h".into(),

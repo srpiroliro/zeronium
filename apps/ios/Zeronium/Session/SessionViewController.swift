@@ -141,6 +141,11 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             guard let self, let id = self.shown.questions?.requestId else { return }
             self.source.answer(requestId: id, answers: answers)
         }
+        questions.onSecret = { [weak self] values in
+            guard let self, let id = self.shown.questions?.requestId else { throw SecretUnsupported() }
+            try await self.source.answerSecret(requestId: id, values: values)
+        }
+        questions.onOpenURL = { UIApplication.shared.open($0) }
         questions.onHeightChange = { [weak self] in self?.view.setNeedsLayout() }
         queue.onAction = { [weak self] id, action in
             guard let self else { return }
@@ -742,8 +747,29 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         }
     }
 
+    #if DEBUG
+    /// `-secret-preview`: shows a fixed request_secret card, for screenshots.
+    static let secretPreview = SessionChrome.Question(
+        id: "secret", header: "Secret: Deploy login", text: "", options: ["Decline"], multiSelect: false,
+        secret: SessionChrome.Secret(
+            label: "Deploy login",
+            reason: "To push the release to the staging server.",
+            url: URL(string: "https://example.com/settings/tokens"),
+            fields: [
+                .init(name: "user", label: "Username", placeholder: "you@example.com", visible: true),
+                .init(name: "password", label: "Password"),
+                .init(name: "otp", label: "One-time code", optional: true),
+            ],
+            host: "empire"
+        )
+    )
+    #endif
+
     private func render(animated: Bool) {
-        let c = source.chrome
+        var c = source.chrome
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-secret-preview") { c.questions = ("secret-preview", [Self.secretPreview]) }
+        #endif
         let old = shown
         shown = c
         if c.title != old.title || c.subtitle != old.subtitle || navigationItem.title == nil {

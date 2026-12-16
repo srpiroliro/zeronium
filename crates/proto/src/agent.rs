@@ -942,6 +942,67 @@ pub struct UserInputQuestion {
     pub multiline: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Set on a `request_secret` card. Apps that know it show masked inputs and send the
+    /// values straight to the chat's device (`AnswerSecretRequest`), never through the chat.
+    /// Older apps ignore it and see only `question` and its "Decline" option.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<SecretRequest>,
+}
+
+/// What an agent asked for with `request_secret`. Holds no value: values go to owner-only
+/// files on the chat's device and the agent gets their paths.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretRequest {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub fields: Vec<SecretField>,
+    #[serde(default)]
+    pub lifetime: SecretLifetime,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretField {
+    pub name: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
+    /// Shows the typed value, e.g. an email or a username.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub visible: bool,
+    /// May be left empty; then it has no file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
+}
+
+/// How long a saved secret's file stays on the device.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SecretLifetime {
+    /// Deleted 24 hours after it was saved.
+    #[default]
+    Temporary,
+    /// Kept until the person deletes it.
+    Forever,
+}
+
+impl SecretLifetime {
+    pub const TEMPORARY_MS: i64 = 24 * 60 * 60 * 1000;
+}
+
+/// The answer label a secret card resolves with once its values are saved.
+pub const SECRET_SAVED_LABEL: &str = "Saved";
+/// The answer label a secret card resolves with when it ends without values.
+pub const SECRET_DECLINED_LABEL: &str = "Decline";
+
+pub fn secret_request(questions: &[UserInputQuestion]) -> Option<&SecretRequest> {
+    questions.iter().find_map(|q| q.secret.as_ref())
 }
 
 pub fn is_approval(questions: &[UserInputQuestion]) -> bool {

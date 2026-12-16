@@ -2803,6 +2803,7 @@ fn user_input_questions(params: &Value) -> Vec<(String, UserInputQuestion)> {
                 descriptions.clear();
             }
             let question = UserInputQuestion {
+                secret: None,
                 note: None,
                 id: new_message_id(),
                 header: {
