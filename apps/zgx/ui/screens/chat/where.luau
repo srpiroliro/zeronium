@@ -126,8 +126,8 @@ function M.bind(c: Choices)
 		local chosen = c.project:get()
 		local list = on_device(c.device:get())
 		for _, p in list do
-			local l = route.look(p.id) or { hue = route.hue(p.id) }
-			table.insert(out, { value = p.id, label = p.name, hue = l.hue, src = l.src, emoji = l.emoji, project = p.id, plain = not p.git or nil })
+			local l = route.look(p.id) or { hue = route.hue(p.id), seed = route.seed(p.id) }
+			table.insert(out, { value = p.id, label = p.name, hue = l.hue, seed = l.seed, src = l.src, emoji = l.emoji, project = p.id, plain = not p.git or nil })
 		end
 		if chosen and chosen ~= M.NO_PROJECT then
 			local found = false

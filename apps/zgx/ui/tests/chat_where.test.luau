@@ -288,6 +288,17 @@ test("with no project it asks what to work on, and a project picked from the lin
 	expect(chip(app)).to_be("main")
 end)
 
+test("the project's menu, and the project heading the page, wear each project's icon as the sidebar does", function()
+	local app = mount("chat_fixture.luau")
+	home(app)
+	rested(app)
+	expect(app:count("#composer-pick-project-lead >> .project-icon")).to_be(1)
+	app:click('#chat-headline >> role:button "Project"')
+	settle(app)
+	expect(app:count("role:option")).to_be(3)
+	expect(app:count("role:option >> .project-icon")).to_be(3)
+end)
+
 test("short of room over the composer, the place goes back into its toolbar", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(960, 300)
