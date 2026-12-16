@@ -624,6 +624,11 @@
         "new": "新建项目",
         "none": "无项目"
       },
+      "headline": {
+        "build_in": "我们要在 {project} 中构建什么？",
+        "work_on": "我们要做些什么？",
+        "pick_project": "选择项目"
+      },
       "device": {
         "label": "设备",
         "search": "搜索设备…",

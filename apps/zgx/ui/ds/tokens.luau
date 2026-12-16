@@ -124,6 +124,8 @@ function M.setup()
 				option = { h = 36, key = 20, ring = "{accent}" },
 				token = { trigger = "{text.tertiary}", file = "{text.primary}", action = "{accent}", weight = 500 },
 				voice = { h = 28, ink = "{accent}", bg = "{zeronium.secondary.bg}" },
+				-- A new chat's headline over the composer: the question, the line under it, and its room to the composer.
+				headline = { size = 28, line = 36, gap = 6, below = 20 },
 			},
 			glyph = { stroke = 1.1667 },
 			code = { wash = "{zeronium.secondary.bg}" },

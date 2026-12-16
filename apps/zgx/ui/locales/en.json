@@ -624,6 +624,11 @@
         "new": "New project",
         "none": "No project"
       },
+      "headline": {
+        "build_in": "What should we build in {project}?",
+        "work_on": "What should we work on?",
+        "pick_project": "Pick a project"
+      },
       "device": {
         "label": "Device",
         "search": "Search devices…",
