@@ -12,6 +12,11 @@ Zeronium dev commands (add -h to any for details; -d/--debug = debug build, defa
   zengine          run the dev engine in the foreground with live logs
   zstop            stop the dev engine started from this checkout
   zreset           stop the dev engine and wipe its data (~/.zeronium-staging)
+  zinstall         build + install the headless engine (~/.local/lib/zeronium)
+                   and restart the zeronium.service user unit
+                   --pull         git pull --ff-only first
+                   --no-restart   install only
+                   --rollback     swap back to the previous binary
   zcheck           cargo check both workspaces (--clippy for clippy)
   ztest [suite]    CI test suites: all | zgx | engine | harness | sync | preview
   zhelp            this list
