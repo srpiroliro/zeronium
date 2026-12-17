@@ -80,7 +80,8 @@ M.places = ui.computed(function(): Places
 	return M.now:get().places
 end)
 M.profiles = ui.computed(function(): { Profile }
-	return M.now:get().places.profiles or {}
+	local places = M.now:get().places
+	return if places then places.profiles or {} else {}
 end)
 M.here = ui.computed(function(): string?
 	return M.now:get().here
@@ -220,8 +221,9 @@ export type ProfileChange = {
 -- A profile's change, shown at once; the engine keeps it and shares it with the other devices.
 function M.change_profile(change: ProfileChange)
 	local now = M.now:peek()
+	local was: Places = now.places or { pinned = {}, sections = {} }
 	local list: { Profile } = {}
-	for _, p in now.places.profiles or {} do
+	for _, p in was.profiles or {} do
 		table.insert(list, { id = p.id, name = p.name, projects = table.clone(p.projects) })
 	end
 	local at: number? = nil
@@ -250,7 +252,7 @@ function M.change_profile(change: ProfileChange)
 			end
 		end
 	end
-	local places = table.clone(now.places)
+	local places = table.clone(was)
 	places.profiles = list
 	local next = table.clone(now)
 	next.places = places
