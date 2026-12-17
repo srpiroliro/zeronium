@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# zinstall [--pull] [--no-restart] [--rollback]  — build and install the headless engine.
+#   Builds `zeronium` (release), swaps it into $ZERONIUM_INSTALL_DIR (default
+#   ~/.local/lib/zeronium) and restarts the `zeronium.service` user unit. The
+#   previous binary is kept as zeronium.prev; --rollback swaps it back.
+source "$(dirname "$(readlink -f "$0")")/_lib.sh"
+
+INSTALL_DIR="${ZERONIUM_INSTALL_DIR:-$HOME/.local/lib/zeronium}"
+BIN="$INSTALL_DIR/zeronium"
+UNIT=zeronium.service
+
+pull=0 restart=1 rollback=0
+for arg in "$@"; do
+  case "$arg" in
+    --pull) pull=1 ;;
+    --no-restart) restart=0 ;;
+    --rollback) rollback=1 ;;
+    -h | --help) sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) die "unknown argument: $arg (try zinstall --help)" ;;
+  esac
+done
+
+version_of() { [ -x "$1" ] && "$1" --version 2>/dev/null | awk '{print $NF}' || echo none; }
+
+# Atomic swap: write next to the target, then rename. A running engine keeps the
+# old inode, so this is safe while the service is up.
+swap_in() {
+  local src="$1" tmp="$INSTALL_DIR/.zeronium.new"
+  mkdir -p "$INSTALL_DIR"
+  install -m755 "$src" "$tmp"
+  [ -x "$BIN" ] && cp -p "$BIN" "$INSTALL_DIR/zeronium.prev"
+  mv -f "$tmp" "$BIN"
+}
+
+restart_service() {
+  [ "$restart" = 1 ] || { say "skipping restart (--no-restart)"; return 0; }
+  if ! systemctl --user cat "$UNIT" >/dev/null 2>&1; then
+    warn "no $UNIT user unit yet; installed the binary only"
+    return 0
+  fi
+  say "restarting $UNIT"
+  systemctl --user restart "$UNIT"
+  sleep 2
+  if systemctl --user is-active --quiet "$UNIT"; then
+    say "$UNIT is running ($(version_of "$BIN"))"
+  else
+    systemctl --user --no-pager status "$UNIT" || true
+    die "$UNIT failed to start; roll back with: zinstall --rollback"
+  fi
+}
+
+old="$(version_of "$BIN")"
+
+if [ "$rollback" = 1 ]; then
+  prev="$INSTALL_DIR/zeronium.prev"
+  [ -x "$prev" ] || die "nothing to roll back to ($prev missing)"
+  say "rolling back $old -> $(version_of "$prev")"
+  cur="$(mktemp)"
+  cp -p "$BIN" "$cur"
+  swap_in "$prev"          # leaves the version we just replaced as zeronium.prev
+  cp -p "$cur" "$INSTALL_DIR/zeronium.prev"
+  rm -f "$cur"
+  restart_service
+  exit 0
+fi
+
+if [ "$pull" = 1 ]; then
+  say "pulling latest changes"
+  git -C "$ROOT" pull --ff-only
+fi
+
+say "building zeronium (release)"
+(cd "$ROOT" && cargo build --release -p zeronium --bin zeronium)
+
+new_bin="$ROOT/target/release/zeronium"
+swap_in "$new_bin"
+say "installed $BIN: $old -> $(version_of "$BIN") ($(git -C "$ROOT" rev-parse --short HEAD))"
+restart_service
