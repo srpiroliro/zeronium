@@ -301,14 +301,11 @@ async fn nearby(client: &zeronium_rpc::RpcClient) -> anyhow::Result<Vec<serde_js
         .subscribe(methods::WATCH_NEARBY_PEERS, serde_json::json!({}))
         .await
         .map_err(|e| anyhow::anyhow!("WatchNearbyPeers failed: {e}"))?;
-    // Answers come back over a second or two: keep the newest list until it's quiet.
+    // Answers come back over a second or two: keep the newest list seen in 3 s.
     let mut latest = Vec::new();
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
-    loop {
-        match tokio::time::timeout_at(deadline, rx.recv()).await {
-            Ok(Some(list)) => latest = list.as_array().cloned().unwrap_or_default(),
-            Ok(None) | Err(_) => break,
-        }
+    while let Ok(Some(list)) = tokio::time::timeout_at(deadline, rx.recv()).await {
+        latest = list.as_array().cloned().unwrap_or_default();
     }
     Ok(latest)
 }
