@@ -2729,6 +2729,7 @@
         "name": "Name",
         "name_placeholder": "Work, Clients, Side projects…",
         "need_name": "Give the profile a name.",
+        "outdated": "Zeronium on this computer needs an update to save profiles. Update it, then save again.",
         "projects": "{n, plural, =0 {Projects} one {Projects · # chosen} other {Projects · # chosen}}",
         "search": "Search projects…",
         "all_shown": "{n, plural, one {The # project shown} other {All # projects shown}}",

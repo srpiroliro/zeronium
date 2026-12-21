@@ -2729,6 +2729,7 @@
         "name": "名称",
         "name_placeholder": "工作、客户、个人项目…",
         "need_name": "请为配置命名。",
+        "outdated": "这台电脑上的 Zeronium 需要更新才能保存配置。更新后再保存。",
         "projects": "{n, plural, =0 {项目} other {项目 · 已选 # 个}}",
         "search": "搜索项目…",
         "all_shown": "{n, plural, other {显示的全部 # 个项目}}",
