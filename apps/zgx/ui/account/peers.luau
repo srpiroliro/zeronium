@@ -157,6 +157,11 @@ function M.retry(device_id: string)
 	return ui.call("peers.retry", { device_id = device_id })
 end
 
+-- Names a paired device on this computer only (`name` blank or nil: back to its own name).
+function M.rename(device_id: string, name: string?)
+	return ui.call("peers.rename", { device_id = device_id, name = name })
+end
+
 local function rejected_promise(message: string): any
 	return {
 		after = function(_self: any, _on_ok: ((any) -> ())?, on_err: ((any) -> ())?)

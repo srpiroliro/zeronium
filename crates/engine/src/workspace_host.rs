@@ -288,6 +288,10 @@ impl WorkspaceHost {
         self.read(|doc| doc.export_rows_all_with_seq(known_digest))
     }
 
+    pub fn export_rows_ahead_of(&self, ops: &[zeronium_doc::RowOp]) -> Vec<zeronium_doc::RowOp> {
+        self.read(|doc| doc.export_rows_ahead_of(ops))
+    }
+
     pub fn export_rows_since(
         &self,
         since_seq: u64,

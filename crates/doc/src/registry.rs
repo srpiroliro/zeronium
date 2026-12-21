@@ -587,6 +587,38 @@ impl RegistryDoc {
         (current, ops)
     }
 
+    /// After `ops` from a peer are applied: the rows this replica still holds something newer
+    /// of (a field, or a removal) than those ops carried, as seed ops. The peer can't have it,
+    /// yet its row watermark (the ops' newest clock) now hides it from `export_rows_since`.
+    pub fn export_rows_ahead_of(&self, ops: &[RowOp]) -> Vec<RowOp> {
+        let mut seen: HashSet<(&str, &str)> = HashSet::new();
+        let mut out = Vec::new();
+        for op in ops {
+            if !seen.insert((op.kind.as_str(), op.id.as_str())) {
+                continue;
+            }
+            let Some(row) = self.authoritative.get(&op.kind).and_then(|t| t.get(&op.id)) else {
+                continue;
+            };
+            let ahead = match (row.deleted, op.op) {
+                (true, OpKind::Delete) => false,
+                (true, _) => hlc_newer(row.del_hlc.as_deref().unwrap_or(""), Some(&op.hlc)),
+                (false, OpKind::Delete) => true,
+                (false, _) => row.clocks.iter().any(|(field, clock)| {
+                    let theirs = match &op.set {
+                        Some(set) if set.contains_key(field) => Some(op.clock_for(field)),
+                        _ => op.clocks.as_ref().and_then(|c| c.get(field)).map(String::as_str),
+                    };
+                    hlc_newer(clock, theirs)
+                }),
+            };
+            if ahead {
+                out.push(row_to_seed_op(row));
+            }
+        }
+        out
+    }
+
     /// Apply incoming `RowOp`s from a trusted peer using field-level HLC LWW merge.
     /// Returns `true` if any row changed.
     pub fn apply_peer_ops(&mut self, ops: &[RowOp]) -> bool {
@@ -1411,7 +1443,21 @@ impl RegistryDoc {
             ("cursorSdkEngineVersion", opt_str(device.version.as_deref())),
             ("capabilities", json!(device.capabilities)),
         ]);
-        self.write(KIND_DEVICES, &device.id.clone(), OpKind::Upsert, set);
+        // An unchanged name keeps the clock it was written with, so a device re-writing its
+        // own row at boot never outranks a rename made elsewhere that it hasn't received yet.
+        let name_clock = self
+            .overlay_row(KIND_DEVICES, &device.id)
+            .filter(|row| row.fields.get("name") == Some(&json!(device.name)))
+            .and_then(|row| row.clocks.get("name").cloned());
+        let hlc = self.next_hlc();
+        self.enqueue_ops(vec![RowOp {
+            kind: KIND_DEVICES.to_string(),
+            id: device.id.clone(),
+            op: OpKind::Upsert,
+            set: Some(set),
+            hlc,
+            clocks: name_clock.map(|clock| BTreeMap::from([("name".to_string(), clock)])),
+        }]);
         Ok(())
     }
 

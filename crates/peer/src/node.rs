@@ -679,8 +679,8 @@ impl PeerNode {
                 });
                 PeerSnapshot {
                     fingerprint: peer.fingerprint(),
+                    name: peer.shown_name().to_string(),
                     device_id: peer.device_id,
-                    name: peer.name,
                     platform: peer.platform,
                     routes: peer.routes,
                     suppressed_routes: peer.suppressed_routes,
@@ -1046,6 +1046,7 @@ impl PeerNode {
             } else {
                 resp.name
             },
+            label: None,
             platform: resp.platform,
             public_key_b64: bundle.public_key_b64.clone(),
             routes,
@@ -1558,6 +1559,7 @@ impl PeerNode {
                                                 } else {
                                                     name
                                                 },
+                                                label: None,
                                                 platform: if platform.is_empty() {
                                                     state.platform.clone()
                                                 } else {
@@ -1694,6 +1696,15 @@ impl PeerNode {
         self.retry_peer(device_id);
         self.publish_snapshots();
         Ok(Some(updated))
+    }
+
+    /// Name a paired device on this one (`None` or blank: back to the name it announces).
+    pub fn rename_peer(&self, device_id: &str, label: Option<&str>) -> anyhow::Result<Option<TrustedPeer>> {
+        let updated = self.inner.store.set_label(device_id, label)?;
+        if updated.is_some() {
+            self.publish_snapshots();
+        }
+        Ok(updated)
     }
 
     /// Unpair a remote device and notify it immediately if online (or on next reconnect if offline)
@@ -2014,6 +2025,7 @@ impl PeerNode {
             } else {
                 req.name
             },
+            label: None,
             platform: req.platform,
             public_key_b64: encode_public_key(&client_pubkey),
             routes,
@@ -2413,6 +2425,7 @@ impl PeerNode {
                     let peer = TrustedPeer {
                         device_id: device_id.clone(),
                         name: display_name.clone(),
+                        label: None,
                         platform: platform.clone(),
                         public_key_b64: encode_public_key(&client_pubkey),
                         routes,
@@ -3871,6 +3884,7 @@ mod tests {
         let peer_b = TrustedPeer {
             device_id: "dev-b".into(),
             name: "Studio".into(),
+            label: None,
             platform: "macos".into(),
             public_key_b64: node_b.identity().public_key_b64.clone(),
             routes: vec![PeerRoute::new(RouteKind::LanIp, "192.0.2.55", 27655, false)],
@@ -3899,6 +3913,7 @@ mod tests {
         let peer_a = TrustedPeer {
             device_id: "dev-a".into(),
             name: "Laptop".into(),
+            label: None,
             platform: "macos".into(),
             public_key_b64: node_a.identity().public_key_b64.clone(),
             routes: vec![],

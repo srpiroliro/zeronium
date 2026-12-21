@@ -1796,6 +1796,7 @@
         "terms": "remove delete forget old computer"
       },
       "more_for": "More for {name}",
+      "rename_here": "Only on this computer",
       "name_of": "Name for {name}",
       "remove": "Remove…",
       "remove_online": "Online now. Quit Zeronium on it first.",

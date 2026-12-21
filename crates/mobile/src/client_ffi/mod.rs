@@ -513,8 +513,8 @@ impl CoreClient {
     }
 
     pub fn list_peers_json(&self) -> CoreResult<String> {
-        serde_json::to_string(&self.client.list_peers())
-            .map_err(|e| CoreError::Internal { message: e.to_string() })
+        let peers = with_synced_names(self.client.list_peers(), &self.client.workspace().devices);
+        serde_json::to_string(&peers).map_err(|e| CoreError::Internal { message: e.to_string() })
     }
 
     pub fn add_peer_route_json(
@@ -610,4 +610,68 @@ pub fn parse_user_message(content: String) -> ParsedUserMessage {
 #[uniffi::export]
 pub fn max_attachment_bytes() -> u64 {
     zc::attachments::MAX_ATTACHMENT_BYTES as u64
+}
+
+/// A paired device shows the name it has across devices (the one renamed in Settings →
+/// Devices on a desktop) rather than the one it announces itself when it connects.
+fn with_synced_names(
+    mut peers: Vec<zc::PeerSnapshot>,
+    devices: &[zc::DeviceView],
+) -> Vec<zc::PeerSnapshot> {
+    for peer in &mut peers {
+        if let Some(device) = devices
+            .iter()
+            .find(|d| d.id == peer.device_id && !d.name.trim().is_empty())
+        {
+            peer.name = device.name.clone();
+        }
+    }
+    peers
+}
+
+
+#[cfg(test)]
+mod synced_name_tests {
+    use super::*;
+
+    fn peer(id: &str, name: &str) -> zc::PeerSnapshot {
+        zc::PeerSnapshot {
+            device_id: id.into(),
+            name: name.into(),
+            platform: "linux".into(),
+            fingerprint: String::new(),
+            routes: Vec::new(),
+            suppressed_routes: Vec::new(),
+            paired_at_ms: 0,
+            last_seen_ms: None,
+            enabled: true,
+            status: zc::PeerStatus::Disabled,
+        }
+    }
+
+    fn device(id: &str, name: &str) -> zc::DeviceView {
+        zc::DeviceView {
+            id: id.into(),
+            name: name.into(),
+            platform: "linux".into(),
+            online: true,
+            last_seen_ms: None,
+            version: None,
+            capabilities: Vec::new(),
+            is_execution_host: true,
+            is_self: false,
+            session_count: 0,
+        }
+    }
+
+    #[test]
+    fn paired_devices_show_their_synced_names() {
+        let peers = vec![peer("box", "box"), peer("mac", "imperium"), peer("blank", "own")];
+        let devices = [device("box", "Build server"), device("blank", "  ")];
+        let names: Vec<String> = with_synced_names(peers, &devices)
+            .into_iter()
+            .map(|p| p.name)
+            .collect();
+        assert_eq!(names, ["Build server", "imperium", "own"]);
+    }
 }
