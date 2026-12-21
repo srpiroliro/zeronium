@@ -220,6 +220,8 @@ return {
 	["ds.dropdown.placeholder"] = "Choose…",
 	["ds.dropdown.search_placeholder"] = "Search…",
 	["ds.dropdown.no_matches"] = "No matches",
+	["ds.dropdown.online"] = "Online",
+	["ds.dropdown.offline"] = "Offline",
 	["ds.dropdown.nothing_matches"] = "Nothing matches “{query}”",
 	["ds.select.placeholder"] = "Choose…",
 	["ds.context_menu.label"] = "Context menu",

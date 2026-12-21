@@ -277,7 +277,9 @@
       "placeholder": "选择…",
       "search_placeholder": "搜索…",
       "no_matches": "无匹配项",
-      "nothing_matches": "没有与“{query}”匹配的内容"
+      "nothing_matches": "没有与“{query}”匹配的内容",
+      "online": "在线",
+      "offline": "离线"
     },
     "select": {
       "placeholder": "选择…"
