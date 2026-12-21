@@ -241,6 +241,22 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         }
     });
 
+    host.async_action("peers.rename", move |args| {
+        let device_id = args.field("device_id").map(text).unwrap_or_default();
+        let name = args
+            .field("name")
+            .map(text)
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty());
+        async move {
+            if device_id.is_empty() {
+                return Err("Device ID is required".into());
+            }
+            let reply = call("RenamePeer", json!({ "deviceId": device_id, "name": name })).await?;
+            Ok(json_to_value(&reply))
+        }
+    });
+
     host.async_action("peers.reset_routes", move |args| {
         let direct = text(&args);
         let device_id = if !direct.trim().is_empty() {

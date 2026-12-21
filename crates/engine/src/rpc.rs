@@ -784,6 +784,14 @@ struct PeerDeviceParams {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct RenamePeerParams {
+    device_id: String,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct AddPeerRouteParams {
     device_id: String,
     addr: String,
@@ -5664,6 +5672,17 @@ impl RpcService for EngineRpc {
                 let p: PeerDeviceParams = parse_params(params)?;
                 self.peer_node()?.retry_peer(&p.device_id);
                 RpcReply::value(&serde_json::json!({ "ok": true }))
+            }
+            methods::RENAME_PEER => {
+                let p: RenamePeerParams = parse_params(params)?;
+                let updated = self
+                    .peer_node()?
+                    .rename_peer(&p.device_id, p.name.as_deref())
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let peer = updated.ok_or_else(|| {
+                    RpcError::Failed(format!("peer `{}` not found", p.device_id))
+                })?;
+                RpcReply::value(&serde_json::json!({ "peer": peer }))
             }
             methods::WATCH_NEARBY_PEERS => {
                 let rx = self.peer_node()?.watch_nearby_peers();

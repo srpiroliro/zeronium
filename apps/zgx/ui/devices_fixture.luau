@@ -100,6 +100,22 @@ local PAIRED_PEERS: { peers.PeerSnapshot } = {
 			lastError = "network changed",
 		},
 	},
+	{
+		deviceId = "dev-phone",
+		name = "iPhone",
+		platform = "ios",
+		fingerprint = "C0FF-EE00-1234-5678",
+		routes = {},
+		pairedAtMs = 1700000000000,
+		lastSeenMs = 1700000005000,
+		enabled = true,
+		status = {
+			state = "online",
+			routeKind = "tailscaleIp",
+			transport = "quic",
+			rttMs = 31,
+		},
+	},
 }
 
 local INCOMING_PROMPT: { peers.IncomingLanPairing } = {
@@ -132,6 +148,17 @@ local EXTRA_DEVICE: sessions.Device = {
 	seen = os.time() - 7200,
 	version = "0.3.28",
 }
+
+-- The paired computers' synced rows (a phone has none, so it is named on this computer only).
+local PAIRED_DEVICES: { sessions.Device } = {
+	{ id = "dev-studio", name = "empire", platform = "linux", here = false, online = true, version = "0.3.29" },
+	{ id = "dev-build", name = "build-box", platform = "linux", here = false, online = false, version = "0.3.29" },
+}
+
+local calls = ui.state("devices_fixture_calls", {} :: { string })
+local function log(entry: string)
+	calls:push(entry)
+end
 
 local function set_sessions(devs: { sessions.Device })
 	sessions.now:set {
@@ -215,9 +242,36 @@ do
 	p.retry = function()
 		return ok_promise({ ok = true })
 	end
+	p.rename = function(device_id: string, name: string?)
+		log(`peers.rename:{device_id}:{name or ""}`)
+		local shared = table.clone(peers.shared:peek() :: any)
+		local list = {}
+		for _, peer in shared.list or {} do
+			local copy = table.clone(peer)
+			if copy.deviceId == device_id then
+				copy.name = name or copy.name
+			end
+			table.insert(list, copy)
+		end
+		shared.list = list
+		peers.shared:set(shared)
+		return ok_promise({ ok = true })
+	end
 
 	local s = sessions :: any
-	s.rename_device = function()
+	s.rename_device = function(id: string, name: string)
+		log(`sessions.rename_device:{id}:{name}`)
+		local now = table.clone(sessions.now:peek() :: any)
+		local devs = {}
+		for _, d in now.devices or {} do
+			local copy = table.clone(d)
+			if copy.id == id then
+				copy.name = name
+			end
+			table.insert(devs, copy)
+		end
+		now.devices = devs
+		sessions.now:set(now)
 		return ok_promise(nil)
 	end
 	s.remove_device = function()
@@ -249,9 +303,9 @@ ui.command {
 
 ui.command {
 	id = "state_paired",
-	title = "Paired online and reconnecting remote devices plus nearby LAN peer",
+	title = "Paired online and reconnecting computers, a paired phone, and a nearby LAN peer",
 	run = function()
-		set_sessions({ LOCAL_DEVICE })
+		set_sessions({ LOCAL_DEVICE, PAIRED_DEVICES[1], PAIRED_DEVICES[2] })
 		set_peers(PAIRED_PEERS, NEARBY_PEERS, {})
 	end,
 }

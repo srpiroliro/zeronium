@@ -1399,12 +1399,62 @@ async fn e2e_lan_code_pairing_and_route_suppression_rpcs() {
             .is_none_or(|a| a.is_empty())
     );
 
+    // RenamePeer names the paired device on A only; a blank name goes back to its own.
+    let renamed = rpc_a
+        .call(methods::RENAME_PEER, json!({ "deviceId": id_b, "name": "  Rack  " }))
+        .await
+        .expect("RenamePeer");
+    assert_eq!(renamed["peer"]["label"], "Rack");
+    assert_eq!(renamed["peer"]["name"], "empire", "the device's own name stays");
+    let peers = rpc_a.call(methods::LIST_PEERS, json!({})).await.unwrap();
+    assert_eq!(peers[0]["name"], "Rack");
+    let cleared = rpc_a
+        .call(methods::RENAME_PEER, json!({ "deviceId": id_b, "name": null }))
+        .await
+        .expect("RenamePeer back");
+    assert!(cleared["peer"].get("label").is_none());
+    let peers = rpc_a.call(methods::LIST_PEERS, json!({})).await.unwrap();
+    assert_eq!(peers[0]["name"], "empire");
+    assert!(
+        rpc_a
+            .call(methods::RENAME_PEER, json!({ "deviceId": "nobody", "name": "x" }))
+            .await
+            .is_err()
+    );
+
     // Wait until both sides have replicated each other's Device row in RegistryDoc.
     let id_a = node_a.device_id().to_string();
     wait_for("A and B both have each other in WatchDevices", || async {
         let da = rt_a.core().workspace.read_devices().unwrap_or_default();
         let db = rt_b.core().workspace.read_devices().unwrap_or_default();
         da.iter().any(|d| d.id == id_b) && db.iter().any(|d| d.id == id_a)
+    })
+    .await;
+
+    // Renaming the connected computer from A reaches B itself.
+    rpc_a
+        .call(
+            methods::MUTATE,
+            json!({ "op": "renameDevice", "deviceId": id_b, "name": "Build server" }),
+        )
+        .await
+        .expect("renameDevice on A");
+    wait_for("A shows B's new name", || async {
+        rt_a.core()
+            .workspace
+            .read_devices()
+            .unwrap_or_default()
+            .iter()
+            .any(|d| d.id == id_b && d.name == "Build server")
+    })
+    .await;
+    wait_for("B learns its new name from A", || async {
+        rt_b.core()
+            .workspace
+            .read_devices()
+            .unwrap_or_default()
+            .iter()
+            .any(|d| d.id == id_b && d.name == "Build server")
     })
     .await;
 

@@ -1796,6 +1796,7 @@
         "terms": "移除 删除 忘记 旧电脑 remove delete forget old computer"
       },
       "more_for": "{name}的更多选项",
+      "rename_here": "仅在这台电脑上",
       "name_of": "{name}的名称",
       "remove": "移除…",
       "remove_online": "当前在线。请先在该设备上退出 Zeronium。",
