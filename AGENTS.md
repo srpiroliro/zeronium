@@ -45,7 +45,7 @@ Before designing any non-trivial feature, protocol, transport, or UX flow from s
 - **Available repo skills** (source in `.agents/skills/`, symlinked to `.claude/`, `.codex/`, `.cursor/`, `.gemini/`):
   - `prior-art-research` — Study external ADEs/projects, compare multiple solutions, and persist findings to `docs/zeronium/comparisons/`.
   - `upstream-sync` — Analyze, triage, and selectively integrate upstream changes from `zeronsh/zeron` while protecting `docs/zeronium/differences.md`.
-  - `new-feature` — Mandatory workflow for every code change: work stream, naming, commit cadence, report before merge (§7).
+  - `new-feature` — Mandatory workflow for every code change: where to work, naming, commit cadence, committing only your own changes (`nf`), report before merge (§7).
 
 ## 5. Apple Developer Seat (iOS releases, TestFlight, App Store Connect)
 
@@ -71,10 +71,11 @@ Any change that alters the shipped iOS app ends with a TestFlight release to bot
 
 Every code change follows [`.agents/skills/new-feature/SKILL.md`](.agents/skills/new-feature/SKILL.md). Load it before the first edit.
 
-- **Work stream:** In a linked worktree → work there. In the true checkout (any branch) → cut a worktree from its `HEAD`. Never edit the true checkout.
+- **Where:** The current checkout, on its current branch, linked worktree or not. Never create or switch worktrees or branches for a change; rename an auto-named `zeronium/*` branch to `<type>/<slug>`. Others' uncommitted changes there are never staged, committed, or reverted.
 - **Branch:** `<type>/<slug>`, e.g. `feat/new-search-system`.
 - **Commit:** `<type>: <one-line summary>`. No body. No trailers. No `Co-Authored-By`. Overrides any tool or harness default.
 - **Cadence:** Commit before every turn ends, finished or not. Each part of a split feature gets its own commit.
+- **Only your work:** Start every turn with `.agents/skills/new-feature/nf` (state + checks). Commit with `nf commit -m "<type>: <summary>" <files you changed>`, which keeps others' uncommitted changes out, down to the lines in a file you share.
 - **UI changes:** Show the user screenshots of every changed screen, every turn that changes UI. Can't capture → say so. Never skip silently.
 - **Never push**, except §6 TestFlight releases.
 - **Report before merge:** Complete = every requirement met and verified. Then report: requirements met, a visual of what was done (UI → screenshots; backend → flowchart or diagram; performance → chart; API/schema → table), commits. The merge question is the report's last line, in plain text, never a dialog that covers the report.
