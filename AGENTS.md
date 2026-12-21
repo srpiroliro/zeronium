@@ -80,3 +80,12 @@ Every code change follows [`.agents/skills/new-feature/SKILL.md`](.agents/skills
 - **Never push**, except §6 TestFlight releases.
 - **Report before merge:** Complete = every requirement met and verified. Then report: requirements met, a visual of what was done (UI → screenshots; backend → flowchart or diagram; performance → chart; API/schema → table), commits. The merge question is the report's last line, in plain text, never a dialog that covers the report.
 - **Merge:** Only on an explicit yes.
+
+## 8. Never Use the Middle Dot
+
+Never write the middle dot (U+00B7, the separator in "InfoPros <dot> Beyond" or "No sessions <dot> /home/…"), anywhere: UI text and labels, strings joined with it in code (Luau `table.concat`, Rust `format!`, Swift interpolation), locale files, docs, commit messages, and replies to the person. The same goes for the lookalikes used the same way: bullet U+2022, bullet operator U+2219, dot operator U+22C5 and katakana middle dot U+30FB.
+
+- **Instead:** in UI, put the parts in separate text elements with a gap between them, or on separate lines. In text, use a comma, a line break, or words ("on", "in", "and").
+- **Existing ones:** the codebase still has many. Don't add new ones, and replace any on a line you change.
+- **Check before committing:** this must print nothing:
+  `git diff -U0 | grep '^+' | grep -P '[\x{00B7}\x{2022}\x{2219}\x{22C5}\x{30FB}]'`
