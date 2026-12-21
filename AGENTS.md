@@ -41,11 +41,11 @@ Before designing any non-trivial feature, protocol, transport, or UX flow from s
 ## 4. Repository Essentials & Skills
 
 - **Two Cargo workspaces:** Root workspace (`Cargo.toml` — engine, CLI, harnesses, shared crates, mobile core) and desktop UI workspace (`apps/zgx/Cargo.toml` — ZGX Rust host + hot-reloading Luau UI). Check/test whichever workspace(s) your changes touch; see [`CONTRIBUTORS.md`](CONTRIBUTORS.md) and [`CONTEXT.md`](CONTEXT.md).
-- **Visual UI verification (`scripts/ui-snap.sh`):** Whenever you add or modify desktop UI screens or components in `apps/zgx/ui/`, render headless offscreen Retina PNG snapshots and run automated flex overlap checks via `scripts/ui-snap.sh <preset|--spec ...> --strict` (e.g., `scripts/ui-snap.sh devices --strict --both`, `scripts/ui-snap.sh question --strict`) inspect the generated PNGs, and show them to the user (§7).
+- **Visual UI verification (`scripts/ui-snap.sh`):** Whenever you add or modify desktop UI screens or components in `apps/zgx/ui/`, render headless offscreen Retina PNG snapshots and run automated flex overlap checks via `scripts/ui-snap.sh <preset|--spec ...> --strict` (e.g., `scripts/ui-snap.sh devices --strict --both`, `scripts/ui-snap.sh question --strict`), inspect the generated PNGs, and show them to the user (§7).
 - **Available repo skills** (source in `.agents/skills/`, symlinked to `.claude/`, `.codex/`, `.cursor/`, `.gemini/`):
   - `prior-art-research` — Study external ADEs/projects, compare multiple solutions, and persist findings to `docs/zeronium/comparisons/`.
   - `upstream-sync` — Analyze, triage, and selectively integrate upstream changes from `zeronsh/zeron` while protecting `docs/zeronium/differences.md`.
-  - `new-feature` — Mandatory workflow for every code change: work stream, naming, commit cadence, merge gate (§7).
+  - `new-feature` — Mandatory workflow for every code change: work stream, naming, commit cadence, report before merge (§7).
 
 ## 5. Apple Developer Seat (iOS releases, TestFlight, App Store Connect)
 
@@ -77,4 +77,5 @@ Every code change follows [`.agents/skills/new-feature/SKILL.md`](.agents/skills
 - **Cadence:** Commit before every turn ends, finished or not. Each part of a split feature gets its own commit.
 - **UI changes:** Show the user screenshots of every changed screen, every turn that changes UI. Can't capture → say so. Never skip silently.
 - **Never push**, except §6 TestFlight releases.
-- **Merge gate:** Complete = every requirement met and verified. Then ask whether to merge. No merge without an explicit yes.
+- **Report before merge:** Complete = every requirement met and verified. Then report: requirements met, a visual of what was done (UI → screenshots; backend → flowchart or diagram; performance → chart; API/schema → table), commits. The merge question is the report's last line, in plain text, never a dialog that covers the report.
+- **Merge:** Only on an explicit yes.

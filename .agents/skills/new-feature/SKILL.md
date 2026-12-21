@@ -73,18 +73,39 @@ git worktree list
 - Global gitignore hides `.agents`, `.claude`, `.cursor` → `git add -f <exact paths>`.
 - Never push. Only exception: `AGENTS.md` §6 TestFlight releases.
 
-## 5. Merge Gate
+## 5. Report
 
 Complete = every requirement the user stated is met and verified. Not before.
 
-1. Report what changed and how it was verified. UI changed → screenshots (§3).
-2. Ask: "Merge `<branch>` into `<base>`?" Wait for the answer.
-3. Yes:
-   - Find the checkout holding `<base>` (`git worktree list`). Dirty → stop, report.
-   - `git -C <checkout> merge --no-ff -m "merge: <branch> into <base>" <branch>`
-   - Conflict → `git -C <checkout> merge --abort`. In the stream: `git merge -m "merge: <base> into <branch>" <base>`, resolve, `git commit --no-edit`, retry.
-   - Change ships in the iOS app → `AGENTS.md` §6.
-   - Keep the worktree and branch unless told to delete them.
-4. No → stop. Branch stays unmerged.
+Complete → report first. The merge question comes last. Order:
+
+1. **Requirements:** each one → met, how verified.
+2. **Visual:** show, don't tell. Pick by change type:
+
+   | Change | Show |
+   | --- | --- |
+   | UI | Screenshots of every changed screen and state (§3). Can't capture → `show_visual` mock, and say why. |
+   | Backend, engine, protocol, data flow | Flowchart or sequence diagram of the new flow (`show_visual`). Behavior changed → before and after. |
+   | Performance, metrics | Chart, before vs. after (`show_visual`). |
+   | API, schema, config | Table: added, changed, removed (`show_visual`). |
+   | Docs, tooling only | Description is enough. |
+
+3. **Commits:** `git log --oneline <base>..<branch>`.
+4. **Last line:** "Merge `<branch>` into `<base>`?" Then end the turn.
+
+- Visuals go before the final reply (`zeronium tool call show_image` / `show_visual`). The reply adds only what they don't show.
+- No question dialog (`ask_user`, native question tools) in the report turn. It covers the report. Ask in plain text.
 
 Not complete (partial part, blocked, waiting on the user) → commit (§4), state what remains, no merge question.
+
+## 6. Merge
+
+Only on an explicit yes.
+
+- Find the checkout holding `<base>` (`git worktree list`). Dirty → stop, report.
+- `git -C <checkout> merge --no-ff -m "merge: <branch> into <base>" <branch>`
+- Conflict → `git -C <checkout> merge --abort`. In the stream: `git merge -m "merge: <base> into <branch>" <base>`, resolve, `git commit --no-edit`, retry.
+- Change ships in the iOS app → `AGENTS.md` §6.
+- Keep the worktree and branch unless told to delete them.
+
+No → stop. Branch stays unmerged.
