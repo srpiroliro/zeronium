@@ -6,6 +6,7 @@ pub mod ipc_cli;
 pub mod mcp_cli;
 pub mod peer_cli;
 pub mod plugin_cli;
+pub mod workspace_cli;
 
 pub use engine_commands::run_engine_command;
 pub use zeronium_cli::{init_logging, long_running_setup, open_log_file, paths};
