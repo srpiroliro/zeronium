@@ -277,7 +277,9 @@
       "placeholder": "Choose…",
       "search_placeholder": "Search…",
       "no_matches": "No matches",
-      "nothing_matches": "Nothing matches “{query}”"
+      "nothing_matches": "Nothing matches “{query}”",
+      "online": "Online",
+      "offline": "Offline"
     },
     "select": {
       "placeholder": "Choose…"

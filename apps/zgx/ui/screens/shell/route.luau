@@ -448,15 +448,9 @@ local function placed(project: string?, device: string): (string?, string)
 	return if named then named.id else nil, device
 end
 
-local narrowed_to: () -> string? = function(): string?
-	return nil
-end
-function M.narrowed_project(get: () -> string?)
-	narrowed_to = get
-end
 -- What the sidebar's foot picker shows, when not everything: an environment (device), where a new
--- chat starts; or a profile's projects, a new chat starting in one of them (`first`, if not the one
--- the last chat was in).
+-- chat starts; or a profile's projects, a new chat starting in one of them (`first`: the one last
+-- worked in, else its first).
 export type Narrowed = { device: string?, projects: { string }?, first: string? }
 local narrowed_on: () -> Narrowed? = function(): Narrowed?
 	return nil
@@ -465,31 +459,19 @@ function M.narrowed_place(get: () -> Narrowed?)
 	narrowed_on = get
 end
 
-local last_chat = ui.state("shell_last_chat", nil :: string?)
-ui.effect(function()
-	local c = M.chat:get()
-	if c.name == "session" and c.session and c.session ~= last_chat:peek() then
-		last_chat:set(c.session)
-	end
-end)
-
+-- A new chat with no place of its own (the sidebar's New chat, cmd+N, the palette's) starts outside
+-- any project, on this device or the environment the sidebar's foot shows, whatever chat or project
+-- was open last. A project's own `+` (and every "New chat in…") passes its project. A profile shows
+-- no projectless chats, so there it starts in the profile's project instead.
 function M.new_chat(project: string?, device: string?)
 	if project == nil and device == nil then
-		project = narrowed_to()
-		if project == nil then
-			local c = chat_of(last_chat:peek())
-			if c and c.device then
-				project, device = c.project or "none", c.device
-			end
-			local only = narrowed_on()
-			if only and only.device and device ~= only.device then
-				project, device = project or "none", only.device
-			elseif only and only.projects and not (project and table.find(only.projects, project)) then
-				project, device = only.first, nil
-			end
+		local only = narrowed_on()
+		if only and only.projects and only.first then
+			project = only.first
+		else
+			project, device = "none", (if only then only.device else nil) or sessions.here:peek()
 		end
 	end
-	last_chat:set(nil)
 	local on: string? = nil
 	local unchosen = false
 	if device then
