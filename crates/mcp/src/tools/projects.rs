@@ -37,7 +37,7 @@ pub(super) const NAMES: [&str; 7] = [
     WRITE_PROJECT_NOTE,
 ];
 
-const PROJECT_ARG: &str = "The project: id, name or path (list_projects). Omit for the project this chat runs in.";
+const PROJECT_ARG: &str = "Id, name or path (list_projects); this chat's if omitted.";
 
 pub(super) fn catalog() -> Vec<ToolDef> {
     let project = || json!({ "type": "string", "description": PROJECT_ARG });
@@ -45,17 +45,17 @@ pub(super) fn catalog() -> Vec<ToolDef> {
     vec![
         ToolDef {
             name: CREATE_PROJECT,
-            description: "Make a bot project: a project Zeronium keeps for the person (its folder is hidden, they never pick or see it), set up through its instructions, knowledge, memory, skills and MCP servers. Optionally start it with instructions, MCP servers to attach (list_mcp_servers) and skills copied from the person's skill library (list_skill_library). Returns the project (get_project's shape); start chats in it with create_chat (project = its id).",
+            description: "Make a project (start chats with create_chat, project = its id). With `path`: that folder on `device`, as \"Add project\" does (`existed` if it already was). Without: a bot project Zeronium keeps, set up through instructions, notes, skills and MCP servers.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "name": { "type": "string", "description": "Its name, as the person would say it (\"Research\", \"Acme support\")." },
-                    "instructions": { "type": "string", "description": "What it is for and how its agents behave: becomes its AGENTS.md." },
-                    "mcp_servers": names("MCP servers it may use, by id or agentName (list_mcp_servers). Its chats get only these."),
-                    "skills": names("Skills to copy from the skill library, by name (list_skill_library)."),
-                    "device": { "type": "string", "description": "Device to make it on (id or name). Omit for this one." }
-                },
-                "required": ["name"]
+                    "name": { "type": "string", "description": "Default: the folder's." },
+                    "path": { "type": "string", "description": "A folder's full path (/… or ~/…)." },
+                    "instructions": { "type": "string", "description": "Bot: its AGENTS.md." },
+                    "mcp_servers": names("Bot: MCP servers (id or agentName); its chats get only these."),
+                    "skills": names("Bot: library skills to copy in."),
+                    "device": { "type": "string", "description": "Device (id or name)." }
+                }
             }),
         },
         ToolDef {
@@ -71,7 +71,7 @@ pub(super) fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: UPDATE_PROJECT,
-            description: "Change a bot project: replace its instructions, attach or detach MCP servers (ones the person already added: a new server or its sign-in goes through request_mcp_change), remove skills or notes. Only that project changes. Returns the project as get_project does.",
+            description: "Change a bot project: replace its instructions, attach or detach MCP servers the person added (new ones or sign-ins: request_mcp_change), remove skills or notes. Returns it as get_project does.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -214,14 +214,56 @@ impl Tools {
             .map_err(plain)
     }
 
+    /// `create_project` with a `path`: that folder, on its device, as a project.
+    async fn add_folder_project(&self, args: &Value) -> Result<Value, String> {
+        let path = text(args, "path").ok_or("give the folder's path")?;
+        let device = self
+            .zeronium
+            .resolve_device_id(text(args, "device"))
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut params = json!({ "path": path });
+        if let Some(name) = text(args, "name") {
+            params["name"] = json!(name);
+        }
+        let params = self.on_device(&device, params).await?;
+        let space = self
+            .zeronium
+            .call_rpc(methods::CREATE_FOLDER_PROJECT, params)
+            .await
+            .map_err(|error| match error {
+                RpcError::UnknownMethod(_) => {
+                    "That device's Zeronium can't add projects this way yet; update Zeronium there, or add it in its window".to_owned()
+                }
+                RpcError::BadParams(message) => message,
+                other => plain(other),
+            })?;
+        let name = space
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| serde_json::from_value::<Space>(space.clone()).ok().map(|s| s.display_name().to_owned()));
+        Ok(json!({
+            "id": space["id"],
+            "name": name,
+            "path": space["path"],
+            "deviceId": space["deviceId"],
+            "git": space["gitDetected"],
+            "kind": space.get("kind").cloned().unwrap_or(json!("folder")),
+            "existed": space["existed"],
+            "next": "Start chats in it with create_chat (project = id).",
+        }))
+    }
+
     pub(super) async fn projects(&self, tool: &str, args: Value) -> Result<Value, String> {
         let args = if args.is_null() { json!({}) } else { args };
         if !args.is_object() {
             return Err("invalid arguments: expected an object".into());
         }
         match tool {
+            CREATE_PROJECT if text(&args, "path").is_some() => self.add_folder_project(&args).await,
             CREATE_PROJECT => {
-                let name = text(&args, "name").ok_or("a project needs a name")?;
+                let name = text(&args, "name").ok_or("a project needs a name (or a folder's `path`)")?;
                 let device = self
                     .zeronium
                     .resolve_device_id(text(&args, "device"))
@@ -360,6 +402,62 @@ mod tests {
             assert!(!def.description.is_empty());
             assert_eq!(def.input_schema["type"], "object");
         }
+    }
+
+    #[tokio::test]
+    async fn a_path_adds_that_folder_on_its_device() {
+        use std::sync::{Arc, Mutex};
+        use zeronium_rpc::{RpcReply, RpcService, memory_client};
+
+        #[derive(Default)]
+        struct Engine(Mutex<Vec<(String, Value)>>);
+        #[async_trait::async_trait]
+        impl RpcService for Engine {
+            async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
+                self.0.lock().unwrap().push((method.into(), params.clone()));
+                Ok(RpcReply::Value(match method {
+                    methods::LOCAL_DEVICE => json!({ "deviceId": "dev-local" }),
+                    methods::WATCH_DEVICES => {
+                        return Ok(RpcReply::Stream(Box::pin(futures::stream::iter(vec![json!([
+                            { "id": "dev-local", "name": "Laptop", "platform": "linux", "lastSeenAt": null },
+                            { "id": "dev-remote", "name": "Worker", "platform": "linux", "lastSeenAt": null }
+                        ])]))));
+                    }
+                    methods::CREATE_FOLDER_PROJECT => json!({
+                        "id": "space-9", "deviceId": params["targetDeviceId"].as_str().unwrap_or("dev-local"),
+                        "path": "/home/sam/app", "gitDetected": true, "createdAt": "2026-09-01T00:00:00Z",
+                        "kind": "folder", "existed": false
+                    }),
+                    other => return Err(RpcError::UnknownMethod(other.into())),
+                }))
+            }
+        }
+        let engine = Arc::new(Engine::default());
+        let tools = Tools::new(Arc::new(crate::zeronium::Zeronium::with_client(
+            memory_client(engine.clone()),
+            crate::zeronium::Origin::default(),
+        )));
+        let made = tools
+            .call(CREATE_PROJECT, json!({ "path": "~/app", "device": "Worker", "skills": ["ignored"] }))
+            .await
+            .unwrap();
+        assert_eq!(
+            (made["id"].clone(), made["name"].clone(), made["git"].clone(), made["existed"].clone()),
+            (json!("space-9"), json!("app"), json!(true), json!(false))
+        );
+        let sent: Vec<Value> = engine
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, _)| m == methods::CREATE_FOLDER_PROJECT)
+            .map(|(_, p)| p.clone())
+            .collect();
+        assert_eq!(sent, [json!({ "path": "~/app", "targetDeviceId": "dev-remote" })]);
+        let here = tools.call(CREATE_PROJECT, json!({ "path": "/home/sam/app", "name": "App" })).await.unwrap();
+        assert_eq!(here["deviceId"], "dev-local");
+        let nameless = tools.call(CREATE_PROJECT, json!({})).await.unwrap_err();
+        assert!(nameless.contains("needs a name"), "{nameless}");
     }
 
     #[test]

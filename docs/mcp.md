@@ -184,6 +184,8 @@ name (default: the local engine's device).
 | `show_image`       | `PublishImage {chatId, name, data}` (origin chat only; the file base64, read by the MCP server from the agent's cwd) |
 | `mcp_tools`        | Engine-hosted `McpClientPool` discovery: list/search tools or fetch one tool's full `inputSchema` (fallback when shell CLI isn't used) |
 | `mcp_call`         | Execute one tool on a connected external MCP server through `McpClientPool` |
+| `create_project`   | With `path`: `CreateFolderProject {path, name?, targetDeviceId?}` on the folder's device. Without: `CreateBotProject` |
+| `sidebar`          | `WatchSidebarPreferences` snapshot; changes as `Mutate changeSidebarPin` (profile or section changes only, refused to read-only chats) |
 
 Watch streams are the engine's only read surface (there is no one-shot "get
 transcript" RPC); a snapshot is "subscribe, take the first item, drop" — drop
