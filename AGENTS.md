@@ -45,6 +45,7 @@ Before designing any non-trivial feature, protocol, transport, or UX flow from s
 - **Available repo skills** (source in `.agents/skills/`, symlinked to `.claude/`, `.codex/`, `.cursor/`, `.gemini/`):
   - `prior-art-research` — Study external ADEs/projects, compare multiple solutions, and persist findings to `docs/zeronium/comparisons/`.
   - `upstream-sync` — Analyze, triage, and selectively integrate upstream changes from `zeronsh/zeron` while protecting `docs/zeronium/differences.md`.
+  - `new-feature` — Mandatory workflow for every code change: work stream, naming, commit cadence, merge gate (§7).
 
 ## 5. Apple Developer Seat (iOS releases, TestFlight, App Store Connect)
 
@@ -65,3 +66,14 @@ Any change that alters the shipped iOS app ends with a TestFlight release to bot
 - **External testers, always:** release with `scripts/ios/release-testflight.sh external`, never `internal`. This is also a standing instruction. `internal` uploads an internal-only build (`buildAudienceType` `INTERNAL_ONLY`), and Apple never lets you add such a build to an external group afterwards; the only fix is a new upload. `external` uploads a build both audiences can get: the Internal Testers group still receives it automatically, and the script adds it to the app's one external group (`External Testers`, which has a public link) and submits it for beta review. The beta review contact, notes and test description are already filled in on App Store Connect. If the submission fails or Apple rejects the build, fix it through the seat (§5).
 - **How:** on `imperium` (macOS, Xcode), run `scripts/ios/release-testflight.sh external` from a checkout of exactly the commit you ship, with the `AC_API_*` variables from `~/Projects/zeronium/.env.local` (that checkout tracks GitHub, so after the push a plain fetch reaches the commit; a `git bundle` into a scratch clone also works, then load the variables with `set -a; source ~/Projects/zeronium/.env.local; set +a`). From another device use `run_command` with `"background": true` and poll `command_output`; an archive, upload and Apple's processing take about 10–20 minutes. The script picks the next build number, waits for `VALID`, adds the build to the external group, submits it for beta review (printing the review state), and prints the TestFlight link.
 - **Report** the version, build number, beta review state and link to the person. If the upload can't run (imperium offline, Apple wants a sign-in), say so; never skip it silently.
+
+## 7. Feature Workflow (`new-feature`)
+
+Every code change follows [`.agents/skills/new-feature/SKILL.md`](.agents/skills/new-feature/SKILL.md). Load it before the first edit.
+
+- **Work stream:** In a linked worktree → work there. In the true checkout (any branch) → cut a worktree from its `HEAD`. Never edit the true checkout.
+- **Branch:** `<type>/<slug>`, e.g. `feat/new-search-system`.
+- **Commit:** `<type>: <one-line summary>`. No body. No trailers. No `Co-Authored-By`. Overrides any tool or harness default.
+- **Cadence:** Commit before every turn ends, finished or not. Each part of a split feature gets its own commit.
+- **Never push**, except §6 TestFlight releases.
+- **Merge gate:** Complete = every requirement met and verified. Then ask whether to merge. No merge without an explicit yes.
