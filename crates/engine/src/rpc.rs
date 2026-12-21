@@ -1,6 +1,7 @@
 mod agent_gate;
 mod bot_projects;
 mod device_stats;
+mod folder_projects;
 mod remote_plugins;
 mod voice_chat;
 mod voice_remote;
@@ -2206,6 +2207,7 @@ fn forwardable(method: &str) -> bool {
             | methods::DELETE_PROJECT_ACTION
             | methods::RUN_PROJECT_ACTION
             | methods::CREATE_BOT_PROJECT
+            | methods::CREATE_FOLDER_PROJECT
             | methods::GET_PROJECT_PROFILE
             | methods::UPDATE_PROJECT_PROFILE
             | methods::LIST_SKILL_LIBRARY
@@ -2851,6 +2853,9 @@ impl RpcService for EngineRpc {
         }
         if bot_projects::handles(method) {
             return Box::pin(self.bot_project_rpc(method, params)).await;
+        }
+        if method == methods::CREATE_FOLDER_PROJECT {
+            return Box::pin(self.create_folder_project(params)).await;
         }
         if crate::acp_registry::handles(method) {
             return Box::pin(crate::acp_registry::dispatch(
