@@ -118,7 +118,7 @@ Use this catalog to:
 | Feature | Status | Implementation / Paths | Comparison Notes |
 | --- | --- | --- | --- |
 | Canonical project context (`docs/zeronium/`) | `Custom (Implemented)` | `docs/zeronium/` | Single source of truth for product principles, current features, upstream differences, and cross-project comparisons (`DIV-001`). |
-| Multi-agent instructions & shared skills | `Custom (Implemented)` | `AGENTS.md`, `CLAUDE.md`, `.agents/skills/` (symlinked to `.claude`, `.codex`, `.cursor`, `.gemini`) | Includes `upstream-sync` (controlled upstream triage) and `prior-art-research` (non-exclusive reference repo & OSS solution discovery) (`DIV-001`). |
+| Multi-agent instructions & shared skills | `Custom (Implemented)` | `AGENTS.md`, `CLAUDE.md`, `.agents/skills/` (symlinked to `.claude`, `.codex`, `.cursor`, `.gemini`) | Includes `upstream-sync` (controlled upstream triage), `prior-art-research` (non-exclusive reference repo & OSS solution discovery) and `new-feature` (mandatory change workflow: worktree per stream, `<type>/<slug>` branches, one-line `<type>: <summary>` commits without trailers, commit every turn, merge only on the user's yes; `AGENTS.md` §7) (`DIV-001`). |
 
 ---
 
