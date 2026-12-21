@@ -59,6 +59,13 @@ git worktree list
 - Follow `AGENTS.md`: context docs (§1), placement (§2), prior art (§3), checks and UI snapshots (§4).
 - Feature split into parts → one commit per part, each with its own type.
 
+**UI changes → screenshots. Mandatory.**
+
+- Every turn that changes UI: capture every changed screen and state, show each to the user. Text alone is not a UI report.
+- Desktop: `scripts/ui-snap.sh <preset|--spec …> --strict --out ~/.cache/ui-snap/<slug>`. iOS: Simulator, `xcrun simctl io booted screenshot <file>.png`.
+- Show: `zeronium tool call show_image '{"path":"<abs path>"}'` (or the harness's image display), before the final reply.
+- Can't capture → say so and why. Never skip silently.
+
 ## 4. Commit
 
 - Commit before every turn ends, finished or not. Never hand the turn back with uncommitted changes.
@@ -70,7 +77,7 @@ git worktree list
 
 Complete = every requirement the user stated is met and verified. Not before.
 
-1. Report what changed and how it was verified.
+1. Report what changed and how it was verified. UI changed → screenshots (§3).
 2. Ask: "Merge `<branch>` into `<base>`?" Wait for the answer.
 3. Yes:
    - Find the checkout holding `<base>` (`git worktree list`). Dirty → stop, report.
