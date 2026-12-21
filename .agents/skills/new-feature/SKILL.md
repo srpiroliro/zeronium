@@ -63,6 +63,7 @@ git worktree list
 
 - Commit before every turn ends, finished or not. Never hand the turn back with uncommitted changes.
 - Stage only this change's files. No scratch output.
+- Global gitignore hides `.agents`, `.claude`, `.cursor` → `git add -f <exact paths>`.
 - Never push. Only exception: `AGENTS.md` §6 TestFlight releases.
 
 ## 5. Merge Gate
