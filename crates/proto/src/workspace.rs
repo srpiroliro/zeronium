@@ -113,6 +113,7 @@ mod tests {
                     "message-queue-clean-attachment-text-v1",
                     "message-queue-edit-lease-v1",
                     "harness-updates-v1",
+                    "app-updates-v1",
                     "projectless-scratch-v1",
                     "sidebar-section-order-v1",
                     "provider-switch-v1",
@@ -120,6 +121,7 @@ mod tests {
                     "zgx-interface-v1",
                     "async-delegation-v1",
                     "direct-peer-v1",
+                    "peer-heartbeat-v1",
                     "voice-client-media-v1"
                 ],
             })
