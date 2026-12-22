@@ -16,6 +16,7 @@ enum Step {
     Wait(u64),
     Command(String),
     Click(String),
+    Type(String, String),
     Key(String),
     Hover(String),
     State(String, serde_json::Value),
@@ -52,6 +53,9 @@ fn parse(spec: &str, dark: bool) -> Shot {
             crop = Some(format!("#{target}"));
         } else if let Some(target) = part.strip_prefix('^') {
             steps.push(Step::Click(target.to_string()));
+        } else if let Some(rest) = part.strip_prefix('?') {
+            let (target, text) = rest.rsplit_once('=').expect("?<target>=<text>");
+            steps.push(Step::Type(target.to_string(), text.to_string()));
         } else if let Some(key) = part.strip_prefix('>') {
             steps.push(Step::Key(key.to_string()));
         } else if let Some(target) = part.strip_prefix('*') {
@@ -294,6 +298,11 @@ fn take(shot: &Shot, out: &Path, scale: f32, dark: bool) -> Result<PathBuf, Stri
             Step::Click(target) => {
                 app.target(target).map_err(|e| format!("{}: click {target}: {e}", shot.name))?;
                 app.click(target);
+            }
+            Step::Type(target, text) => {
+                app.target(target)
+                    .map_err(|e| format!("{}: type into {target}: {e}", shot.name))?;
+                app.type_text(target, text);
             }
             Step::Key(key) => {
                 app.keys(key);
