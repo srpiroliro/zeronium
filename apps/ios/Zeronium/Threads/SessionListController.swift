@@ -131,6 +131,9 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
 
     func buildSections() -> [(id: String, header: String?, folders: [FolderRowVM], sessions: [SessionRowVM])] { [] }
 
+    /// The project picture a section's header shows, for a section that is one project.
+    func headerLook(_ id: String) -> ProjectLook? { nil }
+
     // Pull-to-refresh: a list update or row resize landing while the control's
     // inset collapses (any chat working is enough) can strand the list ~60 pt
     // short of rest with the large title folded away. Hold updates until the
@@ -176,7 +179,8 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
                         title: header,
                         count: s.sessions.count,
                         collapsed: isCollapsed(s.id),
-                        live: s.sessions.contains { $0.status == .working } ? .spinner : s.sessions.contains { $0.status == .awaiting } ? .dot(StatusTone.input) : nil
+                        live: s.sessions.contains { $0.status == .working } ? .spinner : s.sessions.contains { $0.status == .awaiting } ? .dot(StatusTone.input) : nil,
+                        look: headerLook(s.id)
                     )
                     if let old = headerStates[s.id], old != state { changed.append(.header(s.id)) }
                     headerStates[s.id] = state
@@ -623,6 +627,11 @@ class SessionsViewController: SessionListController {
         }
         out.append(("recent", out.isEmpty ? nil : "Recent", [], app.frontPage.sessions))
         return out
+    }
+
+    override func headerLook(_ id: String) -> ProjectLook? {
+        guard app.groupByProject, !app.activityOn, query.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+        return app.frontPage.projectGroups.first { $0.id == id }?.look
     }
 
     private func activitySections() -> [(id: String, header: String?, folders: [FolderRowVM], sessions: [SessionRowVM])] {

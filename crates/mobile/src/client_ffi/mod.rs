@@ -450,6 +450,13 @@ impl CoreClient {
         Ok(bytes.as_ref().clone())
     }
 
+    /// A project's picture from its own folder (its repository's app icon or logo),
+    /// or `None` when it has none. Throws when the project's device can't be asked.
+    pub async fn project_artwork(&self, space_id: String) -> CoreResult<Option<Vec<u8>>> {
+        let client = self.client.clone();
+        on_runtime(async move { client.project_artwork(&space_id).await }).await
+    }
+
     pub fn set_network_online(&self, online: bool) {
         self.client.set_network_online(online);
     }

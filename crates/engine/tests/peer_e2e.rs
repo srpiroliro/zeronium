@@ -1118,6 +1118,24 @@ async fn e2e_mobile_client_pairs_syncs_and_runs_remote_chat_over_direct_quic() {
     })
     .await;
 
+    // The phone reads the project's own picture (its app icon) from the folder on the desktop.
+    assert_eq!(mobile.project_artwork(space_id).await.expect("artwork lookup"), None);
+    let icon: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+        0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+        0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+        0x42, 0x60, 0x82,
+    ];
+    std::fs::create_dir_all(work_host.path().join("public")).unwrap();
+    std::fs::write(work_host.path().join("public/logo.png"), b"not the first choice").unwrap();
+    std::fs::write(work_host.path().join("public/favicon.png"), icon).unwrap();
+    assert_eq!(
+        mobile.project_artwork(space_id).await.expect("artwork read"),
+        Some(icon.to_vec()),
+        "the first of PROJECT_ARTWORK_PATHS there wins"
+    );
+
     // Create a new session on Desktop-Host from the mobile client & send a real prompt!
     let chat_id = mobile
         .create_session(zeronium_client::NewSession {

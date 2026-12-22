@@ -64,6 +64,8 @@ pub struct ProjectRef {
     pub name: String,
     pub color_index: u32,
     pub tile: TruchetTile,
+    /// The emoji the person gave the project, drawn on its hue instead of the tile.
+    pub emoji: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -129,6 +131,7 @@ pub struct ProjectView {
     pub path: String,
     pub color_index: u32,
     pub tile: TruchetTile,
+    pub emoji: Option<String>,
     pub device_id: String,
     pub device_name: Option<String>,
     pub device_online: bool,
@@ -359,6 +362,16 @@ pub(crate) fn change_request_for_chat<'a>(
         .and_then(|status| status.change_request.as_ref())
 }
 
+fn space_emoji(space: &Space) -> Option<String> {
+    space
+        .icon
+        .as_ref()
+        .and_then(|icon| icon.emoji.as_deref())
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .map(str::to_owned)
+}
+
 fn hash_row(row: &SessionRow) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     row.id.hash(&mut h);
@@ -476,6 +489,7 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
                 name: space.display_name().to_owned(),
                 color_index,
                 tile,
+                emoji: space_emoji(space),
             }
         });
     let device = rc.devices.get(chat.device_id.as_str());
@@ -835,6 +849,7 @@ pub(crate) fn derive(
                 path: space.path.clone(),
                 color_index,
                 tile,
+                emoji: space_emoji(space),
                 device_id: space.device_id.clone(),
                 device_name,
                 device_online: device_online(
@@ -954,6 +969,7 @@ fn snapshot_hash(s: &WorkspaceSnapshot) -> u64 {
         project.path.hash(&mut h);
         project.color_index.hash(&mut h);
         project.tile.hash(&mut h);
+        project.emoji.hash(&mut h);
         project.group_key.hash(&mut h);
         project.group_name.hash(&mut h);
         project.device_name.hash(&mut h);
@@ -1168,6 +1184,15 @@ mod tests {
         assert_eq!(snap2.project("mac-space").unwrap().tile.mask, p_mac.tile.mask);
         assert_eq!(snap2.project("mac-space").unwrap().tile.bg, 0x523302);
         assert_eq!(snap2.project("linux-space").unwrap().tile, snap2.project("mac-space").unwrap().tile);
+
+        // A project's emoji reaches its rows and its project view, and changes the snapshot.
+        assert_eq!(snap2.project("mac-space").unwrap().emoji, None);
+        state.spaces[0].icon = Some(zeronium_proto::SpaceIcon { emoji: Some("🚀".to_owned()), image: None, hue: Some("amber".to_owned()) });
+        let snap3 = derive(&state);
+        assert_ne!(snap2.content_hash, snap3.content_hash);
+        assert_eq!(snap3.project("mac-space").unwrap().emoji.as_deref(), Some("🚀"));
+        assert_eq!(snap3.session("c1").unwrap().project.as_ref().unwrap().emoji.as_deref(), Some("🚀"));
+        assert_eq!(snap3.project("linux-space").unwrap().emoji, None, "a clone keeps its own icon");
     }
 
     #[test]
