@@ -884,7 +884,55 @@ fn chart_fields(c: &zv::Chart, f: &mut Vec<(&str, Value)>) {
     if matches!(c.kind, zv::ChartKind::Bar | zv::ChartKind::Area) {
         (lo, hi) = (lo.min(0.), hi.max(0.));
     }
+    for r in &c.rules {
+        (lo, hi) = (lo.min(r.value), hi.max(r.value));
+    }
     f.push(("yaxis", axis(lo, hi, (c.y_min, c.y_max), &c.format)));
+    f.push((
+        "groups",
+        list(
+            c.groups
+                .iter()
+                .map(|g| {
+                    Value::record([
+                        ("label", Value::from(g.label.as_str())),
+                        ("start", num(g.start as f64)),
+                        ("span", num(g.span as f64)),
+                    ])
+                })
+                .collect(),
+        ),
+    ));
+    f.push((
+        "marks",
+        list(
+            c.marks
+                .iter()
+                .map(|m| {
+                    Value::record([
+                        ("at", num(m.at)),
+                        ("label", Value::from(m.label.as_str())),
+                        ("color", color_value(m.color)),
+                    ])
+                })
+                .collect(),
+        ),
+    ));
+    f.push((
+        "rules",
+        list(
+            c.rules
+                .iter()
+                .map(|r| {
+                    Value::record([
+                        ("y", num(r.value)),
+                        ("label", Value::from(r.label.as_str())),
+                        ("color", color_value(r.color)),
+                    ])
+                })
+                .collect(),
+        ),
+    ));
 }
 
 fn points_value(points: &[[f32; 2]]) -> Value {

@@ -86,6 +86,12 @@ struct SetHarnessEnabledParams {
     enabled: bool,
 }
 
+#[derive(Deserialize)]
+struct SetZeroniumToolParams {
+    name: String,
+    enabled: bool,
+}
+
 async fn update_harness_enabled(
     registry: &HarnessRegistry,
     harness: HarnessId,
@@ -2161,6 +2167,8 @@ fn forwardable(method: &str) -> bool {
             | methods::SET_CODE_MODE
             | methods::GET_ZERONIUM_MCP_ONLY
             | methods::SET_ZERONIUM_MCP_ONLY
+            | methods::GET_ZERONIUM_TOOLS
+            | methods::SET_ZERONIUM_TOOL
             | methods::SET_HARNESS_ENABLED
             | methods::LIST_MODELS
             | methods::LIST_SKILLS
@@ -2943,6 +2951,14 @@ impl RpcService for EngineRpc {
             }
             methods::GET_CODE_MODE => RpcReply::value(&self.registry.code_mode_settings()),
             methods::GET_ZERONIUM_MCP_ONLY => RpcReply::value(&self.registry.zeronium_mcp_only_settings()),
+            methods::GET_ZERONIUM_TOOLS => RpcReply::value(&self.registry.zeronium_tool_settings()),
+            methods::SET_ZERONIUM_TOOL => {
+                let p: SetZeroniumToolParams = parse_params(params)?;
+                self.registry
+                    .set_zeronium_tool(&p.name, p.enabled)
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&self.registry.zeronium_tool_settings())
+            }
             methods::SET_ZERONIUM_MCP_ONLY => {
                 let p: SetHarnessEnabledParams = parse_params(params)?;
                 self.registry

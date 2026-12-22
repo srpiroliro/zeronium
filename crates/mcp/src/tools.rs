@@ -20,9 +20,14 @@ mod mcp_servers;
 mod plugins;
 mod projects;
 mod sidebar;
+mod switches;
 mod themes;
 mod threads;
 pub use plugins::ListedTool;
+pub use switches::{
+    DISABLED_TOOLS_ENV, SwitchableTool, disabled_tools, disabled_tools_env_value,
+    load_disabled_tools_from_env, set_disabled_tools, switchable_tools, tool_enabled,
+};
 pub(crate) use plugins::is_plugin_tool_name;
 
 const MAX_BATCH: usize = 32;
@@ -583,7 +588,13 @@ are strings, numbers, or nodes.\n\
 - ui.chart { type = \"bar|line|area|scatter\", height = 220, x = { labels }, series = { { name, values = \
 { ... }, color } }, stacked, horizontal (bar), min, max, unit = \"ms\", prefix = \"$\", decimals, legend }. \
 Scatter series take points = { { x, y }, ... } (x_unit, x_decimals). Axes, gridlines, the legend, and a \
-hover readout are built in.\n\
+hover readout are built in. Annotate with marks = { { x = 84 (a category's 1-based index, fractions between \
+categories) or x = \"Fri 12:00\" (one of x's labels; a scatter's x value), label = \"drop\", color = \"danger\" } }: a \
+labelled vertical line for an event, the label above the plot; rules = { { y = 80, label = \"target\", color } }: \
+a labelled dashed line at a value; groups = { { label = \"Tue 08\", span = 24 }, ... }: runs of categories \
+labelled once each with a dotted line between runs (hours under their day), in place of every category's \
+label, which the hover readout still shows. With max (or min) set, values past it are cut off: bars end in a \
+broken cap, lines ride the edge; say so in a caption. Keep marks few and their labels short.\n\
 - ui.rule {} is a hairline divider; ui.space { size = 16 }; ui.link { label, url = \"https://...\" } \
 opens like a chat link.\n\
 - Controls: ui.tabs { options = { ... }, value, on_change = function(option) end }, ui.toggle { label, \
@@ -591,10 +602,10 @@ value = bool, on_change = function(on) end }, ui.slider { label, value, min, max
 = function(n) end }, ui.button { label, on_click = function() end, primary = bool }.\n\
 - ui.canvas { height = 240, draw = function(g, w, h, t) ... end, animate = bool, on_click = \
 function(x, y) end }: 2D drawing in pixels, origin top-left, w = the reply column's width. \
-g:line(x1, y1, x2, y2, { color, width, dash }), g:polyline(pts, { color, width }), g:polygon(pts, \
+g:line(x1, y1, x2, y2, { color, width, dash = 4 }), g:polyline(pts, { color, width }), g:polygon(pts, \
 { fill, stroke, width }), g:rect(x, y, w, h, { fill, stroke, radius }), g:circle(x, y, r, { fill, \
 stroke }), g:arc(x, y, r, a0, a1, { color } or { fill, inner = radius } for pie and donut sectors; \
-radians clockwise from 3 o'clock), g:text(x, y, str, { size, color, weight, align = \
+radians clockwise from 3 o'clock), g:text(x, y, str, { size = \"xs|sm|body\", color, weight, align = \
 \"start|center|end\", baseline = \"top|middle|bottom\", mono }). pts are { x1, y1, x2, y2, ... } or \
 { { x, y }, ... }. g.pointer is { x, y, down } while the pointer is over the canvas (draw hover \
 effects with it); t is seconds, and animate = true redraws every frame while visible.\n\
@@ -1214,7 +1225,7 @@ impl Tools {
 
     pub fn waits_on_background(&self) -> bool {
         let origin = self.zeronium.origin();
-        origin.chat_id.is_some() && origin.waits_on_background
+        origin.chat_id.is_some() && origin.waits_on_background && tool_enabled(WAIT_ON_BACKGROUND)
     }
 
     pub fn list(&self) -> Vec<ToolDef> {
@@ -1225,6 +1236,7 @@ impl Tools {
         delegation::adapt(&mut tools, self.delegation());
         tools
             .into_iter()
+            .filter(|tool| tool_enabled(tool.name))
             .filter(|tool| match tool.name {
                 ASK_USER | REQUEST_SECRET | SHOW_VISUAL | SHOW_IMAGE => in_chat,
                 WAIT_ON_BACKGROUND => waits,
@@ -1310,6 +1322,12 @@ impl Tools {
     }
 
     pub async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
+        if !tool_enabled(name) {
+            return Err(format!(
+                "`{name}` is turned off in Zeronium's settings (Settings → Zeronium tools); \
+                 do without it"
+            ));
+        }
         let result = match name {
             ZERONIUM_DISCOVER => return Box::pin(self.zeronium_discover(args)).await,
             ZERONIUM_CALL => return Box::pin(self.zeronium_call(args)).await,

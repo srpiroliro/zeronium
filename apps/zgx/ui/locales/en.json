@@ -2684,6 +2684,26 @@
       "remove": "Delete",
       "remove_title": "Delete this skill?",
       "remove_body": "{name} leaves your library. Bots keep their own copies."
+    },
+    "agent_tools": {
+      "title": "Agent tools",
+      "terms": "agent tools zeronium tools mcp show_visual ask_user request_secret run_command charts visuals context instructions turn off disable",
+      "description": "Zeronium's own tools for the agents on a device. A tool you turn off is hidden from them and left out of their instructions, so it takes none of their context. Chats pick up a change on their next turn.",
+      "device": "Device",
+      "this_device": "This computer",
+      "failed": {
+        "title": "Couldn't load this device's tools",
+        "body": "Its Zeronium may be offline or too old to have this setting. Update Zeronium there and try again."
+      },
+      "group": {
+        "chat": "In the chat",
+        "chats": "Chats and delegation",
+        "devices": "Devices and commands",
+        "projects": "Projects",
+        "mcp": "MCP servers",
+        "plugins": "Plugins and templates",
+        "themes": "Themes"
+      }
     }
   },
   "common": {

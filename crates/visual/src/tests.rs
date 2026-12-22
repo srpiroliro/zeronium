@@ -245,6 +245,77 @@ fn charts_and_tables_parse() {
     assert_eq!(table.columns[1].align, Align::End);
 }
 
+fn chart_of(source: &str) -> Result<crate::Chart, String> {
+    let mut visual = Visual::load(source, 1).map_err(|e| e.to_string())?;
+    let tree = visual.render().map_err(|e| e.to_string())?;
+    let node = find(&tree, &|n| matches!(n.kind, NodeKind::Chart(_))).unwrap();
+    let NodeKind::Chart(chart) = &node.kind else {
+        unreachable!()
+    };
+    Ok((**chart).clone())
+}
+
+#[test]
+fn charts_take_groups_marks_and_rules() {
+    let chart = chart_of(
+        r#"
+        local x, v = {}, {}
+        for d, day in { "Tue", "Wed", "Thu" } do
+          for h = 0, 23 do
+            table.insert(x, day .. " " .. h)
+            table.insert(v, h)
+          end
+        end
+        return ui.chart { type = "bar", x = x, series = { { values = v } }, max = 20,
+          groups = { { label = "Tue", span = 24 }, { "Wed", 24 }, { label = "Thu", span = 24 } },
+          marks = { { x = 37, label = "drop", color = "danger" }, { x = "Thu 5" }, { 60.5, "between" } },
+          rules = { { y = 10, label = "target" }, { 15 } } }
+        "#,
+    )
+    .unwrap();
+    let starts: Vec<_> = chart
+        .groups
+        .iter()
+        .map(|g| (g.label.as_str(), g.start, g.span))
+        .collect();
+    assert_eq!(starts, [("Tue", 0, 24), ("Wed", 24, 24), ("Thu", 48, 24)]);
+    let marks: Vec<_> = chart
+        .marks
+        .iter()
+        .map(|m| (m.at, m.label.as_str()))
+        .collect();
+    assert_eq!(marks, [(36.0, "drop"), (53.0, ""), (59.5, "between")]);
+    assert_eq!(chart.marks[0].color, Color::token(Token::Danger));
+    assert_eq!(chart.marks[1].color, Color::token(Token::Accent));
+    assert_eq!(chart.rules[0].value, 10.0);
+    assert_eq!(chart.rules[1].color, Color::token(Token::Muted));
+    assert_eq!(chart.y_max, Some(20.0));
+}
+
+#[test]
+fn chart_annotations_explain_their_mistakes() {
+    let err = |props: &str| {
+        chart_of(&format!(
+            r#"return ui.chart {{ type = "bar", x = {{ "a", "b", "c" }}, series = {{ {{ values = {{ 1, 2, 3 }} }} }}, {props} }}"#
+        ))
+        .unwrap_err()
+    };
+    assert!(err(r#"marks = { { x = "z" } }"#).contains("isn't one of x's labels"));
+    assert!(err("marks = { { x = 9 } }").contains("outside the chart's 3 categories"));
+    assert!(err("groups = { { label = \"a\", span = 4 } }").contains("only 3 categories"));
+    assert!(err("groups = { { label = \"a\", span = 0 } }").contains("needs span"));
+    assert!(err("rules = { { label = \"no value\" } }").contains("needs y"));
+    assert!(err("marks = { { x = 1, at = 2 } }").contains("has no 'at'"));
+    assert!(err("horizontal = true, groups = { { \"a\", 3 } }").contains("vertical"));
+    assert!(err("horizontal = true, marks = { { x = 1 } }").contains("vertical"));
+    let scatter = chart_of(
+        r#"return ui.chart { type = "scatter", series = { { points = { { 1, 2 }, { 3, 4 } } } },
+          marks = { { x = 2.5, label = "cutover" } } }"#,
+    )
+    .unwrap();
+    assert_eq!(scatter.marks[0].at, 2.5);
+}
+
 #[test]
 fn the_hover_advice_example_checks_clean() {
     check(

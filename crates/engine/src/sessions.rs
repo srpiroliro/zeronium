@@ -313,6 +313,8 @@ struct RunHandle {
     delegation: zeronium_mcp::Delegation,
     extra_mcp_key: [u8; 32],
     tools_mode: ZeroniumToolsMode,
+    /// The Zeronium tools that were off (Settings → Zeronium tools) when this session started.
+    tools_off: std::collections::BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1461,6 +1463,7 @@ impl SessionsEngine {
                 h.delegation,
                 h.extra_mcp_key.clone(),
                 h.tools_mode,
+                h.tools_off.clone(),
             )
         });
         if let Some((
@@ -1482,6 +1485,7 @@ impl SessionsEngine {
             delegation,
             extra_mcp_key,
             tools_mode,
+            tools_off,
         )) = routed
         {
             if idle {
@@ -1503,6 +1507,7 @@ impl SessionsEngine {
                 || self.delegation_changed(chat_id, delegation)
                 || self.extra_mcp_changed(chat_id, harness_id, &request, &extra_mcp_key)
                 || self.tools_mode_changed(chat_id, harness_id, &request, tools_mode)
+                || self.zeronium_tools_changed(chat_id, &tools_off)
             {
                 None
             } else {
@@ -1771,6 +1776,7 @@ impl SessionsEngine {
                 delegation,
                 extra_mcp_key: self.inner.expected_extra_mcp_key(chat_id, harness_id, &request),
                 tools_mode: self.inner.zeronium_tools_mode(harness_id, &request),
+                tools_off: zeronium_mcp::disabled_tools(),
             },
         );
         drop(runs);
@@ -1892,6 +1898,21 @@ impl SessionsEngine {
         }
         tracing::info!(chat = %chat_id, harness = ?harness_id,
             "native subagents switched; replacing the parked session");
+        true
+    }
+
+    fn zeronium_tools_changed(
+        &self,
+        chat_id: &str,
+        started: &std::collections::BTreeSet<String>,
+    ) -> bool {
+        if *started == zeronium_mcp::disabled_tools()
+            || self.turn_in_flight(chat_id)
+            || self.holds_background_work(chat_id)
+        {
+            return false;
+        }
+        tracing::info!(chat = %chat_id, "Zeronium tools switched; replacing the parked session");
         true
     }
 
@@ -3941,6 +3962,10 @@ impl Inner {
                 zeronium_proto::McpServer::ASYNC_DELEGATION_ENV.to_owned(),
                 value.to_owned(),
             );
+        }
+        let tools_off = zeronium_mcp::disabled_tools_env_value();
+        if !tools_off.is_empty() {
+            env.insert(zeronium_mcp::DISABLED_TOOLS_ENV.to_owned(), tools_off);
         }
         let endpoint = lock(&self.mcp_endpoint).clone();
         if let Some(endpoint) = endpoint {
@@ -10785,6 +10810,7 @@ mod tests {
                 delegation: zeronium_mcp::Delegation::Off,
                 extra_mcp_key: [0u8; 32],
                 tools_mode: ZeroniumToolsMode::None,
+                tools_off: Default::default(),
             },
         );
 

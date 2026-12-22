@@ -79,8 +79,18 @@ struct HarnessPrefsFile {
     native_subagents_off: Vec<HarnessId>,
     code_mode_on: Vec<HarnessId>,
     zeronium_mcp_only_on: Vec<HarnessId>,
+    /// Zeronium tools turned off in Settings → Zeronium tools, for every agent on this device.
+    zeronium_tools_off: Vec<String>,
     #[serde(skip_serializing)]
     enabled: Option<Vec<HarnessId>>,
+}
+
+/// Settings → Zeronium tools: every built-in tool that can be turned off, and which are off.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZeroniumToolSettings {
+    pub tools: Vec<zeronium_mcp::SwitchableTool>,
+    pub off: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -445,6 +455,7 @@ impl HarnessRegistry {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(path);
         self.migrate_legacy_prefs();
+        zeronium_mcp::set_disabled_tools(&self.prefs().zeronium_tools_off);
     }
 
     fn migrate_legacy_prefs(&self) {
@@ -576,6 +587,41 @@ impl HarnessRegistry {
                 _ => return Ok(()),
             }
         }
+        self.persist_prefs();
+        Ok(())
+    }
+
+    pub fn zeronium_tool_settings(&self) -> ZeroniumToolSettings {
+        let tools = zeronium_mcp::switchable_tools();
+        let off = self
+            .prefs()
+            .zeronium_tools_off
+            .iter()
+            .filter(|name| tools.iter().any(|t| t.name == name.as_str()))
+            .cloned()
+            .collect();
+        ZeroniumToolSettings { tools, off }
+    }
+
+    /// Turns a Zeronium tool on or off for every agent on this device. Chats pick it up on their
+    /// next turn (a parked session is replaced so its instructions drop or regain the tool).
+    pub fn set_zeronium_tool(&self, name: &str, on: bool) -> Result<(), String> {
+        if !zeronium_mcp::switchable_tools().iter().any(|t| t.name == name) {
+            return Err(format!("`{name}` isn't a Zeronium tool that can be turned off"));
+        }
+        let off = {
+            let mut prefs = self.prefs();
+            match (on, prefs.zeronium_tools_off.iter().any(|n| n == name)) {
+                (true, true) => prefs.zeronium_tools_off.retain(|n| n != name),
+                (false, false) => {
+                    prefs.zeronium_tools_off.push(name.to_owned());
+                    prefs.zeronium_tools_off.sort();
+                }
+                _ => return Ok(()),
+            }
+            prefs.zeronium_tools_off.clone()
+        };
+        zeronium_mcp::set_disabled_tools(&off);
         self.persist_prefs();
         Ok(())
     }
@@ -1566,6 +1612,31 @@ mod tests {
         assert_eq!(before.supports_steering, after.supports_steering);
         assert_eq!(before.steering_mode, after.steering_mode);
         assert_eq!(before.reasoning_levels, after.reasoning_levels);
+    }
+
+    #[test]
+    fn zeronium_tools_switch_off_persist_and_reach_the_tool_server() {
+        // `delete_theme` stands in for any tool; nothing else in these tests depends on it.
+        let dir = tempfile::tempdir().unwrap();
+        let registry = HarnessRegistry::new();
+        registry.load_prefs(dir.path());
+        let settings = registry.zeronium_tool_settings();
+        assert!(settings.tools.iter().any(|t| t.name == "show_visual" && t.group == "chat"));
+        assert!(!settings.tools.iter().any(|t| t.name == "whoami"));
+        assert!(registry.set_zeronium_tool("whoami", false).is_err());
+        assert!(registry.set_zeronium_tool("no_such_tool", false).is_err());
+
+        registry.set_zeronium_tool("delete_theme", false).unwrap();
+        registry.set_zeronium_tool("delete_theme", false).unwrap();
+        assert_eq!(registry.zeronium_tool_settings().off, vec!["delete_theme".to_owned()]);
+        assert!(!zeronium_mcp::tool_enabled("delete_theme"));
+
+        let reloaded = HarnessRegistry::new();
+        reloaded.load_prefs(dir.path());
+        assert_eq!(reloaded.zeronium_tool_settings().off, vec!["delete_theme".to_owned()]);
+        reloaded.set_zeronium_tool("delete_theme", true).unwrap();
+        assert!(reloaded.zeronium_tool_settings().off.is_empty());
+        assert!(zeronium_mcp::tool_enabled("delete_theme"));
     }
 
     #[test]

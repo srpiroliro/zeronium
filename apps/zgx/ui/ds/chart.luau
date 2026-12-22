@@ -8,6 +8,76 @@ export type Props = {
 
 local PAD_TOP, PAD_RIGHT, LABEL_GAP, X_LABELS = 8, 6, 8, 22
 local DOT = 8
+-- A bar cut off at a fixed max ends in a short cap above a gap, the usual broken-bar cue.
+local BREAK_CAP, BREAK_GAP = 3, 3
+
+local function any_label(list: { any }?): boolean
+	for _, item in list or {} do
+		if item.label and item.label ~= "" then
+			return true
+		end
+	end
+	return false
+end
+
+-- Mark labels sit right of their line when that fits, else left of it. A label that would
+-- overlap one already placed flips the previous label to the left once, and is dropped if it
+-- still can't fit, so labels never print over each other.
+local LABEL_PAD, LABEL_SPACE = 4, 8
+local function place_marks(items: { any }, width: number): { any }
+	table.sort(items, function(a, b)
+		return a.x < b.x
+	end)
+	local placed: { any } = {}
+	local function span(l: any, before: boolean): (number, number)
+		if before then
+			return l.x - LABEL_PAD - l.w, l.x - LABEL_PAD
+		end
+		return l.x + LABEL_PAD, l.x + LABEL_PAD + l.w
+	end
+	local function fits(l: any, before: boolean, skip: number?): boolean
+		local a, b = span(l, before)
+		if a < 0 or b > width then
+			return false
+		end
+		for i, p in placed do
+			if i ~= skip then
+				local pa, pb = span(p, p.before)
+				if a < pb + LABEL_SPACE and b > pa - LABEL_SPACE then
+					return false
+				end
+			end
+		end
+		return true
+	end
+	local function side(l: any): boolean?
+		if fits(l, false) then
+			return false
+		elseif fits(l, true) then
+			return true
+		end
+		return nil
+	end
+	for _, l in items do
+		local before = side(l)
+		local prev = placed[#placed]
+		if before == nil and prev and not prev.before and fits(prev, true, #placed) then
+			prev.before = true
+			before = side(l)
+			if before == nil then
+				prev.before = false
+			end
+		end
+		if before ~= nil then
+			l.before = before
+			table.insert(placed, l)
+		end
+	end
+	for _, l in placed do
+		l.at = if l.before then l.x - LABEL_PAD else l.x + LABEL_PAD
+	end
+	return placed
+end
 
 local function fade(color: any, alpha: number): any
 	if type(color) == "table" then
@@ -56,7 +126,9 @@ return ui.component(function(props: Props): Node
 			left = math.max(left, lw)
 		end
 		left = math.min(left, w * 0.4) + LABEL_GAP
-		local top, bottom = PAD_TOP, X_LABELS
+		local marks, rules, groups = d.marks or {}, d.rules or {}, d.groups or {}
+		-- Mark labels sit in a strip above the plot, so they never cover the data.
+		local top, bottom = PAD_TOP + (if any_label(marks) then size + 6 else 0), X_LABELS
 		local pw, ph = math.max(1, w - left - PAD_RIGHT), math.max(1, h - top - bottom)
 		geometry.left, geometry.top, geometry.w, geometry.h, geometry.n = left, top, pw, ph, count
 		geometry.horizontal = horizontal
@@ -70,6 +142,49 @@ return ui.component(function(props: Props): Node
 			return left + (v - lo) / span * pw
 		end
 		local hover = hovered:get()
+		local labels_up = any_label(marks)
+
+		-- Rules and marks draw over the data; `mark_x` turns a mark's position into pixels.
+		local function annotate(mark_x: (number) -> number)
+			for _, r in rules do
+				local v = r.y
+				if type(v) == "number" and v >= lo and v <= hi then
+					local paint = ink.canvas(r.color or "muted")
+					local label = r.label or ""
+					if horizontal then
+						local x = vx(v)
+						c:line(x, top, x, top + ph, paint, 1, { dash = { 4, 3 } })
+						if label ~= "" then
+							c:text(label, x + 4, top, { size = size, color = "$text.secondary", align = "start", baseline = "top" })
+						end
+					else
+						local yy = vy(v)
+						c:line(left, yy, left + pw, yy, paint, 1, { dash = { 4, 3 } })
+						if label ~= "" then
+							c:text(label, left + pw, yy - 3, { size = size, color = "$text.secondary", align = "end", baseline = "bottom" })
+						end
+					end
+				end
+			end
+			local shown = {}
+			for _, m in marks do
+				local x = mark_x(m.at or 0)
+				if x >= left - 0.5 and x <= left + pw + 0.5 then
+					c:line(x, if labels_up then PAD_TOP else top, x, top + ph, ink.canvas(m.color or "accent"), 1.5)
+					if (m.label or "") ~= "" then
+						table.insert(shown, { x = x, label = m.label, w = c:measure_text(m.label, { size = size }) })
+					end
+				end
+			end
+			for _, l in place_marks(shown, w) do
+				c:text(l.label, l.at, PAD_TOP, {
+					size = size,
+					color = "$text.secondary",
+					align = if l.before then "end" else "start",
+					baseline = "top",
+				})
+			end
+		end
 
 		for i, t in y.ticks or {} do
 			local label = (y.labels or {})[i] or ""
@@ -104,6 +219,7 @@ return ui.component(function(props: Props): Node
 					c:circle(sx(pts[i]), vy(pts[i + 1]), 3.5, color)
 				end
 			end
+			annotate(sx)
 			return
 		end
 
@@ -119,6 +235,31 @@ return ui.component(function(props: Props): Node
 			for i, label in cats do
 				local yy = top + (i - 0.5) * band
 				c:text(tostring(label), left - LABEL_GAP, yy, { size = size, color = if hover == i then "$text.primary" else faint, align = "end", baseline = "middle" })
+			end
+		elseif #groups > 0 then
+			-- Grouped categories (hours under their day): a dotted line between groups and one
+			-- label per group, thinned when the narrowest group can't fit the widest label.
+			local widest_group, narrowest = 0, math.huge
+			for _, g in groups do
+				widest_group = math.max(widest_group, (c:measure_text(tostring(g.label or ""), { size = size })))
+				narrowest = math.min(narrowest, (g.span or 1) * band)
+			end
+			local every = math.max(1, math.ceil((widest_group + 12) / math.max(1, narrowest)))
+			for gi, g in groups do
+				local start, span = g.start or 0, g.span or 1
+				if start > 0 then
+					local x = left + start * band
+					c:line(x, top, x, top + ph, grid, 1, { dash = { 2, 3 } })
+				end
+				if (gi - 1) % every == 0 then
+					local inside = hover > start and hover <= start + span
+					c:text(tostring(g.label or ""), left + (start + span / 2) * band, top + ph + 6, {
+						size = size,
+						color = if inside then "$text.primary" else faint,
+						align = "center",
+						baseline = "top",
+					})
+				end
 			end
 		else
 			local every = math.max(1, math.ceil((widest + 12) / band))
@@ -166,18 +307,35 @@ return ui.component(function(props: Props): Node
 						end
 						local color = ink.canvas(s.color or `chart{si}`)
 						local offset = if stacked then 0 else (si - 1) * per
+						local thick = math.max(1, per - gap)
+						local cut = b > hi and not stacked
 						if horizontal then
 							local y0 = top + (i - 1) * band + (band - group) / 2 + offset + gap / 2
 							local x0, x1 = vx(math.max(a, lo)), vx(math.min(b, hi))
-							c:rect(x0, y0, math.max(0, x1 - x0), math.max(1, per - gap), color, radius)
+							local long = x1 - x0
+							if cut and long > BREAK_CAP + BREAK_GAP + 2 then
+								c:rect(x0, y0, long - BREAK_CAP - BREAK_GAP, thick, color, radius)
+								c:rect(x1 - BREAK_CAP, y0, BREAK_CAP, thick, color, math.min(radius, 1))
+							else
+								c:rect(x0, y0, math.max(0, long), thick, color, radius)
+							end
 						else
 							local x0 = left + (i - 1) * band + (band - group) / 2 + offset + gap / 2
 							local y0, y1 = vy(math.min(b, hi)), vy(math.max(a, lo))
-							c:rect(x0, y0, math.max(1, per - gap), math.max(0, y1 - y0), color, radius)
+							local long = y1 - y0
+							if cut and long > BREAK_CAP + BREAK_GAP + 2 then
+								c:rect(x0, y0, thick, BREAK_CAP, color, math.min(radius, 1))
+								c:rect(x0, y0 + BREAK_CAP + BREAK_GAP, thick, long - BREAK_CAP - BREAK_GAP, color, radius)
+							else
+								c:rect(x0, y0, thick, math.max(0, long), color, radius)
+							end
 						end
 					end
 				end
 			end
+			annotate(function(at: number): number
+				return left + (at + 0.5) * band
+			end)
 			return
 		end
 
@@ -199,7 +357,8 @@ return ui.component(function(props: Props): Node
 			for i = 1, count do
 				local v = value_at(s, i)
 				if v then
-					tops[i] = if stacked then base[i] + v else v
+					-- Points past a fixed min or max ride the plot's edge instead of leaving it.
+					tops[i] = math.clamp(if stacked then base[i] + v else v, lo, hi)
 				end
 			end
 			local runs: { { number } } = {}
@@ -251,6 +410,9 @@ return ui.component(function(props: Props): Node
 				end
 			end
 		end
+		annotate(function(at: number): number
+			return cx(at + 1)
+		end)
 	end
 
 	local function pointer(e: any)
@@ -263,20 +425,12 @@ return ui.component(function(props: Props): Node
 		hovered:set(if at >= 0 and at < 1 then i else 0)
 	end
 
-	local function legend(): boolean
-		local d = data()
-		if d.legend == false then
-			return false
-		end
-		for _, s in d.series or {} do
-			if s.name and s.name ~= "" then
-				return true
-			end
-		end
-		return false
-	end
+	-- The row above the plot is always there, as on iOS: it holds the legend at rest and the
+	-- hover readout under the pointer (even with legend = false or an unnamed series), so
+	-- hovering never moves the reply.
 	local function entries(): boolean
-		return #(data().series or {}) > 1 or hovered:get() > 0
+		local d = data()
+		return (d.legend ~= false and #(d.series or {}) > 1) or hovered:get() > 0
 	end
 	local resting = ui.use_state(0)
 	local function category(): string
@@ -296,48 +450,47 @@ return ui.component(function(props: Props): Node
 		class = "chart",
 		w_full = true,
 		gap = "$space.2",
-		ui.show(
-			legend,
-			ui.row {
-				class = "chart-legend",
-				flex_wrap = true,
-				items = "center",
-				gap = "$space.4",
-				min_h = function(): number
-					return n("zeronium.visual.text.sm.line", 20)
+		ui.row {
+			class = "chart-legend",
+			flex_wrap = true,
+			items = "center",
+			gap = "$space.4",
+			min_h = function(): number
+				return n("zeronium.visual.text.sm.line", 20)
+			end,
+			h = function(): number?
+				local h = resting:get()
+				return if hovered:get() > 0 and h > 0 then h else nil
+			end,
+			on_resize = function(size: { w: number, h: number })
+				if hovered:peek() == 0 and math.abs(resting:peek() - size.h) >= 0.5 then
+					resting:set(size.h)
+				end
+			end,
+			ui.show(
+				function(): boolean
+					return category() ~= ""
 				end,
-				h = function(): number?
-					local h = resting:get()
-					return if hovered:get() > 0 and h > 0 then h else nil
-				end,
-				on_resize = function(size: { w: number, h: number })
-					if hovered:peek() == 0 and math.abs(resting:peek() - size.h) >= 0.5 then
-						resting:set(size.h)
-					end
-				end,
-				ui.show(
-					function(): boolean
-						return category() ~= ""
-					end,
-					ui.text {
-						category,
-						literal = true,
-						text_size = text_sm.size,
-						line_height = text_sm.line,
-						weight = "$font.weight.medium",
-						color = "$text.primary",
-					}
-				),
-				ui.each(names, function(si: number): Node
-					local function s(): any
-						return (data().series or {})[si] or {}
-					end
-					local function shown(): string
-						local i = hovered:get()
-						local v = if i > 0 then value_at(s(), i) else nil
-						return if v then ink.format(v, data().fmt) else ""
-					end
-					return ui.show(entries, ui.row {
+				ui.text {
+					category,
+					literal = true,
+					text_size = text_sm.size,
+					line_height = text_sm.line,
+					weight = "$font.weight.medium",
+					color = "$text.primary",
+				}
+			),
+			ui.each(names, function(si: number): Node
+				local function s(): any
+					return (data().series or {})[si] or {}
+				end
+				local function shown(): string
+					local i = hovered:get()
+					local v = if i > 0 then value_at(s(), i) else nil
+					return if v then ink.format(v, data().fmt) else ""
+				end
+				return ui.show(entries, function(): Node
+					return ui.row {
 						items = "center",
 						gap = "$zeronium.space.tight",
 						ui.div {
@@ -362,20 +515,22 @@ return ui.component(function(props: Props): Node
 							function(): boolean
 								return shown() ~= ""
 							end,
-							ui.text {
-								shown,
-								literal = true,
-								tabular = true,
-								text_size = text_sm.size,
-								line_height = text_sm.line,
-								weight = "$font.weight.medium",
-								color = "$text.primary",
-							}
+							function(): Node
+								return ui.text {
+									shown,
+									literal = true,
+									tabular = true,
+									text_size = text_sm.size,
+									line_height = text_sm.line,
+									weight = "$font.weight.medium",
+									color = "$text.primary",
+								}
+							end
 						),
-					})
-				end, { flex_wrap = true, items = "center" }),
-			}
-		),
+					}
+				end)
+			end, { flex_wrap = true, items = "center" }),
+		},
 		ui.canvas {
 			class = "chart-plot",
 			w_full = true,
