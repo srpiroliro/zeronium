@@ -21,13 +21,7 @@ title; `whoami` gives yours. \
 For parallel work, start every chat before waiting on any: `create_chats` or `send_messages` \
 (or `wait: false`, then `wait_for_turn`).\n\
 \n\
-Where `show_visual` is offered and a chart, table, diagram, dashboard, or 3D view would say \
-more than prose, show one with it before your final reply, and don't restate it there. Show \
-an image file with `show_image`. When you need the person to pick among options or answer a \
-clarifying question and you don't already have a native interactive question tool, use `ask_user` \
-so an interactive form appears in their composer instead of plain text bullets. When you need a \
-password, token, API key or other secret from the person, call `request_secret` instead of asking \
-in chat: they type it into a private form and you get a file to read it from inside commands.";
+{CHAT_TOOLS}";
 
 const WAITS_ON_BACKGROUND: &str = "\n\n\
 Before ending a turn while background work you'll come back to is still running (tests, a \
@@ -47,6 +41,69 @@ const SIDE_CHATS_ONLY: &str = "\n\n\
 Your own subagent tools are turned off in Zeronium's settings: where you would start a \
 subagent, delegate through Zeronium chats instead, with `create_chats` (or `create_chat`).";
 
+/// The tools a person turned off in Settings → Zeronium tools (see `tools::switches`), as the
+/// instructions see them: what's off isn't mentioned, so it costs the agent no context.
+struct Enabled(std::collections::BTreeSet<String>);
+
+impl Enabled {
+    fn now() -> Self {
+        Self(crate::tools::disabled_tools())
+    }
+
+    fn on(&self, tool: &str) -> bool {
+        !self.0.contains(tool)
+    }
+
+    fn delegating(&self) -> bool {
+        self.on("create_chat") || self.on("create_chats")
+    }
+
+    /// What to do with visuals, images, questions and secrets, one sentence per tool that's on.
+    fn chat_tools(&self) -> String {
+        let mut out = String::new();
+        if self.on("show_visual") {
+            out.push_str(
+                "When an answer has data with a trend or a comparison, show it as a chart, and show any \
+                 chart, table, diagram, dashboard, or 3D view asked for, with `show_visual` (inspect its \
+                 schema first) before your final reply; a markdown table or a screenshot file is not a \
+                 chart. ",
+            );
+        }
+        if self.on("show_image") {
+            out.push_str(if self.on("show_visual") {
+                "Show image files with `show_image`. "
+            } else {
+                "Show image files with `show_image`, before your final reply. "
+            });
+        }
+        if self.on("ask_user") {
+            out.push_str(
+                "When you need the person to pick among options or answer a clarifying question and you \
+                 don't already have a native interactive question tool, use `ask_user` so an interactive \
+                 form appears in their composer. ",
+            );
+        }
+        if self.on("request_secret") {
+            out.push_str(
+                "When you need a password, token, API key or other secret from the person, call \
+                 `request_secret` instead of asking in chat: they type it into a private form and you get \
+                 a file to read it from inside commands. ",
+            );
+        }
+        out
+    }
+
+    fn fill(&self, text: &str) -> String {
+        let mut out = text.replace("{CHAT_TOOLS}", &self.chat_tools());
+        if !self.on("show_visual") {
+            out = out
+                .replace(" (fetch `show_visual` before using it)", "")
+                .replace(" and guide (run before `show_visual`)", " and guide");
+        }
+        out
+    }
+}
+
 pub fn cli_instructions(
     waits: bool,
     side_chats_only: bool,
@@ -55,6 +112,28 @@ pub fn cli_instructions(
     sandboxed_bridge: bool,
     allow_external_pool_calls: bool,
 ) -> String {
+    cli_instructions_with(
+        &Enabled::now(),
+        waits,
+        side_chats_only,
+        delegation,
+        external_servers,
+        sandboxed_bridge,
+        allow_external_pool_calls,
+    )
+}
+
+fn cli_instructions_with(
+    enabled: &Enabled,
+    waits: bool,
+    side_chats_only: bool,
+    delegation: crate::Delegation,
+    external_servers: &[String],
+    sandboxed_bridge: bool,
+    allow_external_pool_calls: bool,
+) -> String {
+    let waits = waits && enabled.on("wait_on_background");
+    let side_chats_only = side_chats_only && enabled.delegating();
     let mut out = if sandboxed_bridge {
         if allow_external_pool_calls {
             String::from(
@@ -64,8 +143,7 @@ pub fn cli_instructions(
                  - `zeronium_call` with `{ \"kind\": \"zeronium\", \"tool\": \"<name>\", \"arguments\": {...} }` — run a Zeronium tool as this chat (e.g. `{\"tool\":\"whoami\"}`)\n\
                  - `zeronium_discover` / `zeronium_call` with `{ \"kind\": \"mcp\", \"server\"?, \"tool\"?, \"arguments\"? }` — discover and call external MCP server tools\n\
                  Chats are named by id, unique id prefix, or exact title; `whoami` gives yours. \
-                 When an answer has data with a trend or a comparison, show it as a chart, and show any chart, table, diagram, dashboard, or 3D view asked for, with `show_visual` (inspect its schema first) before your final reply; a markdown table or a screenshot file is not a chart. Show image files with `show_image`. \
-                 When you need the person to pick among options or answer a clarifying question and you don't already have a native interactive question tool, use `ask_user` so an interactive form appears in their composer. When you need a password, token, API key or other secret from the person, call `request_secret` instead of asking in chat: they type it into a private form and you get a file to read it from inside commands. \
+                 {CHAT_TOOLS}\
                  The legacy `zeronium` MCP tools (`mcp__zeronium__*`) have been replaced by `zeronium_discover` and `zeronium_call` above — the server has not disconnected.",
             )
         } else {
@@ -76,8 +154,7 @@ pub fn cli_instructions(
                  - `zeronium_call` with `{ \"kind\": \"zeronium\", \"tool\": \"<name>\", \"arguments\": {...} }` — run a Zeronium tool as this chat (e.g. `{\"tool\":\"whoami\"}`)\n\
                  Connected external MCP servers are attached directly as approval-gated MCP tools — call those tools directly rather than through `zeronium_call`.\n\
                  Chats are named by id, unique id prefix, or exact title; `whoami` gives yours. \
-                 When an answer has data with a trend or a comparison, show it as a chart, and show any chart, table, diagram, dashboard, or 3D view asked for, with `show_visual` (inspect its schema first) before your final reply; a markdown table or a screenshot file is not a chart. Show image files with `show_image`. \
-                 When you need the person to pick among options or answer a clarifying question and you don't already have a native interactive question tool, use `ask_user` so an interactive form appears in their composer. When you need a password, token, API key or other secret from the person, call `request_secret` instead of asking in chat: they type it into a private form and you get a file to read it from inside commands. \
+                 {CHAT_TOOLS}\
                  The legacy `zeronium` MCP tools (`mcp__zeronium__*`) have been replaced by `zeronium_discover` and `zeronium_call` above — the server has not disconnected.",
             )
         }
@@ -89,11 +166,11 @@ pub fn cli_instructions(
              - `zeronium tool call <name> --stdin` (preferred for prompts, messages, scripts, or sensitive payloads via heredoc/pipe) or `zeronium tool call <name> '<json>'` for tiny calls (e.g. `zeronium tool call whoami`)\n\
              - `zeronium mcp servers` / `zeronium mcp tools [server] [--search <q>]` / `zeronium mcp schema <server> <tool>` / `zeronium mcp call <server> <tool> --stdin` — discover and call external MCP server tools\n\
              Chats are named by id, unique id prefix, or exact title; `whoami` gives yours. \
-             When an answer has data with a trend or a comparison, show it as a chart, and show any chart, table, diagram, dashboard, or 3D view asked for, with `show_visual` (inspect its schema first) before your final reply; a markdown table or a screenshot file is not a chart. Show image files with `show_image`. \
-             When you need the person to pick among options or answer a clarifying question and you don't already have a native interactive question tool, use `ask_user` so an interactive form appears in their composer. When you need a password, token, API key or other secret from the person, call `request_secret` instead of asking in chat: they type it into a private form and you get a file to read it from inside commands. \
+             {CHAT_TOOLS}\
              The legacy `zeronium` MCP server (`mcp__zeronium__*` tools) has been replaced by the `zeronium` CLI above — it has not disconnected. If earlier turns in this chat called `zeronium` MCP tools, run `zeronium tool ...` or `zeronium mcp ...` in your shell instead.",
         )
     };
+    out = enabled.fill(&out);
     if !external_servers.is_empty() {
         out.push_str("\n\nConnected external MCP servers: ");
         out.push_str(&external_servers.join(", "));
@@ -101,10 +178,11 @@ pub fn cli_instructions(
     }
     match delegation {
         crate::Delegation::Off => {}
-        crate::Delegation::Parent => {
+        crate::Delegation::Parent if enabled.delegating() => {
             out.push_str("\n\n");
             out.push_str(DELEGATES);
         }
+        crate::Delegation::Parent => {}
         crate::Delegation::Child => {
             out.push_str("\n\n");
             out.push_str(DELEGATE);
@@ -156,18 +234,24 @@ pub(crate) fn instructions(
     delegation: crate::Delegation,
     external_servers: &[String],
 ) -> std::borrow::Cow<'static, str> {
+    instructions_with(&Enabled::now(), waits, side_chats_only, delegation, external_servers).into()
+}
+
+fn instructions_with(
+    enabled: &Enabled,
+    waits: bool,
+    side_chats_only: bool,
+    delegation: crate::Delegation,
+    external_servers: &[String],
+) -> String {
+    let waits = waits && enabled.on("wait_on_background");
+    let side_chats_only = side_chats_only && enabled.delegating();
     let parallel = match delegation {
-        crate::Delegation::Off => PARALLEL,
-        crate::Delegation::Parent => DELEGATES,
+        crate::Delegation::Off if enabled.on("create_chats") || enabled.on("send_messages") => PARALLEL,
+        crate::Delegation::Parent if enabled.delegating() => DELEGATES,
         crate::Delegation::Child => DELEGATE,
+        _ => "",
     };
-    if !waits
-        && !side_chats_only
-        && delegation == crate::Delegation::Off
-        && external_servers.is_empty()
-    {
-        return INSTRUCTIONS.into();
-    }
     let waits = if waits { WAITS_ON_BACKGROUND } else { "" };
     let side_chats = if side_chats_only { SIDE_CHATS_ONLY } else { "" };
     let external = if external_servers.is_empty() {
@@ -182,8 +266,9 @@ pub(crate) fn instructions(
             external_servers.join(", ")
         )
     };
-    let base = INSTRUCTIONS.replace(PARALLEL, parallel);
-    format!("{base}{waits}{side_chats}{external}").into()
+    let base = enabled.fill(&INSTRUCTIONS.replace(PARALLEL, parallel));
+    let base = base.trim_end();
+    format!("{base}{waits}{side_chats}{external}")
 }
 
 const PROGRESS_EVERY: Duration = Duration::from_secs(30);
@@ -612,6 +697,38 @@ pub(crate) fn error_response(id: Value, code: i64, message: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use super::{Enabled, cli_instructions_with, instructions_with};
+    use crate::Delegation;
+
+    fn off(names: &[&str]) -> Enabled {
+        Enabled(names.iter().map(|n| n.to_string()).collect())
+    }
+
+    #[test]
+    fn tools_turned_off_leave_the_instructions() {
+        let all = off(&[]);
+        let cli = cli_instructions_with(&all, true, true, Delegation::Parent, &[], false, true);
+        for tool in ["show_visual", "show_image", "ask_user", "request_secret", "wait_on_background", "create_chats"] {
+            assert!(cli.contains(tool), "{tool} missing with everything on");
+        }
+        assert!(cli.contains("trend or a comparison"));
+
+        let none = off(&["show_visual", "ask_user", "request_secret", "wait_on_background", "create_chat", "create_chats"]);
+        for bridge in [false, true] {
+            let text = cli_instructions_with(&none, true, true, Delegation::Parent, &[], bridge, true);
+            for gone in ["show_visual", "ask_user", "request_secret", "wait_on_background", "create_chat", "{CHAT_TOOLS}"] {
+                assert!(!text.contains(gone), "{gone} still in: {text}");
+            }
+            assert!(text.contains("`show_image`, before your final reply"), "{text}");
+        }
+        let legacy = instructions_with(&none, true, true, Delegation::Parent, &[]);
+        for gone in ["show_visual", "ask_user", "request_secret", "wait_on_background", "{CHAT_TOOLS}"] {
+            assert!(!legacy.contains(gone), "{gone} still in: {legacy}");
+        }
+        assert!(legacy.contains("show_image"));
+        let bare = off(&["show_visual", "show_image", "ask_user", "request_secret"]);
+        assert!(!instructions_with(&bare, false, false, Delegation::Off, &[]).ends_with('\n'));
+    }
     use super::*;
 
     use crate::zeronium::{Origin, Zeronium};
@@ -694,9 +811,10 @@ mod tests {
 
     #[test]
     fn side_chats_only_instructions_add_the_delegation_rule() {
-        assert_eq!(instructions(false, false, crate::Delegation::Off, &[]), INSTRUCTIONS);
+        let base = instructions(false, false, crate::Delegation::Off, &[]).into_owned();
+        assert!(base.contains("`show_visual`") && !base.contains("{CHAT_TOOLS}"));
         let side_chats = instructions(false, true, crate::Delegation::Off, &[]);
-        assert!(side_chats.starts_with(INSTRUCTIONS));
+        assert!(side_chats.starts_with(&base));
         assert!(side_chats.ends_with("with `create_chats` (or `create_chat`)."));
     }
 
@@ -773,9 +891,10 @@ mod tests {
 
     #[test]
     fn only_an_agent_offered_wait_on_background_is_told_when_to_use_it() {
-        assert!(!INSTRUCTIONS.contains("wait_on_background"));
+        let base = instructions(false, false, crate::Delegation::Off, &[]).into_owned();
+        assert!(!base.contains("wait_on_background"));
         let waits = instructions(true, false, crate::Delegation::Off, &[]);
-        assert!(waits.starts_with(INSTRUCTIONS));
+        assert!(waits.starts_with(&base));
         assert!(waits.contains("call `wait_on_background`"));
         let both = instructions(true, true, crate::Delegation::Off, &[]);
         assert!(both.contains("call `wait_on_background`"));

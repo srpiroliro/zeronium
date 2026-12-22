@@ -19,9 +19,14 @@ mod delegation;
 mod mcp_servers;
 mod plugins;
 mod projects;
+mod switches;
 mod themes;
 mod threads;
 pub use plugins::ListedTool;
+pub use switches::{
+    DISABLED_TOOLS_ENV, SwitchableTool, disabled_tools, disabled_tools_env_value,
+    load_disabled_tools_from_env, set_disabled_tools, switchable_tools, tool_enabled,
+};
 pub(crate) use plugins::is_plugin_tool_name;
 
 const MAX_BATCH: usize = 32;
@@ -1218,7 +1223,7 @@ impl Tools {
 
     pub fn waits_on_background(&self) -> bool {
         let origin = self.zeronium.origin();
-        origin.chat_id.is_some() && origin.waits_on_background
+        origin.chat_id.is_some() && origin.waits_on_background && tool_enabled(WAIT_ON_BACKGROUND)
     }
 
     pub fn list(&self) -> Vec<ToolDef> {
@@ -1229,6 +1234,7 @@ impl Tools {
         delegation::adapt(&mut tools, self.delegation());
         tools
             .into_iter()
+            .filter(|tool| tool_enabled(tool.name))
             .filter(|tool| match tool.name {
                 ASK_USER | REQUEST_SECRET | SHOW_VISUAL | SHOW_IMAGE => in_chat,
                 WAIT_ON_BACKGROUND => waits,
@@ -1314,6 +1320,12 @@ impl Tools {
     }
 
     pub async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
+        if !tool_enabled(name) {
+            return Err(format!(
+                "`{name}` is turned off in Zeronium's settings (Settings → Zeronium tools); \
+                 do without it"
+            ));
+        }
         let result = match name {
             ZERONIUM_DISCOVER => return Box::pin(self.zeronium_discover(args)).await,
             ZERONIUM_CALL => return Box::pin(self.zeronium_call(args)).await,

@@ -48,6 +48,8 @@ pub mod methods {
     pub const SET_CODE_MODE: &str = "SetCodeMode";
     pub const GET_ZERONIUM_MCP_ONLY: &str = "GetZeroniumMcpOnly";
     pub const SET_ZERONIUM_MCP_ONLY: &str = "SetZeroniumMcpOnly";
+    pub const GET_ZERONIUM_TOOLS: &str = "GetZeroniumTools";
+    pub const SET_ZERONIUM_TOOL: &str = "SetZeroniumTool";
     pub const SET_HARNESS_ENABLED: &str = "SetHarnessEnabled";
     pub const LIST_MODELS: &str = "ListModels";
     pub const LIST_SKILLS: &str = "ListSkills";

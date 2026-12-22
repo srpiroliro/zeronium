@@ -2683,6 +2683,26 @@
       "remove": "Delete",
       "remove_title": "Delete this skill?",
       "remove_body": "{name} leaves your library. Bots keep their own copies."
+    },
+    "agent_tools": {
+      "title": "智能体工具",
+      "terms": "智能体 工具 zeronium mcp show_visual ask_user request_secret run_command 图表 可视化 上下文 指令 关闭 停用",
+      "description": "设备上的智能体可用的 Zeronium 自带工具。关闭的工具会对它们隐藏，也不会写进它们的指令，因此不占用上下文。对话会在下一轮应用更改。",
+      "device": "设备",
+      "this_device": "这台电脑",
+      "failed": {
+        "title": "无法加载这台设备的工具",
+        "body": "那台设备上的 Zeronium 可能已离线，或版本太旧，没有这个设置。请在那里更新 Zeronium 后重试。"
+      },
+      "group": {
+        "chat": "对话内",
+        "chats": "对话与委派",
+        "devices": "设备与命令",
+        "projects": "项目",
+        "mcp": "MCP 服务器",
+        "plugins": "插件与模板",
+        "themes": "主题"
+      }
     }
   },
   "common": {

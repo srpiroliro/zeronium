@@ -14,8 +14,10 @@ pub use pool::{
     PooledToolSummary,
 };
 pub use tools::{
-    AuthenticatedToolDispatch, BlockingWaitObserver, ListedTool, ToolDef, ToolDispatchObserver,
-    Tools,
+    AuthenticatedToolDispatch, BlockingWaitObserver, DISABLED_TOOLS_ENV, ListedTool,
+    SwitchableTool, ToolDef, ToolDispatchObserver, Tools, disabled_tools,
+    disabled_tools_env_value, load_disabled_tools_from_env, set_disabled_tools,
+    switchable_tools, tool_enabled,
 };
 pub use transcript::{RenderOptions, RenderedMessage, render_entries};
 pub use zeronium::{Delegation, Origin, Zeronium};
@@ -44,6 +46,7 @@ impl McpConfig {
 }
 
 pub async fn run(config: McpConfig) -> anyhow::Result<()> {
+    load_disabled_tools_from_env();
     let zeronium = Zeronium::new(config.ipc_port, config.data_dir, config.origin);
     let tools = Tools::new(std::sync::Arc::new(zeronium));
     serve_stdio(std::sync::Arc::new(tools)).await

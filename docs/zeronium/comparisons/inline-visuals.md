@@ -3,7 +3,7 @@
 - **Date researched:** 2026-12-22
 - **Source:** [`pingdotgg/t3code`](https://github.com/pingdotgg/t3code) at `d690956b` (MIT, © 2026 T3 Tools Inc.)
 - **Question:** T3 Code shows charts in a reply, like an hourly bar chart with red event lines, labels above the plot, day labels under the bars, and peaks cut off at a cap. How does it work, and what should zeronium do to match it?
-- **Outcome:** Keep zeronium's native `show_visual`. Add chart `groups`/`marks`/`rules` and cut-off bars, plus T3's "chart data with a trend or comparison" prompt rule (`DIV-026`).
+- **Outcome:** Keep zeronium's native `show_visual`. Add chart `groups`/`marks`/`rules` and cut-off bars, plus T3's "chart data with a trend or comparison" prompt rule (`DIV-030`).
 
 ## How T3 Code does it
 
@@ -26,7 +26,7 @@ The red lines, dotted day separators and "peaks above 80 are cut off" caption ar
 ## What we adopted and what we left out
 
 - **Adopted:** T3's prompt rule, adapted in `crates/mcp/src/jsonrpc.rs`: *"When an answer has data with a trend or a comparison, show it as a chart …; a markdown table or a screenshot file is not a chart."*
-- **Adopted as chart features (DIV-026):**
+- **Adopted as chart features (DIV-030):**
   - `groups = { { label = "Tue 08", span = 24 }, … }` labels runs of categories once each, with dotted lines between them. The hover readout still names the single category.
   - `marks = { { x = 84 | "Fri 12:00", label, color } }` draws labelled vertical event lines. The labels sit in a strip above the plot and flip to the other side, or are dropped, rather than overlap.
   - `rules = { { y, label, color } }` draws labelled dashed lines at a value, and widens the axis to include it.
