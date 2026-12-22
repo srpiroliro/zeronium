@@ -34,7 +34,7 @@ cargo metadata --format-version 1 --offline >/dev/null 2>&1 || cargo metadata --
 (cd apps/zgx && { cargo metadata --format-version 1 --offline >/dev/null 2>&1 || cargo metadata --format-version 1 >/dev/null; })
 
 git add Cargo.toml Cargo.lock apps/zgx/Cargo.lock
-git commit -q -m "Release v$version"
+git commit -q -m "chore: release v$version"
 git tag -a "v$version" -m "Zeronium $version"
 say "tagged v$version ($(git rev-parse --short HEAD))"
 
