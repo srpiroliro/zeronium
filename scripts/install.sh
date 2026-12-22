@@ -156,8 +156,24 @@ migrate_staging() {
   for name in "${entries[@]}"; do
     mv "$src/$name" "$dst/$name"
   done
+  link_moved_folders "$src" "$dst"
   rmdir "$src" 2>/dev/null || true
   say "moved Zeronium's data from $src to $dst (backup: $backup)"
+}
+
+# Projects and chats made in the old data folder are recorded by its full path:
+# a link at each old place keeps them opening.
+link_moved_folders() {
+  local src="$1" dst="$2" kind path name
+  for kind in projects scratch; do
+    for path in "$dst/$kind"/*; do
+      [ -d "$path" ] || continue
+      name="$(basename "$path")"
+      [ -e "$src/$kind/$name" ] || [ -L "$src/$kind/$name" ] && continue
+      mkdir -p "$src/$kind"
+      ln -s "$path" "$src/$kind/$name" || warn "couldn't link $src/$kind/$name to $path"
+    done
+  done
 }
 
 install_linux() {
