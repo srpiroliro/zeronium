@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       platforms:
-        description: Which to build.
+        description: Which to build (a dry run; only a v* tag publishes). Add windows to try it.
         type: string
-        default: macos linux windows
+        default: macos linux
 
 permissions:
   contents: write
@@ -38,13 +38,19 @@ jobs:
     secrets: inherit
     with:
       version: ${{ needs.version.outputs.version }}
-      platforms: ${{ github.event_name == 'push' && 'macos linux windows' || inputs.platforms }}
+      # macOS and Linux: what Zeronium updates itself to (DIV-026). Windows only when asked for.
+      platforms: ${{ github.event_name == 'push' && 'macos linux' || inputs.platforms }}
 
   publish:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: [version, cursor-compatibility, zgx]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: src
+          sparse-checkout: scripts/install.sh
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
@@ -54,14 +60,18 @@ jobs:
           ver="${GITHUB_REF_NAME#v}"
           ls dist/
           for platform in linux-x86_64.tar.gz linux-aarch64.tar.gz \
-              macos-arm64.dmg macos-arm64-app.tar.gz \
-              windows-x86_64.zip windows-x86_64.exe windows-x86_64-setup.exe; do
+              macos-arm64.dmg macos-arm64-app.tar.gz; do
             test -f "dist/zeronium-$ver-$platform" \
               || { echo "missing artifact for tag v$ver: $platform — check builds and Cargo.toml version"; exit 1; }
           done
           echo "VERSION=$ver" >> "$GITHUB_ENV"
-      - name: release checksums manifest
+      - name: installer, checksums and manifest
+        # Installed copies read manifest.json from releases/latest/download and
+        # check each download against it; scripts/install.sh reads SHA256SUMS.
         run: |
+          install -m 755 src/scripts/install.sh dist/install.sh
+          (cd dist && sha256sum -- * > ../SHA256SUMS)
+          cat SHA256SUMS
           manifest=$(jq -n --arg version "$VERSION" '{version: $version, minimumMacOS: "13.0", files: {}}')
           for f in dist/*; do
             sha=$(sha256sum "$f" | cut -d' ' -f1)
@@ -73,6 +83,8 @@ jobs:
         with:
           files: |
             dist/*
+            SHA256SUMS
             manifest.json
           generate_release_notes: true
+          make_latest: true
           overwrite_files: false
