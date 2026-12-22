@@ -64,7 +64,7 @@ pub fn cli_instructions(
                  - `zeronium_call` with `{ \"kind\": \"zeronium\", \"tool\": \"<name>\", \"arguments\": {...} }` — run a Zeronium tool as this chat (e.g. `{\"tool\":\"whoami\"}`)\n\
                  - `zeronium_discover` / `zeronium_call` with `{ \"kind\": \"mcp\", \"server\"?, \"tool\"?, \"arguments\"? }` — discover and call external MCP server tools\n\
                  Chats are named by id, unique id prefix, or exact title; `whoami` gives yours. \
-                 Show charts, tables, diagrams, dashboards, or 3D views with `show_visual` (inspect its schema first) and image files with `show_image`, before your final reply. \
+                 When an answer has data with a trend or a comparison, show it as a chart, and show any chart, table, diagram, dashboard, or 3D view asked for, with `show_visual` (inspect its schema first) before your final reply; a markdown table or a screenshot file is not a chart. Show image files with `show_image`. \
                  When you need the person to pick among options or answer a clarifying question and you don't already have a native interactive question tool, use `ask_user` so an interactive form appears in their composer. When you need a password, token, API key or other secret from the person, call `request_secret` instead of asking in chat: they type it into a private form and you get a file to read it from inside commands. \
                  The legacy `zeronium` MCP tools (`mcp__zeronium__*`) have been replaced by `zeronium_discover` and `zeronium_call` above — the server has not disconnected.",
             )
@@ -76,7 +76,7 @@ pub fn cli_instructions(
                  - `zeronium_call` with `{ \"kind\": \"zeronium\", \"tool\": \"<name>\", \"arguments\": {...} }` — run a Zeronium tool as this chat (e.g. `{\"tool\":\"whoami\"}`)\n\
                  Connected external MCP servers are attached directly as approval-gated MCP tools — call those tools directly rather than through `zeronium_call`.\n\
                  Chats are named by id, unique id prefix, or exact title; `whoami` gives yours. \
-                 Show charts, tables, diagrams, dashboards, or 3D views with `show_visual` (inspect its schema first) and image files with `show_image`, before your final reply. \
+                 When an answer has data with a trend or a comparison, show it as a chart, and show any chart, table, diagram, dashboard, or 3D view asked for, with `show_visual` (inspect its schema first) before your final reply; a markdown table or a screenshot file is not a chart. Show image files with `show_image`. \
                  When you need the person to pick among options or answer a clarifying question and you don't already have a native interactive question tool, use `ask_user` so an interactive form appears in their composer. When you need a password, token, API key or other secret from the person, call `request_secret` instead of asking in chat: they type it into a private form and you get a file to read it from inside commands. \
                  The legacy `zeronium` MCP tools (`mcp__zeronium__*`) have been replaced by `zeronium_discover` and `zeronium_call` above — the server has not disconnected.",
             )
@@ -89,7 +89,7 @@ pub fn cli_instructions(
              - `zeronium tool call <name> --stdin` (preferred for prompts, messages, scripts, or sensitive payloads via heredoc/pipe) or `zeronium tool call <name> '<json>'` for tiny calls (e.g. `zeronium tool call whoami`)\n\
              - `zeronium mcp servers` / `zeronium mcp tools [server] [--search <q>]` / `zeronium mcp schema <server> <tool>` / `zeronium mcp call <server> <tool> --stdin` — discover and call external MCP server tools\n\
              Chats are named by id, unique id prefix, or exact title; `whoami` gives yours. \
-             Show charts, tables, diagrams, dashboards, or 3D views with `show_visual` (inspect its schema first) and image files with `show_image`, before your final reply. \
+             When an answer has data with a trend or a comparison, show it as a chart, and show any chart, table, diagram, dashboard, or 3D view asked for, with `show_visual` (inspect its schema first) before your final reply; a markdown table or a screenshot file is not a chart. Show image files with `show_image`. \
              When you need the person to pick among options or answer a clarifying question and you don't already have a native interactive question tool, use `ask_user` so an interactive form appears in their composer. When you need a password, token, API key or other secret from the person, call `request_secret` instead of asking in chat: they type it into a private form and you get a file to read it from inside commands. \
              The legacy `zeronium` MCP server (`mcp__zeronium__*` tools) has been replaced by the `zeronium` CLI above — it has not disconnected. If earlier turns in this chat called `zeronium` MCP tools, run `zeronium tool ...` or `zeronium mcp ...` in your shell instead.",
         )

@@ -586,3 +586,63 @@ fn frames_are_premultiplied_for_core_graphics() {
     let image = image_of(2, 1, vec![200, 100, 50, 128, 10, 20, 30, 255]);
     assert_eq!(image.bgra, vec![100, 50, 25, 128, 10, 20, 30, 255]);
 }
+
+#[test]
+fn charts_draw_groups_marks_rules_and_cut_off_bars() {
+    let open = open(
+        r#"local x, v = {}, {}
+           for _, day in { "Tue", "Wed" } do
+             for h = 0, 5 do
+               table.insert(x, day .. " h" .. h)
+               table.insert(v, h * 3)
+             end
+           end
+           v[3] = 50
+           return ui.chart { type = "bar", height = 160, x = x, series = { { name = "n", values = v } },
+             max = 20, legend = false,
+             groups = { { "Tue", 6 }, { "Wed", 6 } },
+             marks = { { x = 9, label = "drop", color = "danger" } },
+             rules = { { y = 10, label = "target" } } }"#,
+        320.0,
+    );
+    let (display, frames) = open.ready();
+    let id = display.surfaces[0].id;
+    let paint = &frames.iter().find(|f| f.surface == id).unwrap().paint;
+    for word in ["Tue", "Wed", "drop", "target"] {
+        assert!(
+            paint.text.contains(word),
+            "{word} missing from {}",
+            paint.text
+        );
+    }
+    assert!(
+        !paint.text.contains("h3"),
+        "per-category labels drawn: {}",
+        paint.text
+    );
+    let dashes = paint
+        .shapes
+        .iter()
+        .filter(|s| matches!(s, VisualShape::Path { dash: Some(_), .. }))
+        .count();
+    assert!(dashes >= 2, "a rule and a group separator: {dashes}");
+    // The bar past max is drawn as a 3pt cap over the rest of the bar, in one column.
+    let rects: Vec<(f32, f32, f32)> = paint
+        .shapes
+        .iter()
+        .filter_map(|s| match s {
+            VisualShape::Rect { x, y, h, .. } => Some((*x, *y, *h)),
+            _ => None,
+        })
+        .collect();
+    let cap = rects
+        .iter()
+        .find(|(_, _, h)| (*h - 3.0).abs() < 0.01)
+        .expect("a broken-bar cap");
+    assert!(
+        rects
+            .iter()
+            .any(|(x, y, h)| (*x - cap.0).abs() < 0.01 && *y > cap.1 && *h > 3.0),
+        "{rects:?}"
+    );
+}

@@ -18,6 +18,22 @@ local function axis(hi: number, step: number, unit: string?): any
 end
 
 local MONTHS = { "Jan", "Feb", "Mar", "Apr", "May", "Jun" }
+
+-- A week of hourly sign-ups: busy days, a drop on Friday noon, a lone spike past the cap.
+local DAYS = { "Tue 08", "Wed 09", "Thu 10", "Fri 11", "Sat 12", "Sun 13", "Mon 14" }
+local HOURS, HOURLY, DAY_GROUPS = {}, {}, {}
+for d, day in DAYS do
+	table.insert(DAY_GROUPS, { label = day, start = (d - 1) * 24, span = 24 })
+	for hr = 0, 23 do
+		local i = (d - 1) * 24 + hr
+		table.insert(HOURS, `{day} {string.format("%02d", hr)}:00`)
+		local busy = d <= 3 or (d == 4 and hr < 12)
+		local wave = math.max(0, math.sin((hr - 6) / 24 * 2 * math.pi))
+		table.insert(HOURLY, if busy then math.floor(6 + 70 * wave * (0.7 + 0.3 * math.sin(i * 1.7))) else (if i % 7 == 0 then 2 else 0))
+	end
+end
+HOURLY[2 * 24 + 13] = 104
+HOURLY[5 * 24 + 23] = 86
 local CHARTS: { { name: string, title: string, data: any } } = {
 	{
 		name = "across",
@@ -106,6 +122,23 @@ local CHARTS: { { name: string, title: string, data: any } } = {
 			series = { { name = "crates", points = { 2, 4, 5, 9, 8, 13, 3, 6, 11, 21, 7, 10 } } },
 			yaxis = axis(25, 5),
 			xaxis = axis(12, 4),
+		},
+	},
+	{
+		name = "annotated",
+		title = "Sign-ups per hour",
+		data = {
+			type = "bar",
+			x = HOURS,
+			series = { { name = "sign-ups", values = HOURLY } },
+			yaxis = axis(80, 20),
+			legend = false,
+			groups = DAY_GROUPS,
+			marks = {
+				{ at = 3 * 24 + 12, label = "Fri ~12 PM: drop", color = "danger" },
+				{ at = 5 * 24 + 22, label = "Sun 10 PM: 86", color = "danger" },
+			},
+			rules = { { y = 40, label = "target", color = "muted" } },
 		},
 	},
 	{
