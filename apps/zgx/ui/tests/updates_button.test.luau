@@ -121,14 +121,86 @@ test("an update waiting says why in the engine's words, or its own", function()
 	expect(app:has('"Waiting for the current run"')).to_be(true)
 end)
 
-test("a Mac another device updated offers to reopen on the new version", function()
-	local app = mount("updates_fixture.luau")
-	app:resize(900, 700)
-	app:set_state("about", { app_version = "0.2.0", moved_on_to = "0.3.0", flow = "idle" })
+local function zeronium(device: string, fields: any): any
+	local r: any = {
+		id = `{device}:zeronium`,
+		device = device,
+		device_name = device,
+		here = device == "here",
+		connected = true,
+		kind = "zeronium",
+		harness = "zeronium",
+		name = "Zeronium",
+		phase = "available",
+		installed = "0.3.29",
+		latest = "0.3.30",
+		active = false,
+	}
+	for k, v in fields do
+		r[k] = v
+	end
+	return r
+end
+
+local function with_notice(rows: { any }): any
+	local app = mount("app_updates_fixture.luau")
+	app:resize(900, 560)
+	app:set_state("updates", { rows = rows })
 	app:frames(10)
+	return app
+end
+
+test("a Mac whose update is downloaded offers to reopen on the new version", function()
+	local app = open({ zeronium("here", { phase = "ready", action = "restart" }) })
 	app:click("#updates-button")
 	app:frames(20)
 	expect(app:has('role:button "Restart · Zeronium"')).to_be(true)
+	expect(app:has('"0.3.30 is ready. Restart to finish"')).to_be(true)
+end)
+
+test("the sidebar says to restart when this Mac's update is ready", function()
+	local app = with_notice({ zeronium("here", { phase = "ready", action = "restart" }), zeronium("base", { action = "update" }) })
+	expect(app:has("#app-update-notice")).to_be(true)
+	expect(app:has('role:button "Restart to update to 0.3.30"')).to_be(true)
+end)
+
+test("the sidebar names other devices to update, and opens the panel to see them", function()
+	local app = with_notice({ zeronium("base", { action = "update" }) })
+	expect(app:has('role:button "Update base to 0.3.30"')).to_be(true)
+	app:set_state("updates", { rows = { zeronium("base", { action = "update" }), zeronium("studio", { action = "update" }) } })
+	app:frames(10)
+	expect(app:has('role:button "Update 2 devices to 0.3.30"')).to_be(true)
+	app:click("#app-update-notice")
+	app:frames(20)
+	expect(app:has('role:button "Update · Zeronium"')).to_be(true)
+	expect(app:has('"studio"')).to_be(true)
+end)
+
+test("nothing to restart or update from here: no notice", function()
+	local copy = zeronium("empire", { action = "copy", manual_command = "zinstall --pull", message = "0.3.29 → 0.3.30 · update with zinstall" })
+	local offline = zeronium("base", { action = "update", connected = false })
+	local downloading = zeronium("here", { phase = "downloading", active = true })
+	local app = with_notice({ copy, offline, downloading })
+	expect(app:has('role:button ~"Restart to update"')).to_be(false)
+	expect(app:has('role:button ~"Update base"')).to_be(false)
+	app:click("#updates-button")
+	app:frames(20)
+	expect(app:has('role:button "Copy command · Zeronium"')).to_be(true)
+	expect(app:has('"0.3.29 → 0.3.30 · update with zinstall"')).to_be(true)
+end)
+
+test("Update all says devices' Zeronium restarts, and leaves this Mac's restart to itself", function()
+	local app = open({
+		zeronium("here", { phase = "ready", action = "restart" }),
+		zeronium("base", { action = "update" }),
+		row("here", "Codex", "codex", "update"),
+	})
+	app:click("#updates-button")
+	app:frames(10)
+	app:click("#updates-all")
+	app:frames(20)
+	expect(app:has('"2 updates across 2 devices"')).to_be(true)
+	expect(app:has('"Each device\'s Zeronium restarts into the new version. Running chats there pick up again after"')).to_be(true)
 end)
 
 test("the list scrolls under the head, which stays and takes its own presses", function()
