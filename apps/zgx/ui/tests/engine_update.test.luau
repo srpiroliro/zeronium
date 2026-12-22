@@ -68,3 +68,15 @@ test("an engine too old for this interface: restarted, then the way back to Stab
 	app:frames(10)
 	expect(app:has("#engine-update")).to_be(false)
 end)
+
+test("another app has the engine's port: said, with the port, until it lets go", function()
+	local app = open()
+	app:set_state("engine.port", { taken = true, port = "27754" })
+	expect(app:wait('"Zeronium can\'t start its engine"', { timeout_ms = 15000 })).to_be(true)
+	expect(app:has('"Another app is using port 27754. Quit it and Zeronium connects on its own."')).to_be(true)
+	expect(app:state("test_engine_restarts")).to_be(0)
+	app:set_state("engine.port", { taken = false })
+	expect(eventually(app, function(): boolean
+		return not app:has("#engine-port")
+	end)).to_be(true)
+end)

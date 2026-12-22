@@ -17,7 +17,7 @@ Dev builds launch directly into the local workspace and start a local `zeronium-
 with data in `~/.zeronium-staging` (so checkout runs never collide with a separate installed
 daemon). Pair remote machines directly in **Settings → Devices** or via `zeronium pair` /
 `zeronium peer add`. Release packages built with `--features beta` use `~/.zeronium` and port
-`27654` (see `dist/README.md`).
+`27754` (see `dist/README.md`).
 
 You need Rust 1.85 or newer (edition 2024). The app builds and ships on macOS
 (Apple silicon, macOS 13+), Linux (x86_64 and aarch64), and Windows (x86_64).
@@ -75,7 +75,7 @@ data in `~/.zeronium-staging` (`scripts/staging-app.sh`): one already running is
 used as it is, otherwise zgx starts `target/debug/zeronium-engine` from this
 checkout's root (`cargo build -p zeronium --bin zeronium-engine` there first),
 detached. Dev builds never touch the production engine unless explicitly requested
-(`ZERONIUM_ZGX_ENGINE_PRODUCTION=1`): ports 27654/27655, `~/.zeronium`,
+(`ZERONIUM_ZGX_ENGINE_PRODUCTION=1`): ports 27754/27655, `~/.zeronium`,
 `~/.comet-native`, and `%LOCALAPPDATA%\Zeronium` are refused by default.
 
 ```sh

@@ -3792,6 +3792,10 @@
       "detail": "Keep running in the background until they finish, or stop them now?",
       "keep": "Keep Running",
       "stop": "Stop Them Now"
+    },
+    "port": {
+      "title": "Zeronium can't start its engine",
+      "body": "Another app is using port {port}. Quit it and Zeronium connects on its own."
     }
   },
   "account": {

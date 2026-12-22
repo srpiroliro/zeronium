@@ -3792,6 +3792,10 @@
       "detail": "要在后台继续运行直到完成，还是现在停止？",
       "keep": "继续运行",
       "stop": "立即停止"
+    },
+    "port": {
+      "title": "Zeronium 无法启动引擎",
+      "body": "另一个 App 正在使用端口 {port}。退出该 App 后，Zeronium 会自动连接。"
     }
   },
   "account": {

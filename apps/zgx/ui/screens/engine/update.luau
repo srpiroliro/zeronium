@@ -3,12 +3,15 @@
 local sessions = require("@account/sessions")
 local Icon = require("@ds/icon")
 local FadeText = require("@ds/fade_text")
+local Callout = require("@ds/banner").Callout
 local locale = require("@ds/locale")
 
 local M = {}
 
 local update = ui.shared("engine.update", { stale = false, ours = false })
 local interface = ui.shared("engine.interface", { supported = true })
+-- Another program has the engine's port: nothing loads until it quits (`{ taken, port }`).
+local port = ui.shared("engine.port", { taken = false } :: { taken: boolean, port: string? })
 
 local function unsupported(): boolean
 	local i = interface:get()
@@ -77,6 +80,10 @@ end)
 
 M.Notice = ui.component(function(): Node
 	local function which(): string
+		local p = port:get()
+		if p ~= nil and p.taken then
+			return "port"
+		end
 		if unsupported() and asked:get() then
 			return "old"
 		end
@@ -91,6 +98,9 @@ M.Notice = ui.component(function(): Node
 	return ui.presence(which, function(kind: string): Node
 		if kind == "" then
 			return ui.div { h = 0, w_full = true }
+		end
+		if kind == "port" then
+			return M.PortTaken()
 		end
 		if kind == "old" then
 			return M.Old()
@@ -124,6 +134,21 @@ M.Notice = ui.component(function(): Node
 		}
 	end, { w_full = true })
 end)
+
+function M.PortTaken(): Node
+	return ui.div {
+		id = "engine-port",
+		w_full = true,
+		Callout {
+			tone = "warning",
+			title = ui.t("engine.port.title"),
+			body = function(): string
+				local p = port:get()
+				return locale.s("engine.port.body", { port = if p then p.port or "" else "" })
+			end,
+		},
+	}
+end
 
 function M.Old(): Node
 	return ui.row {

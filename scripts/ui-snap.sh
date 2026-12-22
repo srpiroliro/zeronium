@@ -168,6 +168,7 @@ add_preset() {
 				'app_updates@900x560|!state_devices|~3-other-devices'
 				'app_updates@900x560|!state_devices|^#app-update-notice|+300|~4-notice-opens-panel'
 				'app_updates@900x560|!state_downloading|~5-downloading'
+				'engine_update@280x200|!state_port_taken|+300|~6-port-taken'
 			)
 			;;
 		all)

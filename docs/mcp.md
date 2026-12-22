@@ -2,7 +2,7 @@
 
 `zeronium mcp` serves the Model Context Protocol on stdin/stdout and proxies every
 tool into the running engine's localhost IPC (`ws://127.0.0.1:$ZERONIUM_IPC_PORT`,
-default 27654) — the same `zeronium_rpc` surface the headed app and `zeronium sync`
+default 27754) — the same `zeronium_rpc` surface the headed app and `zeronium sync`
 dial. It is a subcommand of the one `zeronium` binary: no Node runtime, no extra
 install, a few MB resident.
 
@@ -18,7 +18,7 @@ originating chat in the environment:
 
 | Variable                | Meaning                                                  |
 | ----------------------- | -------------------------------------------------------- |
-| `ZERONIUM_IPC_PORT`        | Engine to proxy (default 27654).                         |
+| `ZERONIUM_IPC_PORT`        | Engine to proxy (default 27754).                         |
 | `ZERONIUM_IPC_TOKEN_FILE`  | The engine's IPC bearer file (see below).                |
 | `ZERONIUM_CHAT_ID`         | The chat whose agent spawned this server.                |
 | `ZERONIUM_DEVICE_ID`       | That chat's host device.                                 |

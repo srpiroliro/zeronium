@@ -923,7 +923,13 @@ pub async fn serve_ipc(
     service: std::sync::Arc<dyn zeronium_rpc::RpcService>,
 ) -> std::io::Result<tokio::task::JoinHandle<()>> {
     let tokens = zeronium_rpc::ipc_auth::issue_tokens(data_dir)?;
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.map_err(|err| {
+        if err.kind() == std::io::ErrorKind::AddrInUse {
+            std::io::Error::new(err.kind(), format!("another program is using port {port}"))
+        } else {
+            err
+        }
+    })?;
     tracing::info!(port, "IPC server listening");
     Ok(tokio::spawn(zeronium_rpc::serve_ws_listener_scoped(
         listener, service, tokens,

@@ -6,7 +6,7 @@ pub mod paths;
 use clap::{CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 
 pub use env::{
-    DEFAULT_IPC_PORT, DEFAULT_PEER_PORT, ipc_port_from, ipc_port_from_env, peer_port_from_env,
+    DEFAULT_IPC_PORT, DEFAULT_PEER_PORT, OLD_IPC_PORT, ipc_port_from, ipc_port_from_env, peer_port_from_env,
 };
 pub use logging::{RotatingLog, init_logging, long_running_setup, open_log_file};
 

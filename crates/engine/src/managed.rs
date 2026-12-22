@@ -14,6 +14,8 @@ pub use zeronium_launch::{
 };
 
 const HANDOFF: Duration = Duration::from_secs(60);
+/// How long an engine that is stopping may still have the port before it's worth a line.
+const HANDOFF_QUIET: Duration = Duration::from_secs(3);
 
 pub fn launch(config: &EngineConfig, app_exe: &Path) -> std::io::Result<Child> {
     zeronium_launch::launch(
@@ -1211,12 +1213,23 @@ impl Engine {
             quit: quit.clone(),
         });
         let server = {
-            let deadline = std::time::Instant::now() + HANDOFF;
+            let asked = std::time::Instant::now();
+            let mut said = false;
             loop {
                 match crate::serve_ipc(config.ipc_port, &config.data_dir, service.clone()).await {
                     Ok(server) => break server,
-                    Err(err) if std::time::Instant::now() >= deadline => return Err(err.into()),
-                    Err(_) => tokio::time::sleep(Duration::from_millis(250)).await,
+                    // The app starts engines with no stderr: the log is the only place this shows.
+                    Err(err) if asked.elapsed() >= HANDOFF => {
+                        tracing::error!(port = config.ipc_port, error = %err, "couldn't serve the app; stopping");
+                        return Err(err.into());
+                    }
+                    Err(err) => {
+                        if !said && asked.elapsed() >= HANDOFF_QUIET {
+                            said = true;
+                            tracing::warn!(port = config.ipc_port, error = %err, "can't serve the app yet; trying again");
+                        }
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                    }
                 }
             }
         };

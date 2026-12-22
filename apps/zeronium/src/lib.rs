@@ -51,3 +51,12 @@ pub fn run_mcp() -> anyhow::Result<()> {
     config.data_dir.get_or_insert_with(paths::data_dir);
     runtime.block_on(zeronium_mcp::run(config))
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn agents_and_the_cli_look_for_the_engine_on_the_same_port() {
+        assert_eq!(zeronium_mcp::DEFAULT_IPC_PORT, zeronium_cli::DEFAULT_IPC_PORT);
+        assert_ne!(zeronium_cli::DEFAULT_IPC_PORT, zeronium_cli::OLD_IPC_PORT, "upstream Zeron's own");
+    }
+}

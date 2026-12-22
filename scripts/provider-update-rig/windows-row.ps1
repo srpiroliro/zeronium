@@ -15,7 +15,7 @@ $rig = "$env:TEMP\zeronium-rig"
 $repo = (Resolve-Path "$PSScriptRoot\..\..").Path
 $exe = if ($Label -eq "after") { "$repo\target\debug\zeronium-engine.exe" } else { if ($BeforeExe) { $BeforeExe } else { "$repo\..\zeronium-before\target-before\debug\zeronium-engine.exe" } }
 $c = "$repo\scripts\provider-update-rig\rigclient\target\debug\rigclient.exe"
-if ($Port -eq 27654) { throw "never the real engine's port" }
+if ($Port -in 27754, 27654) { throw "never the real engine's port" }
 
 $run = "$rig\runs\$Label-$Row"
 if (Test-Path $run) { Remove-Item -Recurse -Force $run }
