@@ -247,6 +247,7 @@ M.page = steady(function(): { plugin: string, id: string }?
 end)
 
 M.new_chat_project = ui.state("shell_new_chat_project", nil :: string?)
+M.new_chat_device = ui.state("shell_new_chat_device", nil :: string?)
 M.project = steady(function(): Project?
 	local c = M.chat:get()
 	local p = project_of(if c.name == "home" then (M.new_chat_project:get() or c.project) else c.project)

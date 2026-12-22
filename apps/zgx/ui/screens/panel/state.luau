@@ -29,6 +29,24 @@ local next_id = ui.state("panel_next_id", 1)
 local EMPTY: Session = { tabs = {}, visited = {} }
 
 M.NO_PROJECT = "no-project"
+local LOOSE = `{M.NO_PROJECT}:`
+
+-- A new chat outside any project has a panel per device, as the sidebar groups such chats: this
+-- device's is `no-project`, another's `no-project:<device>`, so its tabs work on that device.
+function M.no_project_key(device: string?, here: string?): string
+	return if device == nil or device == "" or device == here then M.NO_PROJECT else `{LOOSE}{device}`
+end
+
+function M.no_project_device(key: string?): string?
+	if key and #key > #LOOSE and string.sub(key, 1, #LOOSE) == LOOSE then
+		return string.sub(key, #LOOSE + 1)
+	end
+	return nil
+end
+
+function M.is_no_project(key: string?): boolean
+	return key == M.NO_PROJECT or M.no_project_device(key) ~= nil
+end
 
 function M.key(session: any, project: any, page: any?): string?
 	if type(page) == "table" and type(page.plugin) == "string" and type(page.id) == "string" then
