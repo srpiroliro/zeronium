@@ -71,7 +71,10 @@ jobs:
           [ -n "$identity" ] || { echo "p12 contains no Developer ID Application identity"; exit 1; }
           echo "CODESIGN_IDENTITY=$identity" >>"$GITHUB_ENV"
       - name: notary credentials
-        if: env.AC_API_KEY_P8 != ''
+        # Notarizing needs a Developer ID signature: without the certificate the
+        # app is signed ad hoc (it installs and updates itself with
+        # scripts/install.sh, which leaves no quarantine), and isn't notarized.
+        if: env.AC_API_KEY_P8 != '' && env.MACOS_CERT_P12 != ''
         run: |
           printf '%s' "$AC_API_KEY_P8" >"$RUNNER_TEMP/ac_api_key.p8"
           {
@@ -179,6 +182,17 @@ jobs:
           esac
           test "$(basename "$(readlink "$home/.zeronium/app/current")")" = "$want"
           test "$("$home/.zeronium/app/current/zeronium" --version)" = "zeronium $ZGX_VERSION"
+          # A headless server: `zeronium` is the engine, and updates (install.sh
+          # with no arguments) keep it so.
+          server="$RUNNER_TEMP/server"
+          mkdir -p "$server"
+          HOME="$server" "$dir/install.sh" --headless
+          test -e "$server/.zeronium/app/.headless"
+          test "$(basename "$(readlink "$server/.local/bin/zeronium")")" = zeronium-engine
+          test "$("$server/.local/bin/zeronium" --version)" = "zeronium-engine $ZGX_VERSION"
+          HOME="$server" "$dir/install.sh"
+          test "$(basename "$(readlink "$server/.local/bin/zeronium")")" = zeronium-engine
+          test ! -e "$server/.local/share/applications/zeronium.desktop"
           du -sh "$dir"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

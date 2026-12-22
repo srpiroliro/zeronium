@@ -277,7 +277,9 @@
       "placeholder": "选择…",
       "search_placeholder": "搜索…",
       "no_matches": "无匹配项",
-      "nothing_matches": "没有与“{query}”匹配的内容"
+      "nothing_matches": "没有与“{query}”匹配的内容",
+      "online": "在线",
+      "offline": "离线"
     },
     "select": {
       "placeholder": "选择…"
@@ -1794,6 +1796,7 @@
         "terms": "移除 删除 忘记 旧电脑 remove delete forget old computer"
       },
       "more_for": "{name}的更多选项",
+      "rename_here": "仅在这台电脑上",
       "name_of": "{name}的名称",
       "remove": "移除…",
       "remove_online": "当前在线。请先在该设备上退出 Zeronium。",
@@ -2007,7 +2010,22 @@
         "description": "用于问题报告的上述版本和构建信息。",
         "copied": "已拷贝版本信息"
       },
-      "updates_description": "更新会应用到此电脑上的引擎，与 Zeronium App 的更新一样。此 App 尚未打包，因此不会在此更新。"
+      "updates_description": "更新会应用到此电脑上的引擎，与 Zeronium App 的更新一样。此 App 尚未打包，因此不会在此更新。",
+      "check": {
+        "label": "更新",
+        "now": "立即检查",
+        "checking": "正在检查…",
+        "current": "Zeronium {version} 是最新版本",
+        "available": "Zeronium {latest} 可用",
+        "downloading": "正在下载 Zeronium {latest}…",
+        "ready": "Zeronium {latest} 已就绪，重启以更新",
+        "restarting": "正在重启到 Zeronium {latest}…",
+        "failed": "上次更新没有完成",
+        "off": "此 Zeronium 不检查新版本（从源码构建，或已关闭更新）",
+        "idle": "每小时在 GitHub 上检查新版本",
+        "checked": "{when}检查过",
+        "couldnt": "无法检查更新"
+      }
     },
     "archived": {
       "title": "已归档",
@@ -2681,6 +2699,26 @@
       "remove": "Delete",
       "remove_title": "Delete this skill?",
       "remove_body": "{name} leaves your library. Bots keep their own copies."
+    },
+    "agent_tools": {
+      "title": "智能体工具",
+      "terms": "智能体 工具 zeronium mcp show_visual ask_user request_secret run_command 图表 可视化 上下文 指令 关闭 停用",
+      "description": "设备上的智能体可用的 Zeronium 自带工具。关闭的工具会对它们隐藏，也不会写进它们的指令，因此不占用上下文。对话会在下一轮应用更改。",
+      "device": "设备",
+      "this_device": "这台电脑",
+      "failed": {
+        "title": "无法加载这台设备的工具",
+        "body": "那台设备上的 Zeronium 可能已离线，或版本太旧，没有这个设置。请在那里更新 Zeronium 后重试。"
+      },
+      "group": {
+        "chat": "对话内",
+        "chats": "对话与委派",
+        "devices": "设备与命令",
+        "projects": "项目",
+        "mcp": "MCP 服务器",
+        "plugins": "插件与模板",
+        "themes": "主题"
+      }
     }
   },
   "common": {
@@ -2726,6 +2764,7 @@
         "name": "名称",
         "name_placeholder": "工作、客户、个人项目…",
         "need_name": "请为配置命名。",
+        "outdated": "这台电脑上的 Zeronium 需要更新才能保存配置。更新后再保存。",
         "projects": "{n, plural, =0 {项目} other {项目 · 已选 # 个}}",
         "search": "搜索项目…",
         "all_shown": "{n, plural, other {显示的全部 # 个项目}}",
@@ -2883,7 +2922,8 @@
         "update_watch": "更新监视器",
         "search": "搜索",
         "new_project": "新建项目",
-        "new_bot": "New bot project"
+        "new_bot": "New bot project",
+        "app_update_notice": "Zeronium 更新通知"
       }
     },
     "title_bar": {
@@ -3070,7 +3110,14 @@
       "skipped": "{n, plural, other {已跳过 # 项更新}}",
       "skipped_body": "有更新的版本时会再次显示",
       "undo": "撤销",
-      "skip_hint": "有新版本之前不再显示"
+      "skip_hint": "有新版本之前不再显示",
+      "restarting": "正在重启…",
+      "plan_zeronium": "每台设备上的 Zeronium 会重启到新版本，正在运行的对话随后继续",
+      "notice_restart": "重启以更新到 {version}",
+      "notice_restart_tip": "Zeronium {version} 已下载。重启会结束此应用引擎中正在运行的内容，对话随后继续。",
+      "notice_device": "将 {device} 更新到 {version}",
+      "notice_devices": "将 {n} 台设备更新到 {version}",
+      "notice_devices_tip": "Zeronium 有新版本，看看哪些设备可以更新。"
     },
     "activity": {
       "wake": "唤醒",

@@ -64,19 +64,41 @@ impl EngineRpc {
                 "Adding files from the device to a project is the person's: write the note with write_project_note instead",
             ));
         }
-        if matches!(method, methods::CREATE_BOT_PROJECT | methods::UPDATE_PROJECT_PROFILE) {
+        let read_only = || {
+            let chats = self.workspace.read_chats().unwrap_or_default();
+            chat.as_deref()
+                .and_then(|id| self.calling(id, &chats).ceiling)
+                .is_some_and(|(sandbox, _)| sandbox == SandboxLevel::ReadOnly)
+        };
+        if matches!(
+            method,
+            methods::CREATE_BOT_PROJECT | methods::CREATE_FOLDER_PROJECT | methods::UPDATE_PROJECT_PROFILE
+        ) {
             // A project's own settings: any chat that may change files may change them.
             // The skill library and the MCP servers themselves stay the person's
             // (UPDATE_SKILL_LIBRARY isn't agent-allowed; servers go through
             // request_mcp_change).
-            let chats = self.workspace.read_chats().unwrap_or_default();
-            let read_only = chat
-                .as_deref()
-                .and_then(|id| self.calling(id, &chats).ceiling)
-                .is_some_and(|(sandbox, _)| sandbox == SandboxLevel::ReadOnly);
-            if read_only {
+            if read_only() {
                 return Err(refused(
                     "A read-only chat can't change projects: ask the person to change it, or to give this chat write access",
+                ));
+            }
+            return Ok(params);
+        }
+        if method == methods::MUTATE && params["op"] == "changeSidebarPin" {
+            // Sidebar profiles and sections: how the person's sidebar is organized,
+            // synced to every device. Importing sections wholesale stays the app's.
+            let change = &params["change"];
+            let organizing = change["action"] == "profile"
+                || (change["action"] == "section" && change["change"]["action"] != "import");
+            if !organizing {
+                return Err(refused(
+                    "An agent can change sidebar profiles and sections, not pins or imports (the person changes those in Zeronium)",
+                ));
+            }
+            if read_only() {
+                return Err(refused(
+                    "A read-only chat can't change the sidebar: ask the person to change it, or to give this chat write access",
                 ));
             }
             return Ok(params);
@@ -555,6 +577,64 @@ mod tests {
         .unwrap();
         assert!(agent_messages::agent_message_sender(gated["text"].as_str().unwrap()).is_none());
         let _: Value = gated;
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn an_agent_organizes_the_sidebar_and_adds_folders_unless_read_only() {
+        let (_temp, core) = core().await;
+        chat(&core, "careful", "Careful", "read-only", "supervised").await;
+        chat(&core, "edits", "Edits", "workspace-write", "auto-accept-edits").await;
+        let rpc = core.rpc_service();
+        let profile = json!({"op":"changeSidebarPin", "change":{"action":"profile",
+            "change":{"action":"create", "id":"profile-1", "name":"Work"}}});
+        let section = json!({"op":"changeSidebarPin", "change":{"action":"section",
+            "change":{"action":"create", "id":"section-1", "name":"Today"}}});
+        for op in [&profile, &section] {
+            with_caller(agent("edits"), rpc.handle(methods::MUTATE, op.clone())).await.unwrap();
+            let refused = with_caller(agent("careful"), rpc.handle(methods::MUTATE, op.clone())).await;
+            assert!(
+                matches!(&refused, Err(zeronium_rpc::RpcError::Failed(m)) if m.contains("read-only chat")),
+                "{:?}",
+                refused.err()
+            );
+        }
+        let prefs = core.workspace.sidebar_preferences_snapshot();
+        assert_eq!(prefs.profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Work"]);
+        assert_eq!(prefs.sections.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Today"]);
+        for op in [
+            json!({"op":"changeSidebarPin", "change":{"action":"pin", "sessionId":"edits", "after":null, "before":null}}),
+            json!({"op":"changeSidebarPin", "change":{"action":"section", "change":{"action":"import", "sections":[]}}}),
+        ] {
+            let refused = with_caller(agent("edits"), rpc.handle(methods::MUTATE, op.clone())).await;
+            assert!(refused.is_err(), "{op}");
+        }
+
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::create_dir(folder.path().join(".git")).unwrap();
+        let add = json!({"path": folder.path()});
+        let refused = with_caller(agent("careful"), rpc.handle(methods::CREATE_FOLDER_PROJECT, add.clone())).await;
+        assert!(refused.is_err());
+        let value = |reply: zeronium_rpc::RpcReply| match reply {
+            zeronium_rpc::RpcReply::Value(value) => value,
+            zeronium_rpc::RpcReply::Stream(_) => panic!("a stream"),
+        };
+        let made = value(with_caller(agent("edits"), rpc.handle(methods::CREATE_FOLDER_PROJECT, add.clone())).await.unwrap());
+        assert_eq!((made["gitDetected"].clone(), made["existed"].clone()), (json!(true), json!(false)), "{made}");
+        assert_eq!(made["deviceId"], json!(core.device_id));
+        let again = value(rpc.handle(methods::CREATE_FOLDER_PROJECT, json!({"path": format!("{}/", folder.path().display()), "name": "Other"})).await.unwrap());
+        assert_eq!((again["id"].clone(), again["existed"].clone()), (made["id"].clone(), json!(true)));
+        assert_eq!(core.workspace.read_spaces().unwrap().len(), 1);
+        let missing = rpc
+            .handle(methods::CREATE_FOLDER_PROJECT, json!({"path": folder.path().join("nope")}))
+            .await;
+        assert!(
+            matches!(&missing, Err(zeronium_rpc::RpcError::Failed(m)) if m.contains("no folder")),
+            "{:?}",
+            missing.err()
+        );
+        let relative = rpc.handle(methods::CREATE_FOLDER_PROJECT, json!({"path": "code/app"})).await;
+        assert!(matches!(relative, Err(zeronium_rpc::RpcError::BadParams(_))));
         core.sessions.shutdown().await;
     }
 

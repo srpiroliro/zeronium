@@ -7375,6 +7375,7 @@ name = "zeronium"
 version = "0.3.29"
 dependencies = [
  "anyhow",
+ "chrono",
  "clap",
  "embed-resource",
  "libc",
@@ -7396,6 +7397,23 @@ dependencies = [
  "zeronium-proto",
  "zeronium-rpc",
  "zeronium-sync",
+]
+
+[[package]]
+name = "zeronium-app-update"
+version = "0.3.29"
+dependencies = [
+ "anyhow",
+ "futures",
+ "libc",
+ "reqwest",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -7511,6 +7529,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "windows-sys 0.61.2",
+ "zeronium-app-update",
  "zeronium-client",
  "zeronium-doc",
  "zeronium-harness",

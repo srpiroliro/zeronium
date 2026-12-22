@@ -33,6 +33,8 @@ export type Item = {
 	private: boolean?,
 	tag: string?,
 	warn: boolean?,
+	-- A device's reach, as a dot at the row's end: green online, red offline.
+	presence: ("online" | "offline")?,
 	disabled: boolean?,
 }
 export type Menu = {
@@ -1211,6 +1213,17 @@ return ui.component(function(props: Props): Node
 							else nil,
 						if item.warn
 							then ui.div { self = "center", shrink = 0, color = "$warning", Icon { name = "wifi-off", size = 12 } }
+							else nil,
+						if item.presence
+							then ui.div {
+								self = "center",
+								shrink = 0,
+								w = 6,
+								h = 6,
+								rounded = "$radius.full",
+								bg = if item.presence == "online" then "$success" else "$danger",
+								label = locale.s(`ds.dropdown.{item.presence}`),
+							}
 							else nil,
 						trailing(item),
 						if props.expanded

@@ -188,6 +188,49 @@ pub struct Chart {
     pub format: NumberFormat,
     pub x_format: NumberFormat,
     pub legend: bool,
+    /// Runs of consecutive categories labelled once each (hours under their day), with a dotted
+    /// line between runs. When set, the axis shows these labels instead of every category's.
+    pub groups: Vec<ChartGroup>,
+    /// Labelled vertical lines at a category (or a scatter x value), for events.
+    pub marks: Vec<ChartMark>,
+    /// Labelled dashed lines at a value (a target, a limit, an average).
+    pub rules: Vec<ChartRule>,
+}
+
+impl Chart {
+    /// Number of categories along the x axis (the longest series, or the labels).
+    pub fn categories(&self) -> usize {
+        self.series
+            .iter()
+            .map(|s| s.values.len())
+            .max()
+            .unwrap_or(0)
+            .max(self.x.len())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartGroup {
+    pub label: String,
+    /// First category in the group, 0-based.
+    pub start: usize,
+    pub span: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartMark {
+    /// 0-based category position (fractions fall between categories), or the x value on a
+    /// scatter chart.
+    pub at: f64,
+    pub label: String,
+    pub color: Color,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartRule {
+    pub value: f64,
+    pub label: String,
+    pub color: Color,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -779,6 +822,9 @@ fn chart(props: &Props) -> Result<Chart, VisualError> {
         "x_unit",
         "x_decimals",
         "legend",
+        "groups",
+        "marks",
+        "rules",
     ])?;
     let kind = match props.string("type")?.as_deref().unwrap_or("bar") {
         "bar" => ChartKind::Bar,
@@ -853,13 +899,14 @@ fn chart(props: &Props) -> Result<Chart, VisualError> {
         }
     }
     let format = props.format()?;
-    Ok(Chart {
+    let horizontal = kind == ChartKind::Bar && props.bool("horizontal")?.unwrap_or(false);
+    let mut chart = Chart {
         kind,
         height: props.number("height")?.unwrap_or(220.0).clamp(80.0, 600.0) as f32,
         x,
         series,
         stacked: props.bool("stacked")?.unwrap_or(false),
-        horizontal: props.bool("horizontal")?.unwrap_or(false),
+        horizontal,
         y_min: props.number("min")?,
         y_max: props.number("max")?,
         format,
@@ -869,7 +916,153 @@ fn chart(props: &Props) -> Result<Chart, VisualError> {
             decimals: props.number("x_decimals")?.map(|d| d.clamp(0.0, 6.0) as u8),
         },
         legend: props.bool("legend")?.unwrap_or(true),
+        groups: Vec::new(),
+        marks: Vec::new(),
+        rules: Vec::new(),
+    };
+    chart.groups = chart_groups(props, &chart)?;
+    chart.marks = chart_marks(props, &chart)?;
+    chart.rules = chart_rules(props)?;
+    Ok(chart)
+}
+
+const MAX_GROUPS: usize = 500;
+const MAX_MARKS: usize = 50;
+const MAX_RULES: usize = 20;
+
+/// Reads a list of annotation tables; each is keyed (`{ label = ..., span = ... }`) or
+/// positional (`{ "Tue 08", 24 }`), read through `slot`.
+fn annotation_list(props: &Props, name: &str, max: usize) -> Result<Vec<Table>, VisualError> {
+    let list = props.get::<Option<Vec<Table>>>(name)?.unwrap_or_default();
+    if list.len() > max {
+        return Err(props.error(&format!("has more than {max} {name}")));
+    }
+    Ok(list)
+}
+
+fn slot(t: &Table, key: &str, index: i64) -> Result<Value, VisualError> {
+    let keyed = t.raw_get::<Value>(key)?;
+    Ok(if keyed.is_nil() {
+        t.raw_get::<Value>(index)?
+    } else {
+        keyed
     })
+}
+
+fn chart_groups(props: &Props, chart: &Chart) -> Result<Vec<ChartGroup>, VisualError> {
+    let list = annotation_list(props, "groups", MAX_GROUPS)?;
+    if list.is_empty() {
+        return Ok(Vec::new());
+    }
+    if chart.kind == ChartKind::Scatter || chart.horizontal {
+        return Err(
+            props.error("takes groups only along a vertical bar, line, or area chart's categories")
+        );
+    }
+    let n = chart.categories();
+    let mut groups = Vec::with_capacity(list.len());
+    let mut start = 0usize;
+    for t in &list {
+        let g = Props {
+            table: t,
+            kind: "chart group",
+        };
+        g.allow(&["label", "span"])?;
+        let label = clip(value_text(&slot(t, "label", 1)?));
+        let span = match slot(t, "span", 2)? {
+            Value::Integer(n) if n >= 1 => n as usize,
+            Value::Number(n) if n >= 1.0 && n.fract() == 0.0 => n as usize,
+            _ => {
+                return Err(g.error(
+                    "needs span = how many categories it covers (a whole number, 1 or more)",
+                ));
+            }
+        };
+        groups.push(ChartGroup { label, start, span });
+        start += span;
+    }
+    if start > n {
+        return Err(props.error(&format!(
+            "has groups spanning {start} categories, but only {n} categories"
+        )));
+    }
+    Ok(groups)
+}
+
+fn chart_marks(props: &Props, chart: &Chart) -> Result<Vec<ChartMark>, VisualError> {
+    let list = annotation_list(props, "marks", MAX_MARKS)?;
+    if !list.is_empty() && chart.horizontal {
+        return Err(props.error("takes marks only on a vertical chart (use rules across bars)"));
+    }
+    let n = chart.categories();
+    let mut marks = Vec::with_capacity(list.len());
+    for t in &list {
+        let m = Props {
+            table: t,
+            kind: "chart mark",
+        };
+        m.allow(&["x", "label", "color"])?;
+        let at = match slot(t, "x", 1)? {
+            Value::Integer(i) if chart.kind == ChartKind::Scatter => i as f64,
+            Value::Number(x) if chart.kind == ChartKind::Scatter => x,
+            Value::Integer(i) => i as f64 - 1.0,
+            Value::Number(i) => i - 1.0,
+            Value::String(s) if chart.kind != ChartKind::Scatter => {
+                let s = s.to_string_lossy();
+                match chart.x.iter().position(|x| *x == s) {
+                    Some(i) => i as f64,
+                    None => {
+                        return Err(
+                            m.error(&format!("has x = '{s}', which isn't one of x's labels"))
+                        );
+                    }
+                }
+            }
+            _ => {
+                return Err(m.error(if chart.kind == ChartKind::Scatter {
+                    "needs x = the x value to mark"
+                } else {
+                    "needs x = a category's 1-based index (fractions fall between categories) \
+                     or one of x's labels"
+                }));
+            }
+        };
+        if chart.kind != ChartKind::Scatter && !(-0.5..=n as f64 - 0.5).contains(&at) {
+            return Err(m.error(&format!(
+                "has x = {} outside the chart's {n} categories",
+                at + 1.0
+            )));
+        }
+        marks.push(ChartMark {
+            at,
+            label: clip(value_text(&slot(t, "label", 2)?)),
+            color: m.color("color")?.unwrap_or(Color::token(Token::Accent)),
+        });
+    }
+    Ok(marks)
+}
+
+fn chart_rules(props: &Props) -> Result<Vec<ChartRule>, VisualError> {
+    let list = annotation_list(props, "rules", MAX_RULES)?;
+    let mut rules = Vec::with_capacity(list.len());
+    for t in &list {
+        let r = Props {
+            table: t,
+            kind: "chart rule",
+        };
+        r.allow(&["y", "label", "color"])?;
+        let value = match slot(t, "y", 1)? {
+            Value::Integer(i) => i as f64,
+            Value::Number(y) if y.is_finite() => y,
+            _ => return Err(r.error("needs y = the value to draw the line at")),
+        };
+        rules.push(ChartRule {
+            value,
+            label: clip(value_text(&slot(t, "label", 2)?)),
+            color: r.color("color")?.unwrap_or(Color::token(Token::Muted)),
+        });
+    }
+    Ok(rules)
 }
 
 struct Props<'a> {

@@ -1,0 +1,370 @@
+#!/usr/bin/env python3
+"""nf: turn state and scoped commits for the new-feature workflow (SKILL.md beside this file).
+
+  nf                                         run first, every turn: branch, base, what is already
+                                             uncommitted here, checks; remembers that state
+  nf commit -m "<type>: <summary>" PATH... [--whole PATH]...
+                                             commit your changes to PATH since `nf`
+
+A file that already had uncommitted changes when `nf` ran gets only your lines
+(3-way merge onto HEAD). Commits are built in a scratch index, so every other
+change in the checkout, staged or not, stays exactly where it was.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+TYPES = "feat|impr|fix|refactor|perf|clean|prune|docs|test|chore|merge"
+SUBJECT = re.compile(rf"^(?:{TYPES}): \S(?:.*\S)?$")
+MERGE_SUBJECT = re.compile(r"^merge: \S+ into \S+$")
+SECRET = re.compile(r"(^|/)(\.env(\.[^/]*)?|[^/]*\.local\.json|[^/]*\.(pem|key|p12))$")
+JUNK = re.compile(r"(^|/)(__pycache__/|\.DS_Store$)|\.pyc$")
+AGENT_DIRS = [".agents", ".claude", ".codex", ".cursor", ".gemini"]  # globally ignored here, still committed
+
+
+class GitError(Exception):
+    pass
+
+
+def git(args, cwd, data=None, env=None, ok=(0,)) -> bytes:
+    r = subprocess.run(["git", *args], cwd=cwd, input=data, capture_output=True, env=env)
+    if r.returncode not in ok:
+        raise GitError(r.stderr.decode(errors="replace").strip() or f"git {args[0]} failed")
+    return r.stdout
+
+
+def fmt(paths, n=6) -> str:
+    paths = sorted(paths)
+    return ", ".join(paths[:n]) + (f" +{len(paths) - n}" if len(paths) > n else "")
+
+
+class Repo:
+    def __init__(self, cwd):
+        out = git(["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir",
+                   "--git-common-dir"], cwd).decode().splitlines()
+        self.top, self.git_dir, self.common = out[0], Path(out[1]), Path(out[2])
+        self.branch = self.text("symbolic-ref", "-q", "--short", "HEAD", ok=(0, 1)).strip() or None
+        key = os.environ.get("ZERONIUM_ORIGIN") or os.environ.get("CLAUDE_CODE_SESSION_ID") or "default"
+        self.state = self.git_dir / "nf" / (re.sub(r"[^A-Za-z0-9_.-]", "_", key)[-80:] + ".json")
+
+    def raw(self, *args, **kw) -> bytes:
+        return git(list(args), self.top, **kw)
+
+    def text(self, *args, **kw) -> str:
+        return self.raw(*args, **kw).decode(errors="surrogateescape")
+
+    def rel(self, path) -> str:
+        """Repo-relative path (symlinked dirs resolved)."""
+        rel = os.path.relpath(os.path.realpath(path), os.path.realpath(self.top))
+        if rel.startswith("..") or rel.split(os.sep)[0] == ".git":
+            raise GitError(f"{path} is outside the repo")
+        return rel
+
+    def exists(self, branch) -> bool:
+        return subprocess.run(["git", "show-ref", "--verify", "-q", f"refs/heads/{branch}"],
+                              cwd=self.top).returncode == 0
+
+    def base(self) -> str | None:
+        """Branch this one was created from (first reflog line); None on the default branch."""
+        default = next((b for b in ("main", "master") if self.exists(b)), None)
+        if not self.branch or self.branch == default:
+            return None
+        try:
+            with open(self.common / "logs" / "refs" / "heads" / self.branch, "rb") as f:
+                m = re.search(r"\tbranch: Created from (\S+)", f.readline().decode(errors="replace"))
+            name = m and re.sub(r"^(refs/heads/|origin/)", "", m.group(1))
+            if name and name not in ("HEAD", self.branch) and self.exists(name):
+                return name
+        except OSError:
+            pass
+        return default
+
+    def dirty(self) -> set[str]:
+        """Every uncommitted path, including new files in the globally ignored agent dirs."""
+        out = self.raw("status", "--porcelain=v1", "-z", "-uall", "--no-renames")
+        paths = {e[3:].decode(errors="surrogateescape") for e in out.split(b"\0") if len(e) > 3}
+        out = self.raw("ls-files", "-z", "-o", "-i", "--exclude-standard", "--", *AGENT_DIRS)
+        paths |= {p.decode(errors="surrogateescape") for p in out.split(b"\0") if p}
+        return {p for p in paths if not SECRET.search(p) and not JUNK.search(p)}
+
+    def hashes(self, paths, write=False) -> dict[str, str | None]:
+        """Working-tree blob id per path (None when missing)."""
+        res, files, w = {}, [], ["-w"] if write else []
+        for p in paths:
+            f = os.path.join(self.top, p)
+            if os.path.islink(f):
+                res[p] = self.text("hash-object", *w, "--stdin", data=os.fsencode(os.readlink(f))).strip()
+            elif os.path.isfile(f):
+                files.append(p)
+            else:
+                res[p] = None
+        if files:
+            out = self.text("hash-object", *w, "--stdin-paths", data="\n".join(files).encode())
+            res.update(zip(files, out.split()))
+        return res
+
+    def head(self, paths) -> dict[str, tuple[str, str]]:
+        """(mode, blob id) per path in HEAD."""
+        out = self.raw("ls-tree", "-z", "HEAD", "--", *paths, ok=(0, 128)) if paths else b""
+        res = {}
+        for e in out.split(b"\0"):
+            if b"\t" in e:
+                meta, path = e.split(b"\t", 1)
+                mode, kind, sha = meta.decode().split()
+                if kind == "blob":
+                    res[path.decode(errors="surrogateescape")] = (mode, sha)
+        return res
+
+    def mode(self, p) -> str:
+        f = os.path.join(self.top, p)
+        return "120000" if os.path.islink(f) else "100755" if os.access(f, os.X_OK) else "100644"
+
+    def load(self) -> dict | None:
+        try:
+            return json.loads(self.state.read_text())
+        except (OSError, ValueError):
+            return None
+
+    def save(self, snap):
+        self.state.parent.mkdir(exist_ok=True)
+        cutoff = time.time() - 30 * 86400
+        for f in self.state.parent.iterdir():
+            if f.stat().st_mtime < cutoff:
+                f.unlink(missing_ok=True)
+        tmp = self.state.with_suffix(".tmp")
+        tmp.write_text(json.dumps(snap, separators=(",", ":")))
+        os.replace(tmp, self.state)
+
+
+# ---------- checks for the paths a branch touched ----------
+
+def crate_pkg(repo, d) -> str | None:
+    try:
+        m = re.search(r'^name\s*=\s*"([^"]+)"', Path(repo.top, d, "Cargo.toml").read_text(), re.M)
+        return m and m.group(1)
+    except OSError:
+        return None
+
+
+def mobile_dirs(repo) -> set[str]:
+    """Crate dirs the iOS core links: path deps reachable from crates/mobile."""
+    import tomllib
+
+    def load(d):
+        try:
+            with open(os.path.join(repo.top, d, "Cargo.toml"), "rb") as f:
+                return tomllib.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    ws = {n: s["path"] for n, s in load(".").get("workspace", {}).get("dependencies", {}).items()
+          if isinstance(s, dict) and "path" in s}
+    seen, todo = set(), ["crates/mobile"]
+    while todo:
+        d = todo.pop()
+        if d in seen:
+            continue
+        seen.add(d)
+        m = load(d)
+        for t in [m.get("dependencies", {}), m.get("build-dependencies", {}),
+                  *(t.get("dependencies", {}) for t in m.get("target", {}).values())]:
+            for name, spec in t.items():
+                if isinstance(spec, dict):
+                    path = ws.get(name) if spec.get("workspace") else \
+                        spec.get("path") and os.path.normpath(os.path.join(d, spec["path"]))
+                    if path:
+                        todo.append(path)
+    return seen
+
+
+def checks(repo, paths) -> list[str]:
+    code = [p for p in paths if not p.endswith(".md") and not p.startswith("docs/")]
+    crates = {"/".join(p.split("/")[:2]) for p in code if p.startswith("crates/") and p.count("/") >= 2}
+    pkgs = sorted({crate_pkg(repo, d) for d in crates} - {None})
+    pkgs += ["zeronium"] if any(p.startswith("apps/zeronium/") for p in code) else []
+    out = ["cargo test --locked " + " ".join(f"-p {p}" for p in pkgs)] if pkgs else []
+    if any(p.startswith("apps/zgx/") and not p.startswith("apps/zgx/ui/") for p in code):
+        out.append("scripts/ci/test-zgx.sh rust && scripts/ci/test-zgx.sh tests")
+    if any(p.startswith("apps/zgx/ui/") for p in code):
+        z = "zgx" if shutil.which("zgx") or not Path.home().joinpath("zgx-cli/bin/zgx").exists() \
+            else "~/zgx-cli/bin/zgx"
+        out.append(f"(cd apps/zgx && {z} lint ui && {z} check ui); scripts/ci/test-zgx.sh ui {z}")
+        out.append("UI: scripts/ui-snap.sh <preset|--spec …> --strict --out ~/.cache/ui-snap/<slug>, "
+                   "show every changed screen")
+    if any(p.endswith(".rs") for p in code):
+        out.append("clippy: no new warnings")
+    ios = any(p.startswith("apps/ios/") and not re.match(r"apps/ios/(ZeroniumTests|ZeroniumUITests)/", p)
+              for p in code)
+    src = {"/".join(p.split("/")[:2]) for p in code if p.startswith("crates/") and "/tests/" not in p}
+    if ios or src and src & mobile_dirs(repo):
+        out.append("ships in iOS: TestFlight after merge (AGENTS §6)")
+    if code and "docs/zeronium/features.md" not in paths:
+        out.append("features.md untouched: update it if a feature changed (AGENTS §1)")
+    return out
+
+
+def branch_paths(repo, base) -> set[str]:
+    return {p for p in repo.text("diff", "--name-only", "-z", f"{base}...HEAD").split("\0") if p} if base else set()
+
+
+# ---------- commands ----------
+
+def cmd_status() -> int:
+    repo = Repo(os.getcwd())
+    dirty = repo.dirty()
+    base = repo.base()
+    line = repo.branch or "detached HEAD"
+    if repo.branch and repo.branch.startswith("zeronium/"):
+        slug = "-".join(repo.branch.split("/", 1)[1].split("-")[:5])
+        line += f" (auto-named → git branch -m <type>/{slug})"
+    if base:
+        behind, ahead = repo.text("rev-list", "--left-right", "--count", f"{base}...HEAD").split()
+        line += f" · base {base}, {ahead} ahead" + (f", {behind} behind" if behind != "0" else "")
+    elif repo.branch:
+        line += " · commits land here, no merge step"
+    print(line)
+    if dirty:
+        print(f"already uncommitted here: {fmt(dirty)} → not yours unless you made them; leave them alone")
+    c = checks(repo, branch_paths(repo, base))
+    if c:
+        print("checks: " + "; ".join(c))
+    repo.save(repo.hashes(sorted(dirty), write=True))  # blobs kept so commit can merge your lines out
+    return 0
+
+
+def merge3(repo, tmp, cur, base, head) -> str | None:
+    """HEAD + (base → cur): your lines without the ones already there. None on overlap."""
+    names = []
+    for name, sha in (("yours", cur), ("before", base), ("HEAD", head)):
+        names.append(os.path.join(tmp, name))
+        Path(names[-1]).write_bytes(repo.raw("cat-file", "blob", sha))
+    r = subprocess.run(["git", "merge-file", "-p", *names], capture_output=True)
+    return repo.text("hash-object", "-w", "--stdin", data=r.stdout).strip() if r.returncode == 0 else None
+
+
+def message_problem(msg) -> str | None:
+    if "co-authored-by" in msg.lower():
+        return "no trailers: drop Co-Authored-By"
+    if "\n" in msg:
+        return "one line only: no body, no trailers"
+    if not SUBJECT.match(msg):
+        return f'message must be "<type>: <summary>" with type one of {TYPES.replace("|", ", ")}, no scope'
+    if msg.endswith("."):
+        return "no trailing period"
+    if len(msg) > 72:
+        return f"subject is {len(msg)} chars, max 72"
+    if msg.startswith("merge:") and not MERGE_SUBJECT.match(msg):
+        return 'merge commits read "merge: <from> into <into>"'
+    return None
+
+
+def cmd_commit(a) -> int:
+    msg = a.message.strip()
+    if problem := message_problem(msg):
+        print(f"nf: {problem}", file=sys.stderr)
+        return 2
+    repo = Repo(os.getcwd())
+    snap = repo.load()
+    whole = {repo.rel(p) for p in a.whole}
+    sel = list(dict.fromkeys([repo.rel(p) for p in a.paths] + sorted(whole)))
+    if not sel:
+        changed = sorted(p for p in repo.dirty() if snap is None or p not in snap or
+                         repo.hashes([p])[p] != snap[p])
+        print("nf: name the files you changed: nf commit -m \"<type>: <summary>\" PATH..." +
+              (f"\nchanged since `nf`: {fmt(changed, 30)}" if changed else ""), file=sys.stderr)
+        return 2
+    secret = [p for p in sel if SECRET.search(p)]
+    if secret:
+        print(f"nf: {fmt(secret)} looks like a secret; never commit it", file=sys.stderr)
+        return 2
+
+    head, cur = repo.head(sel), repo.hashes(sel, write=True)
+    zero = "0" * len(repo.text("rev-parse", "HEAD").strip())
+    updates, problems = [], []
+    with tempfile.TemporaryDirectory() as tmp:
+        for p in sel:
+            c, h = cur[p], head.get(p)
+            if snap is not None and p in snap and p not in whole:  # already uncommitted when `nf` ran
+                if c == snap[p]:
+                    problems.append(f"{p}: unchanged since `nf`; its uncommitted changes were already there")
+                    continue
+                if h is None or snap[p] is None:
+                    problems.append(f"{p}: was already {'untracked' if h is None else 'deleted'} when `nf` ran")
+                    continue
+                if c is not None:
+                    c = merge3(repo, tmp, c, snap[p], h[1])
+                    if c is None:
+                        problems.append(f"{p}: your lines overlap uncommitted lines that were already there")
+                        continue
+            if c is None:
+                updates += [("0", zero, p)] if h else []
+            elif h != (repo.mode(p), c):
+                updates.append((repo.mode(p), c, p))
+    if problems:
+        print("nf: nothing committed.\n" + "\n".join(f"  {x}" for x in problems) +
+              "\nAll of it yours? --whole PATH commits the whole file. Not sure? Ask the user.", file=sys.stderr)
+        return 3
+    if not updates:
+        print("nf: no changes in those files")
+        return 1
+
+    info = b"".join(f"{m} {s}\t{p}".encode(errors="surrogateescape") + b"\0" for m, s, p in updates)
+    index = Path(tempfile.mkdtemp()) / "index"
+    env = {**os.environ, "GIT_INDEX_FILE": str(index)}
+    old = repo.text("rev-parse", "HEAD").strip()
+    try:
+        repo.raw("read-tree", old, env=env)
+        repo.raw("update-index", "-z", "--index-info", data=info, env=env)
+        tree = repo.text("write-tree", env=env).strip()
+    finally:
+        shutil.rmtree(index.parent, ignore_errors=True)
+    new = repo.text("commit-tree", tree, "-p", old, "-m", msg).strip()
+    repo.raw("update-ref", "-m", f"commit: {msg}", "HEAD", new, old)
+    repo.raw("update-index", "-z", "--index-info", data=info)  # the index matches the new HEAD for these paths
+
+    done = sorted(p for _, _, p in updates)
+    print(f"committed {new[:8]} {msg} ({len(done)}: {fmt(done)})")
+    if snap is None:
+        print("note: no `nf` run this turn, so whole files were committed")
+    else:
+        snap.update(repo.hashes(done))  # what's left in these files is what was there before
+        repo.save(snap)
+    kept = [p for _, s, p in updates if s != zero and repo.hashes([p])[p] != s]
+    if kept:
+        print(f"left uncommitted, as before: the other changes in {fmt(kept)}")
+    base = repo.base()
+    if base:
+        print(f"{base}..{repo.branch}:\n" + repo.text("log", "--oneline", "-15", f"{base}..HEAD").strip())
+    c = checks(repo, branch_paths(repo, base) or set(done))
+    if c:
+        print("checks: " + "; ".join(c))
+    return 0
+
+
+def main(argv) -> int:
+    p = argparse.ArgumentParser(prog="nf", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sp = p.add_subparsers(dest="cmd")
+    c = sp.add_parser("commit", help="commit your changes to PATH since `nf`")
+    c.add_argument("-m", "--message", required=True)
+    c.add_argument("paths", nargs="*", help="the files you changed")
+    c.add_argument("--whole", action="append", default=[], metavar="PATH",
+                   help="commit the whole file, changes that were already there included")
+    a = p.parse_args(argv)
+    try:
+        return cmd_commit(a) if a.cmd == "commit" else cmd_status()
+    except GitError as e:
+        print(f"nf: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

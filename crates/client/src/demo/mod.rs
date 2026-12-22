@@ -1237,6 +1237,11 @@ impl DemoHost {
             .map(|(_, w, h, seed)| Arc::new(png::gradient(*w, *h, *seed)))
             .ok_or_else(|| ClientError::NotFound(path.to_owned()))
     }
+
+    /// The demo's one project with an app icon in its folder.
+    pub(crate) fn project_artwork(&self, space_id: &str) -> Option<Vec<u8>> {
+        (space_id == "space-edge").then(|| png::logo(96))
+    }
 }
 
 fn words(body: &str) -> Vec<&str> {

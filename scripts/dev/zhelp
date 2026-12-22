@@ -17,6 +17,8 @@ Zeronium dev commands (add -h to any for details; -d/--debug = debug build, defa
                    --pull         git pull --ff-only first
                    --no-restart   install only
                    --rollback     swap back to the previous binary
+  zrelease X.Y.Z   bump the version, commit and tag vX.Y.Z on main (--push to
+                   publish: the release every installed Zeronium updates to)
   zcheck           cargo check both workspaces (--clippy for clippy)
   ztest [suite]    CI test suites: all | zgx | engine | harness | sync | preview
   zhelp            this list

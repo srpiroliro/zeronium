@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod agent_messages;
+pub mod app_update;
 pub mod attachment_mentions;
 pub mod chat_context;
 pub mod chat_mentions;
@@ -27,6 +28,7 @@ pub mod voice;
 pub mod workspace;
 
 pub use agent::*;
+pub use app_update::{AppInstall, AppUpdateApplied, AppUpdatePhase, AppUpdateStatus};
 pub use chat_context::*;
 pub use delegation::{
     CohortDisposition, CompletionWake, DelegatedInput, DelegatedStatus, DelegatedTask, DelegatedTaskView,
@@ -38,7 +40,8 @@ pub use preview::*;
 pub use program_status::*;
 pub use sidebar_pins::*;
 pub use truchet::{
-    TRUCHET_GRID, TRUCHET_STROKE_RATIO, TruchetTile, default_hue_of, project_default_hue,
+    PROJECT_ARTWORK_MAX_BYTES, PROJECT_ARTWORK_PATHS, TRUCHET_GRID, TRUCHET_STROKE_RATIO,
+    TruchetTile, default_hue_of, project_default_hue,
     project_seed, project_truchet_tile, truchet_tile,
 };
 pub use workspace::*;

@@ -30,9 +30,22 @@ zeronium daemon start|stop|restart|status
 Pair devices directly over LAN or Tailscale (mTLS QUIC / TLS-over-TCP, with zero central servers or accounts):
 
 ```bash
-zeronium pair                    # print a one-time pairing URI / QR code
+zeronium peer nearby             # Zeronium devices on this network
+zeronium peer listen             # on a machine with no window: show incoming pairing codes
+zeronium peer pair <device>      # pair with one on this network: type the code it shows
+zeronium pair                    # print a one-time pairing URI / QR code (any network)
 zeronium peer add <pairing-uri>  # pair another machine directly
 zeronium peer list
+```
+
+Projects, and the sidebar's profiles and sections, from the command line (profiles and sections are shared by every paired device):
+
+```bash
+zeronium project add ~/code/app [--device <name>]   # a folder, on this device or another
+zeronium project bot "Research"                     # a project Zeronium keeps
+zeronium profile create Work app api                # a profile with projects (on every device that has them)
+zeronium profile add Work docs --device laptop
+zeronium section create Today <chat>…
 ```
 
 Paired devices can read and write each other's workspace files and run agents remotely, so only pair devices you trust. Existing local sessions are never uploaded to any third-party server.

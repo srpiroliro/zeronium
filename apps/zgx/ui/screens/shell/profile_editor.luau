@@ -108,6 +108,15 @@ local function members(): { string }
 	return out
 end
 
+-- False when this app can't keep profiles: the editor says so and stays open.
+local function kept(change: sessions.ProfileChange): boolean
+	if sessions.change_profile(change) then
+		return true
+	end
+	problem:set(locale.s("shell.sidebar.profile.outdated"))
+	return false
+end
+
 local function save()
 	local n = trim(name:peek())
 	if n == "" then
@@ -120,25 +129,27 @@ local function save()
 	local was = profile(id)
 	if not was then
 		local made = `profile-{os.time()}-{math.random(1, 1e6)}`
-		sessions.change_profile({ action = "create", id = made, name = n, spaceIds = members() })
+		if not kept({ action = "create", id = made, name = n, spaceIds = members() }) then
+			return
+		end
 		M.shown:set(false)
 		if picked then
 			picked(made)
 		end
 		return
 	end
-	if was.name ~= n then
-		sessions.change_profile({ action = "rename", id = was.id, name = n })
+	if was.name ~= n and not kept({ action = "rename", id = was.id, name = n }) then
+		return
 	end
 	local now = chosen:peek()
 	for _, space in table.clone(was.projects) do
-		if not now[space] then
-			sessions.change_profile({ action = "remove", id = was.id, spaceId = space })
+		if not now[space] and not kept({ action = "remove", id = was.id, spaceId = space }) then
+			return
 		end
 	end
 	for _, space in members() do
-		if not table.find(was.projects, space) then
-			sessions.change_profile({ action = "add", id = was.id, spaceId = space })
+		if not table.find(was.projects, space) and not kept({ action = "add", id = was.id, spaceId = space }) then
+			return
 		end
 	end
 	M.shown:set(false)
@@ -146,10 +157,9 @@ end
 
 local function delete()
 	local id = editing:peek()
-	if not id then
+	if not id or not kept({ action = "delete", id = id }) then
 		return
 	end
-	sessions.change_profile({ action = "delete", id = id })
 	M.shown:set(false)
 	if picked then
 		picked(nil)

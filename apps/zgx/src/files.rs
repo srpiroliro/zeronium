@@ -233,20 +233,7 @@ fn opt_text(value: Option<&Value>) -> Option<String> {
     (!t.is_empty()).then_some(t)
 }
 
-const ARTWORK_PATHS: &[&str] = &[
-    "public/apple-touch-icon.png",
-    "apple-touch-icon.png",
-    "public/favicon.png",
-    "public/icon.png",
-    "public/logo.png",
-    "favicon.png",
-    "app/icon.png",
-    "src/app/icon.png",
-    "src-tauri/icons/icon.png",
-    "assets/icon.png",
-    "src/assets/icon.png",
-];
-const ARTWORK_MAX: u64 = 2 * 1024 * 1024;
+use zeronium_proto::{PROJECT_ARTWORK_MAX_BYTES as ARTWORK_MAX, PROJECT_ARTWORK_PATHS as ARTWORK_PATHS};
 
 fn local_artwork(root: &Path) -> Option<PathBuf> {
     let canonical = root.canonicalize().ok()?;
@@ -656,7 +643,7 @@ impl Files {
             return Ok(local_artwork(&root).map_or(Value::Nil, found));
         }
         let params = self.params(Some(target)).await?;
-        for path in ARTWORK_PATHS {
+        for path in &ARTWORK_PATHS {
             let mut read = params.clone();
             read.insert("path".into(), Json::String((*path).into()));
             let file = match self.call("ReadWorkspaceFile", read).await {

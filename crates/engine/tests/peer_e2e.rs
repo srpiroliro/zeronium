@@ -1118,6 +1118,24 @@ async fn e2e_mobile_client_pairs_syncs_and_runs_remote_chat_over_direct_quic() {
     })
     .await;
 
+    // The phone reads the project's own picture (its app icon) from the folder on the desktop.
+    assert_eq!(mobile.project_artwork(space_id).await.expect("artwork lookup"), None);
+    let icon: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+        0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+        0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+        0x42, 0x60, 0x82,
+    ];
+    std::fs::create_dir_all(work_host.path().join("public")).unwrap();
+    std::fs::write(work_host.path().join("public/logo.png"), b"not the first choice").unwrap();
+    std::fs::write(work_host.path().join("public/favicon.png"), icon).unwrap();
+    assert_eq!(
+        mobile.project_artwork(space_id).await.expect("artwork read"),
+        Some(icon.to_vec()),
+        "the first of PROJECT_ARTWORK_PATHS there wins"
+    );
+
     // Create a new session on Desktop-Host from the mobile client & send a real prompt!
     let chat_id = mobile
         .create_session(zeronium_client::NewSession {
@@ -1399,12 +1417,62 @@ async fn e2e_lan_code_pairing_and_route_suppression_rpcs() {
             .is_none_or(|a| a.is_empty())
     );
 
+    // RenamePeer names the paired device on A only; a blank name goes back to its own.
+    let renamed = rpc_a
+        .call(methods::RENAME_PEER, json!({ "deviceId": id_b, "name": "  Rack  " }))
+        .await
+        .expect("RenamePeer");
+    assert_eq!(renamed["peer"]["label"], "Rack");
+    assert_eq!(renamed["peer"]["name"], "empire", "the device's own name stays");
+    let peers = rpc_a.call(methods::LIST_PEERS, json!({})).await.unwrap();
+    assert_eq!(peers[0]["name"], "Rack");
+    let cleared = rpc_a
+        .call(methods::RENAME_PEER, json!({ "deviceId": id_b, "name": null }))
+        .await
+        .expect("RenamePeer back");
+    assert!(cleared["peer"].get("label").is_none());
+    let peers = rpc_a.call(methods::LIST_PEERS, json!({})).await.unwrap();
+    assert_eq!(peers[0]["name"], "empire");
+    assert!(
+        rpc_a
+            .call(methods::RENAME_PEER, json!({ "deviceId": "nobody", "name": "x" }))
+            .await
+            .is_err()
+    );
+
     // Wait until both sides have replicated each other's Device row in RegistryDoc.
     let id_a = node_a.device_id().to_string();
     wait_for("A and B both have each other in WatchDevices", || async {
         let da = rt_a.core().workspace.read_devices().unwrap_or_default();
         let db = rt_b.core().workspace.read_devices().unwrap_or_default();
         da.iter().any(|d| d.id == id_b) && db.iter().any(|d| d.id == id_a)
+    })
+    .await;
+
+    // Renaming the connected computer from A reaches B itself.
+    rpc_a
+        .call(
+            methods::MUTATE,
+            json!({ "op": "renameDevice", "deviceId": id_b, "name": "Build server" }),
+        )
+        .await
+        .expect("renameDevice on A");
+    wait_for("A shows B's new name", || async {
+        rt_a.core()
+            .workspace
+            .read_devices()
+            .unwrap_or_default()
+            .iter()
+            .any(|d| d.id == id_b && d.name == "Build server")
+    })
+    .await;
+    wait_for("B learns its new name from A", || async {
+        rt_b.core()
+            .workspace
+            .read_devices()
+            .unwrap_or_default()
+            .iter()
+            .any(|d| d.id == id_b && d.name == "Build server")
     })
     .await;
 

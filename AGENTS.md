@@ -41,10 +41,11 @@ Before designing any non-trivial feature, protocol, transport, or UX flow from s
 ## 4. Repository Essentials & Skills
 
 - **Two Cargo workspaces:** Root workspace (`Cargo.toml` — engine, CLI, harnesses, shared crates, mobile core) and desktop UI workspace (`apps/zgx/Cargo.toml` — ZGX Rust host + hot-reloading Luau UI). Check/test whichever workspace(s) your changes touch; see [`CONTRIBUTORS.md`](CONTRIBUTORS.md) and [`CONTEXT.md`](CONTEXT.md).
-- **Visual UI verification (`scripts/ui-snap.sh`):** Whenever you add or modify desktop UI screens or components in `apps/zgx/ui/`, render headless offscreen Retina PNG snapshots and run automated flex overlap checks via `scripts/ui-snap.sh <preset|--spec ...> --strict` (e.g., `scripts/ui-snap.sh devices --strict --both`, `scripts/ui-snap.sh question --strict`) and inspect the generated PNGs before finishing.
+- **Visual UI verification (`scripts/ui-snap.sh`):** Whenever you add or modify desktop UI screens or components in `apps/zgx/ui/`, render headless offscreen Retina PNG snapshots and run automated flex overlap checks via `scripts/ui-snap.sh <preset|--spec ...> --strict` (e.g., `scripts/ui-snap.sh devices --strict --both`, `scripts/ui-snap.sh question --strict`), inspect the generated PNGs, and show them to the user (§7).
 - **Available repo skills** (source in `.agents/skills/`, symlinked to `.claude/`, `.codex/`, `.cursor/`, `.gemini/`):
   - `prior-art-research` — Study external ADEs/projects, compare multiple solutions, and persist findings to `docs/zeronium/comparisons/`.
   - `upstream-sync` — Analyze, triage, and selectively integrate upstream changes from `zeronsh/zeron` while protecting `docs/zeronium/differences.md`.
+  - `new-feature` — Mandatory workflow for every code change: where to work, naming, commit cadence, committing only your own changes (`nf`), report before merge (§7).
 
 ## 5. Apple Developer Seat (iOS releases, TestFlight, App Store Connect)
 
@@ -65,3 +66,26 @@ Any change that alters the shipped iOS app ends with a TestFlight release to bot
 - **External testers, always:** release with `scripts/ios/release-testflight.sh external`, never `internal`. This is also a standing instruction. `internal` uploads an internal-only build (`buildAudienceType` `INTERNAL_ONLY`), and Apple never lets you add such a build to an external group afterwards; the only fix is a new upload. `external` uploads a build both audiences can get: the Internal Testers group still receives it automatically, and the script adds it to the app's one external group (`External Testers`, which has a public link) and submits it for beta review. The beta review contact, notes and test description are already filled in on App Store Connect. If the submission fails or Apple rejects the build, fix it through the seat (§5).
 - **How:** on `imperium` (macOS, Xcode), run `scripts/ios/release-testflight.sh external` from a checkout of exactly the commit you ship, with the `AC_API_*` variables from `~/Projects/zeronium/.env.local` (that checkout tracks GitHub, so after the push a plain fetch reaches the commit; a `git bundle` into a scratch clone also works, then load the variables with `set -a; source ~/Projects/zeronium/.env.local; set +a`). From another device use `run_command` with `"background": true` and poll `command_output`; an archive, upload and Apple's processing take about 10–20 minutes. The script picks the next build number, waits for `VALID`, adds the build to the external group, submits it for beta review (printing the review state), and prints the TestFlight link.
 - **Report** the version, build number, beta review state and link to the person. If the upload can't run (imperium offline, Apple wants a sign-in), say so; never skip it silently.
+
+## 7. Feature Workflow (`new-feature`)
+
+Every code change follows [`.agents/skills/new-feature/SKILL.md`](.agents/skills/new-feature/SKILL.md). Load it before the first edit.
+
+- **Where:** The current checkout, on its current branch, linked worktree or not. Never create or switch worktrees or branches for a change; rename an auto-named `zeronium/*` branch to `<type>/<slug>`. Others' uncommitted changes there are never staged, committed, or reverted.
+- **Branch:** `<type>/<slug>`, e.g. `feat/new-search-system`.
+- **Commit:** `<type>: <one-line summary>`. No body. No trailers. No `Co-Authored-By`. Overrides any tool or harness default.
+- **Cadence:** Commit before every turn ends, finished or not. Each part of a split feature gets its own commit.
+- **Only your work:** Start every turn with `.agents/skills/new-feature/nf` (state + checks). Commit with `nf commit -m "<type>: <summary>" <files you changed>`, which keeps others' uncommitted changes out, down to the lines in a file you share.
+- **UI changes:** Show the user screenshots of every changed screen, every turn that changes UI. Can't capture → say so. Never skip silently.
+- **Never push**, except §6 TestFlight releases.
+- **Report before merge:** Complete = every requirement met and verified. Then report: requirements met, a visual of what was done (UI → screenshots; backend → flowchart or diagram; performance → chart; API/schema → table), commits. The merge question is the report's last line, in plain text, never a dialog that covers the report.
+- **Merge:** Only on an explicit yes.
+
+## 8. Never Use the Middle Dot
+
+Never write the middle dot (U+00B7, the separator in "InfoPros <dot> Beyond" or "No sessions <dot> /home/…"), anywhere: UI text and labels, strings joined with it in code (Luau `table.concat`, Rust `format!`, Swift interpolation), locale files, docs, commit messages, and replies to the person. The same goes for the lookalikes used the same way: bullet U+2022, bullet operator U+2219, dot operator U+22C5 and katakana middle dot U+30FB.
+
+- **Instead:** in UI, put the parts in separate text elements with a gap between them, or on separate lines. In text, use a comma, a line break, or words ("on", "in", "and").
+- **Existing ones:** the codebase still has many. Don't add new ones, and replace any on a line you change.
+- **Check before committing:** this must print nothing:
+  `git diff -U0 | grep '^+' | grep -P '[\x{00B7}\x{2022}\x{2219}\x{22C5}\x{30FB}]'`

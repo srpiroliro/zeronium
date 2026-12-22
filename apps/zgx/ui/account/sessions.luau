@@ -219,7 +219,9 @@ export type ProfileChange = {
 }
 
 -- A profile's change, shown at once; the engine keeps it and shares it with the other devices.
-function M.change_profile(change: ProfileChange)
+-- False, with nothing changed, when this app predates profiles (its UI newer than it, as a
+-- build left running while its screens reload from a newer checkout).
+function M.change_profile(change: ProfileChange): boolean
 	local now = M.now:peek()
 	local was: Places = now.places or { pinned = {}, sections = {} }
 	local list: { Profile } = {}
@@ -257,7 +259,11 @@ function M.change_profile(change: ProfileChange)
 	local next = table.clone(now)
 	next.places = places
 	M.now:set(next)
-	ui.invoke("sessions.profile", change)
+	if not pcall(ui.invoke, "sessions.profile", change) then
+		M.now:set(now)
+		return false
+	end
+	return true
 end
 
 function M.computers(devices: { Device }?, computers_only: boolean?): { Device }

@@ -21,6 +21,7 @@ members = [
     "crates/rpc",
     "crates/cli",
     "crates/launch",
+    "crates/app-update",
     "crates/notify",
     "crates/syntax",
     "crates/markdown",
@@ -61,6 +62,7 @@ zeronium-engine = { path = "crates/engine" }
 zeronium-rpc = { path = "crates/rpc" }
 zeronium-cli = { path = "crates/cli" }
 zeronium-launch = { path = "crates/launch" }
+zeronium-app-update = { path = "crates/app-update" }
 zeronium-notify = { path = "crates/notify" }
 zeronium-syntax = { path = "crates/syntax" }
 zeronium-markdown = { path = "crates/markdown" }

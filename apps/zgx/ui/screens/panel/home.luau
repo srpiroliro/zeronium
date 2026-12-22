@@ -15,6 +15,7 @@ local api = require("@app/screens/panel/home_api")
 local Previews = require("@app/screens/panel/previews")
 local lanes_seen = require("@app/screens/panel/lanes_seen")
 local Bot = require("@app/screens/panel/bot")
+local PanelState = require("@app/screens/panel/state")
 
 local M = {}
 
@@ -1118,7 +1119,7 @@ M.Page = ui.component(function(props: Props): Node
 			props.open_kind("terminal")
 		end },
 	}
-	if props.key == "no-project" then
+	if PanelState.is_no_project(props.key) then
 		table.remove(choices, 2)
 	end
 	if sid and props.new_side_chat and props.fork then

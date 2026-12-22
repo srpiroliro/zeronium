@@ -48,6 +48,8 @@ pub mod methods {
     pub const SET_CODE_MODE: &str = "SetCodeMode";
     pub const GET_ZERONIUM_MCP_ONLY: &str = "GetZeroniumMcpOnly";
     pub const SET_ZERONIUM_MCP_ONLY: &str = "SetZeroniumMcpOnly";
+    pub const GET_ZERONIUM_TOOLS: &str = "GetZeroniumTools";
+    pub const SET_ZERONIUM_TOOL: &str = "SetZeroniumTool";
     pub const SET_HARNESS_ENABLED: &str = "SetHarnessEnabled";
     pub const LIST_MODELS: &str = "ListModels";
     pub const LIST_SKILLS: &str = "ListSkills";
@@ -194,6 +196,10 @@ pub mod methods {
     pub const CANCEL_HARNESS_UPDATE: &str = "CancelHarnessUpdate";
     pub const DISMISS_HARNESS_UPDATE: &str = "DismissHarnessUpdate";
     pub const SET_HARNESS_UPDATE_POLICY: &str = "SetHarnessUpdatePolicy";
+    /// Zeronium's own update from GitHub Releases (`zeronium_proto::AppUpdateStatus`).
+    pub const WATCH_APP_UPDATE: &str = "WatchAppUpdate";
+    pub const CHECK_APP_UPDATE: &str = "CheckAppUpdate";
+    pub const APPLY_APP_UPDATE: &str = "ApplyAppUpdate";
 
     pub const LIST_PLUGINS: &str = "ListPlugins";
     pub const WATCH_PLUGINS: &str = "WatchPlugins";
@@ -262,6 +268,8 @@ pub mod methods {
     pub const REFRESH_MCP_SERVERS: &str = "RefreshMcpServers";
 
     pub const CREATE_BOT_PROJECT: &str = "CreateBotProject";
+    /// Add a folder on the device as a project (checked there: it exists, is it git).
+    pub const CREATE_FOLDER_PROJECT: &str = "CreateFolderProject";
     pub const GET_PROJECT_PROFILE: &str = "GetProjectProfile";
     pub const UPDATE_PROJECT_PROFILE: &str = "UpdateProjectProfile";
     pub const LIST_SKILL_LIBRARY: &str = "ListSkillLibrary";
@@ -278,6 +286,7 @@ pub mod methods {
     pub const RESET_PEER_ROUTES: &str = "ResetPeerRoutes";
     pub const REMOVE_PEER: &str = "RemovePeer";
     pub const RETRY_PEER: &str = "RetryPeer";
+    pub const RENAME_PEER: &str = "RenamePeer";
     pub const WATCH_NEARBY_PEERS: &str = "WatchNearbyPeers";
     pub const SCAN_NEARBY_PEERS: &str = "ScanNearbyPeers";
     pub const START_LAN_PAIRING: &str = "StartLanPairing";
@@ -302,6 +311,7 @@ pub fn local_only(method: &str) -> bool {
             | methods::RESET_PEER_ROUTES
             | methods::REMOVE_PEER
             | methods::RETRY_PEER
+            | methods::RENAME_PEER
             | methods::WATCH_NEARBY_PEERS
             | methods::SCAN_NEARBY_PEERS
             | methods::START_LAN_PAIRING
@@ -434,9 +444,11 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::REQUEST_MCP_CHANGE
             | methods::GET_MCP_REQUEST
             | methods::CREATE_BOT_PROJECT
+            | methods::CREATE_FOLDER_PROJECT
             | methods::GET_PROJECT_PROFILE
             | methods::UPDATE_PROJECT_PROFILE
             | methods::LIST_SKILL_LIBRARY
+            | methods::WATCH_SIDEBAR_PREFERENCES
             | methods::LIST_THEMES
             | methods::GET_THEME
             | methods::CREATE_THEME
@@ -620,6 +632,8 @@ mod tests {
     fn agents_set_up_projects_but_never_the_global_skill_library() {
         for method in [
             methods::CREATE_BOT_PROJECT,
+            methods::CREATE_FOLDER_PROJECT,
+            methods::WATCH_SIDEBAR_PREFERENCES,
             methods::GET_PROJECT_PROFILE,
             methods::UPDATE_PROJECT_PROFILE,
             methods::LIST_SKILL_LIBRARY,

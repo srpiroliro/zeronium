@@ -863,6 +863,7 @@ return function(props: Props): Node
 						project = route.project,
 						session = route.session,
 						page = route.page,
+						device = route.new_chat_device,
 						no_project = true,
 						content = {
 							id = "shell-files-content",

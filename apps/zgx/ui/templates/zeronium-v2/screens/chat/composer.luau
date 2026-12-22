@@ -448,6 +448,14 @@ local function Composer(): Node
 			end
 		end
 	end)
+	ui.effect(function()
+		if new_chat() then
+			local d = device:get()
+			if route.new_chat_device:peek() ~= d then
+				route.new_chat_device:set(d)
+			end
+		end
+	end)
 
 	local running = ui.computed(function(): boolean
 		local s = open()

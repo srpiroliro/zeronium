@@ -1,6 +1,7 @@
 mod agent_gate;
 mod bot_projects;
 mod device_stats;
+mod folder_projects;
 mod remote_plugins;
 mod voice_chat;
 mod voice_remote;
@@ -82,6 +83,12 @@ async fn list_models_retrying_context_change(
 #[serde(rename_all = "camelCase")]
 struct SetHarnessEnabledParams {
     harness: HarnessId,
+    enabled: bool,
+}
+
+#[derive(Deserialize)]
+struct SetZeroniumToolParams {
+    name: String,
     enabled: bool,
 }
 
@@ -784,6 +791,14 @@ struct PeerDeviceParams {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct RenamePeerParams {
+    device_id: String,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct AddPeerRouteParams {
     device_id: String,
     addr: String,
@@ -924,6 +939,7 @@ pub struct EngineRpc {
     links: Option<std::sync::Arc<LinkCache>>,
     peer_node: Option<zeronium_peer::PeerNode>,
     harness_updates: Option<crate::harness_updates::HarnessUpdateCoordinator>,
+    app_updates: Option<crate::app_updates::AppUpdates>,
     viewport_focus: crate::desktop_notify::ViewportFocus,
     plugins: Option<crate::plugins::Plugins>,
     mcp_servers: Option<std::sync::Arc<crate::mcp_servers::McpServers>>,
@@ -985,6 +1001,7 @@ impl EngineRpc {
             links: None,
             peer_node: None,
             harness_updates: None,
+            app_updates: None,
             viewport_focus: Default::default(),
             plugins: None,
             mcp_servers: None,
@@ -1056,6 +1073,17 @@ impl EngineRpc {
     ) -> Self {
         self.harness_updates = Some(coordinator);
         self
+    }
+
+    pub fn with_app_updates(mut self, updates: crate::app_updates::AppUpdates) -> Self {
+        self.app_updates = Some(updates);
+        self
+    }
+
+    fn app_updates(&self) -> Result<&crate::app_updates::AppUpdates, RpcError> {
+        self.app_updates
+            .as_ref()
+            .ok_or_else(|| RpcError::Failed("Zeronium updates are unavailable here".into()))
     }
 
     #[cfg(test)]
@@ -1465,6 +1493,7 @@ impl EngineRpc {
                     | methods::WATCH_CHECKOUT_CHANGE_REQUEST
                     | methods::WATCH_WORKSPACE_GIT_STATUS
                     | methods::WATCH_HARNESS_UPDATES
+                    | methods::WATCH_APP_UPDATE
             ) {
                 let rx = match client.subscribe_checked(method, params).await {
                     Ok(rx) => rx,
@@ -1503,7 +1532,7 @@ impl EngineRpc {
                 }
                 Err(err)
             }
-            Err(_) if method == methods::APPLY_HARNESS_UPDATE => {
+            Err(_) if matches!(method, methods::APPLY_HARNESS_UPDATE | methods::APPLY_APP_UPDATE) => {
                 Err(RpcError::Failed(
                     "The update is still running on that device. Its row shows how it ends.".into(),
                 ))
@@ -2072,6 +2101,8 @@ fn forward_deadline(method: &str) -> std::time::Duration {
         methods::GET_ACP_AGENT_SIGN_IN | methods::SIGN_OUT_ACP_AGENT => Duration::from_secs(90),
         methods::CHECK_HARNESS_UPDATES => Duration::from_secs(4 * 60),
         methods::APPLY_HARNESS_UPDATE => crate::harness_updates::APPLY_REPLY_DEADLINE,
+        methods::CHECK_APP_UPDATE => Duration::from_secs(4 * 60),
+        methods::APPLY_APP_UPDATE => crate::app_updates::APPLY_REPLY_DEADLINE,
         methods::CREATE_WORKTREE => Duration::from_secs(120),
         methods::RUN_COMMAND => crate::commands::MAX_TIMEOUT + Duration::from_secs(30),
         methods::LIST_MODELS | methods::LIST_COMMANDS => Duration::from_secs(100),
@@ -2152,6 +2183,8 @@ fn forwardable(method: &str) -> bool {
             | methods::SET_CODE_MODE
             | methods::GET_ZERONIUM_MCP_ONLY
             | methods::SET_ZERONIUM_MCP_ONLY
+            | methods::GET_ZERONIUM_TOOLS
+            | methods::SET_ZERONIUM_TOOL
             | methods::SET_HARNESS_ENABLED
             | methods::LIST_MODELS
             | methods::LIST_SKILLS
@@ -2206,6 +2239,7 @@ fn forwardable(method: &str) -> bool {
             | methods::DELETE_PROJECT_ACTION
             | methods::RUN_PROJECT_ACTION
             | methods::CREATE_BOT_PROJECT
+            | methods::CREATE_FOLDER_PROJECT
             | methods::GET_PROJECT_PROFILE
             | methods::UPDATE_PROJECT_PROFILE
             | methods::LIST_SKILL_LIBRARY
@@ -2261,6 +2295,9 @@ fn forwardable(method: &str) -> bool {
             | methods::CANCEL_HARNESS_UPDATE
             | methods::DISMISS_HARNESS_UPDATE
             | methods::SET_HARNESS_UPDATE_POLICY
+            | methods::WATCH_APP_UPDATE
+            | methods::CHECK_APP_UPDATE
+            | methods::APPLY_APP_UPDATE
             | methods::LIST_PLUGINS
             | methods::WATCH_PLUGINS
             | methods::REVIEW_PLUGIN
@@ -2293,6 +2330,7 @@ fn is_stream_method(method: &str) -> bool {
             | methods::WATCH_CHECKOUT_CHANGE_REQUEST
             | methods::WATCH_WORKSPACE_FILES
             | methods::WATCH_HARNESS_UPDATES
+            | methods::WATCH_APP_UPDATE
             | methods::WATCH_PLUGINS
             | methods::WATCH_MCP_SERVERS
     )
@@ -2852,6 +2890,9 @@ impl RpcService for EngineRpc {
         if bot_projects::handles(method) {
             return Box::pin(self.bot_project_rpc(method, params)).await;
         }
+        if method == methods::CREATE_FOLDER_PROJECT {
+            return Box::pin(self.create_folder_project(params)).await;
+        }
         if crate::acp_registry::handles(method) {
             return Box::pin(crate::acp_registry::dispatch(
                 &self.registry,
@@ -2930,6 +2971,14 @@ impl RpcService for EngineRpc {
             }
             methods::GET_CODE_MODE => RpcReply::value(&self.registry.code_mode_settings()),
             methods::GET_ZERONIUM_MCP_ONLY => RpcReply::value(&self.registry.zeronium_mcp_only_settings()),
+            methods::GET_ZERONIUM_TOOLS => RpcReply::value(&self.registry.zeronium_tool_settings()),
+            methods::SET_ZERONIUM_TOOL => {
+                let p: SetZeroniumToolParams = parse_params(params)?;
+                self.registry
+                    .set_zeronium_tool(&p.name, p.enabled)
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&self.registry.zeronium_tool_settings())
+            }
             methods::SET_ZERONIUM_MCP_ONLY => {
                 let p: SetHarnessEnabledParams = parse_params(params)?;
                 self.registry
@@ -3839,6 +3888,24 @@ impl RpcService for EngineRpc {
                     .await
                     .map_err(RpcError::Failed)?;
                 RpcReply::value(&serde_json::json!({ "ok": true, "version": version }))
+            }
+            methods::WATCH_APP_UPDATE => Ok(RpcReply::Stream(watch_stream(self.app_updates()?.watch()))),
+            methods::CHECK_APP_UPDATE => {
+                let updates = self.app_updates()?.clone();
+                let status = tokio::spawn(async move { updates.check().await })
+                    .await
+                    .map_err(|error| RpcError::Failed(format!("the update check stopped: {error}")))?
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&status)
+            }
+            methods::APPLY_APP_UPDATE => {
+                let local = zeronium_rpc::caller().is_local();
+                let updates = self.app_updates()?.clone();
+                let applied = tokio::spawn(async move { updates.apply(local).await })
+                    .await
+                    .map_err(|error| RpcError::Failed(format!("the update stopped: {error}")))?
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&applied)
             }
             methods::CANCEL_HARNESS_UPDATE => {
                 let p: HarnessUpdateParams = parse_params(params)?;
@@ -5665,6 +5732,17 @@ impl RpcService for EngineRpc {
                 self.peer_node()?.retry_peer(&p.device_id);
                 RpcReply::value(&serde_json::json!({ "ok": true }))
             }
+            methods::RENAME_PEER => {
+                let p: RenamePeerParams = parse_params(params)?;
+                let updated = self
+                    .peer_node()?
+                    .rename_peer(&p.device_id, p.name.as_deref())
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let peer = updated.ok_or_else(|| {
+                    RpcError::Failed(format!("peer `{}` not found", p.device_id))
+                })?;
+                RpcReply::value(&serde_json::json!({ "peer": peer }))
+            }
             methods::WATCH_NEARBY_PEERS => {
                 let rx = self.peer_node()?.watch_nearby_peers();
                 Ok(RpcReply::Stream(watch_stream(rx)))
@@ -6513,6 +6591,13 @@ mod tests {
         assert!(is_stream_method(methods::WATCH_HARNESS_UPDATES));
         assert!(forwardable(methods::CHECK_HARNESS_UPDATES));
         assert!(forwardable(methods::APPLY_HARNESS_UPDATE));
+        assert!(forwardable(methods::WATCH_APP_UPDATE));
+        assert!(is_stream_method(methods::WATCH_APP_UPDATE));
+        assert!(forwardable(methods::CHECK_APP_UPDATE));
+        assert!(forwardable(methods::APPLY_APP_UPDATE));
+        assert!(!is_stream_method(methods::APPLY_APP_UPDATE));
+        assert!(!zeronium_rpc::agent_allowed(methods::APPLY_APP_UPDATE), "agents never update Zeronium");
+        assert!(forward_deadline(methods::APPLY_APP_UPDATE) >= crate::app_updates::APPLY_REPLY_DEADLINE);
         assert!(forwardable(methods::LIST_CHANGE_REQUEST_PAGE));
         assert!(!is_stream_method(methods::LIST_CHANGE_REQUEST_PAGE));
         assert!(forwardable(methods::GET_CHANGE_REQUEST_REPOSITORY));

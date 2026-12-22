@@ -19,6 +19,8 @@ const ENGINE_METHODS: &[&str] = &[
     "SetCodeMode",
     "GetZeroniumMcpOnly",
     "SetZeroniumMcpOnly",
+    "GetZeroniumTools",
+    "SetZeroniumTool",
     "GetBackgroundSettings",
     "SetBackgroundSettings",
     "SetViewportFocus",

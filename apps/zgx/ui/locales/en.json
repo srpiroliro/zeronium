@@ -277,7 +277,9 @@
       "placeholder": "Choose…",
       "search_placeholder": "Search…",
       "no_matches": "No matches",
-      "nothing_matches": "Nothing matches “{query}”"
+      "nothing_matches": "Nothing matches “{query}”",
+      "online": "Online",
+      "offline": "Offline"
     },
     "select": {
       "placeholder": "Choose…"
@@ -1794,6 +1796,7 @@
         "terms": "remove delete forget old computer"
       },
       "more_for": "More for {name}",
+      "rename_here": "Only on this computer",
       "name_of": "Name for {name}",
       "remove": "Remove…",
       "remove_online": "Online now. Quit Zeronium on it first.",
@@ -2007,7 +2010,22 @@
         "description": "For a bug report: the versions and builds above.",
         "copied": "Version info copied"
       },
-      "updates_description": "Updates go to the engine on this computer, as the Zeronium app's do. This app isn't packaged yet, so it isn't updated here."
+      "updates_description": "Updates go to the engine on this computer, as the Zeronium app's do. This app isn't packaged yet, so it isn't updated here.",
+      "check": {
+        "label": "Updates",
+        "now": "Check now",
+        "checking": "Checking…",
+        "current": "Zeronium {version} is the newest release",
+        "available": "Zeronium {latest} is available",
+        "downloading": "Downloading Zeronium {latest}…",
+        "ready": "Zeronium {latest} is ready. Restart to update",
+        "restarting": "Restarting into Zeronium {latest}…",
+        "failed": "The last update didn't finish",
+        "off": "This Zeronium doesn't check for releases (it was built from source, or updates are off)",
+        "idle": "Checks GitHub for new releases every hour",
+        "checked": "Checked {when}",
+        "couldnt": "Couldn't check for updates"
+      }
     },
     "archived": {
       "title": "Archived",
@@ -2681,6 +2699,26 @@
       "remove": "Delete",
       "remove_title": "Delete this skill?",
       "remove_body": "{name} leaves your library. Bots keep their own copies."
+    },
+    "agent_tools": {
+      "title": "Agent tools",
+      "terms": "agent tools zeronium tools mcp show_visual ask_user request_secret run_command charts visuals context instructions turn off disable",
+      "description": "Zeronium's own tools for the agents on a device. A tool you turn off is hidden from them and left out of their instructions, so it takes none of their context. Chats pick up a change on their next turn.",
+      "device": "Device",
+      "this_device": "This computer",
+      "failed": {
+        "title": "Couldn't load this device's tools",
+        "body": "Its Zeronium may be offline or too old to have this setting. Update Zeronium there and try again."
+      },
+      "group": {
+        "chat": "In the chat",
+        "chats": "Chats and delegation",
+        "devices": "Devices and commands",
+        "projects": "Projects",
+        "mcp": "MCP servers",
+        "plugins": "Plugins and templates",
+        "themes": "Themes"
+      }
     }
   },
   "common": {
@@ -2726,6 +2764,7 @@
         "name": "Name",
         "name_placeholder": "Work, Clients, Side projects…",
         "need_name": "Give the profile a name.",
+        "outdated": "Zeronium on this computer needs an update to save profiles. Update it, then save again.",
         "projects": "{n, plural, =0 {Projects} one {Projects · # chosen} other {Projects · # chosen}}",
         "search": "Search projects…",
         "all_shown": "{n, plural, one {The # project shown} other {All # projects shown}}",
@@ -2883,7 +2922,8 @@
         "update_watch": "The update watch",
         "search": "Search",
         "new_project": "New project",
-        "new_bot": "New bot project"
+        "new_bot": "New bot project",
+        "app_update_notice": "The Zeronium update notice"
       }
     },
     "title_bar": {
@@ -3070,7 +3110,14 @@
       "skipped": "{n, plural, one {Skipped # update} other {Skipped # updates}}",
       "skipped_body": "You'll see it again when there's a newer version",
       "undo": "Undo",
-      "skip_hint": "Hide until there's a newer version"
+      "skip_hint": "Hide until there's a newer version",
+      "restarting": "Restarting…",
+      "plan_zeronium": "Each device's Zeronium restarts into the new version. Running chats there pick up again after",
+      "notice_restart": "Restart to update to {version}",
+      "notice_restart_tip": "Zeronium {version} is downloaded. Restarting ends what's running in this app's engine; chats pick up again after.",
+      "notice_device": "Update {device} to {version}",
+      "notice_devices": "{n, plural, one {Update # device} other {Update # devices}} to {version}",
+      "notice_devices_tip": "A new Zeronium release is out. See what updates where."
     },
     "activity": {
       "wake": "Wake",

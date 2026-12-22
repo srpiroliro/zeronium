@@ -345,21 +345,6 @@ local function kept(row: { [string]: any }): { [string]: any }
 	return row
 end
 
-route.narrowed_project(function(): string?
-	if not shared.details.project_filter:peek() then
-		return nil
-	end
-	local id = shared.project:peek()
-	local dev = scoped("device", shared.scope:peek())
-	local prof = profile_shown:peek()
-	for _, p in sessions.now:peek().projects do
-		if p.id == id then
-			return if (dev and p.device ~= dev) or (prof and not prof.has[id]) then nil else id
-		end
-	end
-	return nil
-end)
-
 type Groups = { list: { ds.SidebarProject }, of: { [string]: string } }
 local groups = ui.computed(function(): Groups
 	local now = sessions.now:get()
@@ -739,7 +724,7 @@ local environment = {
 				label = d.name,
 				icon = "monitor",
 				tag = if d.here then locale.s("shell.sidebar.environment.this_device") else nil,
-				warn = if not d.here and d.online == false then true else nil,
+				presence = if d.here or d.online then "online" else "offline",
 			})
 		end
 		return out
@@ -867,18 +852,33 @@ local function connection_line(): Node
 end
 
 local function foot_notes(): Node
+	local app_h = ui.use_state(0)
 	local notice_h = ui.use_state(0)
+	local function measured(height: any): (size: { w: number, h: number }) -> ()
+		return function(size)
+			if math.abs(height:peek() - size.h) >= 0.5 then
+				height:set(size.h)
+			end
+		end
+	end
 	return ui.column {
 		w_full = true,
 		shrink = 0,
 		connection_line(),
+		-- Zeronium's own update (a new GitHub release, DIV-032): restart here, or update other devices.
 		ui.div {
 			w_full = true,
-			on_resize = function(size)
-				if math.abs(notice_h:peek() - size.h) >= 0.5 then
-					notice_h:set(size.h)
-				end
+			on_resize = measured(app_h),
+			boundary.screen(boundary.named("shell.boundary.screen.app_update_notice"), "@app/screens/shell/updates", function(updates): Node
+				return updates.Notice()
+			end, { pass = true }),
+		},
+		ui.div {
+			w_full = true,
+			mt = function(): any
+				return if app_h:get() > 0 and notice_h:get() > 0 then "$zeronium.list.gap" else 0
 			end,
+			on_resize = measured(notice_h),
 			boundary.screen(boundary.named("shell.boundary.screen.update_notice"), "@app/screens/engine/update", function(update): Node
 				return update.Notice()
 			end, { pass = true }),
@@ -886,7 +886,7 @@ local function foot_notes(): Node
 		ui.div {
 			w_full = true,
 			mt = function(): any
-				return if notice_h:get() > 0 then "$zeronium.list.gap" else 0
+				return if app_h:get() + notice_h:get() > 0 then "$zeronium.list.gap" else 0
 			end,
 			star(),
 		},

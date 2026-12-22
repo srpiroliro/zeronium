@@ -18,8 +18,8 @@ use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value};
 pub use assets::Assets;
 pub use draw::{DrawCmd, DrawText, Pointer};
 pub use node::{
-    Axis, Canvas, Chart, ChartKind, Column, HandlerId, Node, NodeKind, NumberFormat, SceneNode,
-    Series, ShaderNode, Span, Stack, Table_ as TableNode, Text,
+    Axis, Canvas, Chart, ChartGroup, ChartKind, ChartMark, ChartRule, Column, HandlerId, Node,
+    NodeKind, NumberFormat, SceneNode, Series, ShaderNode, Span, Stack, Table_ as TableNode, Text,
 };
 pub use raster::{Quality, Raster, RasterLabel};
 pub use scene::{

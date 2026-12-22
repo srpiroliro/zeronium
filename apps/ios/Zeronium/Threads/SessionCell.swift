@@ -19,7 +19,7 @@ struct SessionRowVM: Hashable {
     var projectName: String
     var hasProject: Bool
     var colorIndex: Int
-    var projectTile: TruchetTile = TruchetTile(mask: 0, bg: 0x38383b, primary: 0xaaaab0, secondary: 0xc5c5ca)
+    var projectLook = ProjectLook(id: nil, tile: TruchetTile(mask: 0, bg: 0x38383b, primary: 0xaaaab0, secondary: 0xc5c5ca), emoji: nil)
     var harness: String?
     var branch: String?
     var pr: PR?
@@ -109,7 +109,7 @@ final class SessionCell: UICollectionViewListCell {
         title.textColor = vm.unseen || vm.status != .idle ? Palette.text : Palette.text.withAlphaComponent(0.88)
         let metaFont = Fonts.ui(.sans, TypeScale.size(13.5))
         let tileSide = (14 * TypeScale.factor).rounded()
-        let tile = NSTextAttachment(image: ProjectTile.image(tile: vm.projectTile, side: tileSide))
+        let tile = NSTextAttachment(image: ProjectTile.image(look: vm.projectLook, side: tileSide))
         tile.bounds = CGRect(x: 0, y: (metaFont.xHeight - tileSide) / 2, width: tileSide, height: tileSide)
         let metaText = NSMutableAttributedString(attachment: tile)
         if let waitingOn = vm.waitingOn {
@@ -237,9 +237,12 @@ final class SectionHeaderCell: UICollectionViewListCell {
         var count: Int
         var collapsed: Bool
         var live: StatusGlyph.Kind?
+        var look: ProjectLook?
     }
 
     static var height: CGFloat { (40 * TypeScale.factor).rounded() }
+    private static var iconSide: CGFloat { (16 * TypeScale.factor).rounded() }
+    private let icon = UIImageView()
     private let title = FadingLabel()
     private let count = UILabel()
     private let chevron = UIImageView(image: UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)))
@@ -252,7 +255,8 @@ final class SectionHeaderCell: UICollectionViewListCell {
         count.textColor = Palette.tertiary
         chevron.tintColor = Palette.tertiary
         chevron.contentMode = .center
-        for v in [title, count, chevron, live] as [UIView] { contentView.addSubview(v) }
+        icon.contentMode = .scaleAspectFit
+        for v in [icon, title, count, chevron, live] as [UIView] { contentView.addSubview(v) }
         accessibilityTraits = .button
     }
 
@@ -276,6 +280,8 @@ final class SectionHeaderCell: UICollectionViewListCell {
         count.font = Fonts.ui(.sansMedium, TypeScale.size(13.5))
         title.text = s.title
         count.text = "\(s.count)"
+        icon.isHidden = s.look == nil
+        icon.image = s.look.map { ProjectTile.image(look: $0, side: Self.iconSide) }
         live.isHidden = s.live == nil
         if let kind = s.live { live.kind = kind }
         let rotate = { self.chevron.transform = s.collapsed ? CGAffineTransform(rotationAngle: -.pi / 2) : .identity }
@@ -296,8 +302,14 @@ final class SectionHeaderCell: UICollectionViewListCell {
         let b = contentView.bounds
         let h: CGFloat = 20
         let y = b.height - h - 6
+        var x: CGFloat = 20
+        if !icon.isHidden {
+            let side = Self.iconSide
+            icon.frame = CGRect(x: x, y: (y + (h - side) / 2).rounded(), width: side, height: side)
+            x = icon.frame.maxX + 8
+        }
         let tw = ceil(title.sizeThatFits(b.size).width)
-        title.frame = CGRect(x: 20, y: y, width: min(tw, b.width - 120), height: h)
+        title.frame = CGRect(x: x, y: y, width: min(tw, b.width - 100 - x), height: h)
         let cw = ceil(count.sizeThatFits(b.size).width)
         count.frame = CGRect(x: title.frame.maxX + 7, y: y, width: cw, height: h)
         live.frame = CGRect(x: count.frame.maxX + 7, y: y + h / 2 - 6, width: 12, height: 12)

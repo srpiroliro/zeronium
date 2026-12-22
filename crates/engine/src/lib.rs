@@ -45,6 +45,7 @@ pub mod doc_host;
 mod fs_watch;
 mod git_tree;
 pub mod harness_updates;
+pub mod app_updates;
 pub(crate) mod home_index;
 pub mod instance_lock;
 pub mod keep_running;
@@ -195,6 +196,7 @@ pub struct EngineCore {
     pub uploads: Uploads,
     pub agent_accounts: AgentAccounts,
     pub harness_updates: harness_updates::HarnessUpdateCoordinator,
+    pub app_updates: app_updates::AppUpdates,
     pub device_id: String,
     pub viewport_focus: desktop_notify::ViewportFocus,
     pub plugins: plugins::Plugins,
@@ -399,6 +401,8 @@ impl EngineCore {
         let harness_updates =
             harness_updates::HarnessUpdateCoordinator::new(data_dir, registry.clone());
         harness_updates.start();
+        let app_updates = app_updates::AppUpdates::new(data_dir);
+        app_updates.start();
         sessions.set_titles(TitleGenerator::new(
             workspace.clone(),
             registry.clone(),
@@ -429,6 +433,7 @@ impl EngineCore {
             uploads,
             agent_accounts,
             harness_updates,
+            app_updates,
             device_id,
             plugins,
             mcp_servers,
@@ -524,6 +529,7 @@ impl EngineCore {
         .with_remote_terminals(self.remote_terminals.clone())
         .with_commands(self.commands.clone())
         .with_harness_updates(self.harness_updates.clone())
+        .with_app_updates(self.app_updates.clone())
         .with_viewport_focus(self.viewport_focus.clone())
         .with_plugins(self.plugins.clone())
         .with_mcp_servers(self.mcp_servers.clone())
@@ -554,6 +560,7 @@ impl EngineCore {
         self.mcp_servers.shutdown();
         self.previews.shutdown().await;
         self.harness_updates.shutdown().await;
+        self.app_updates.shutdown().await;
         self.doc_host.pause_all_queues();
         self.sessions.shutdown().await;
         self.terminals.shutdown();
