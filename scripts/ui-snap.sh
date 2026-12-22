@@ -21,7 +21,7 @@ Usage:
   scripts/ui-snap.sh [preset ...] [options]
 
 Presets:
-  devices     Settings → Devices (empty, active pairing QR, paired devices, narrow width)
+  devices     Settings → Devices (empty, active pairing QR, paired devices, renaming one, narrow width)
   question    Chat interactive question composer (single-select, multi-select, paged)
   secret      Chat request_secret card (masked fields, link, forever, narrow)
   bots        Bot projects: the panel's bot page (each section, a new bot), New bot project, Settings → Skills
@@ -110,6 +110,8 @@ add_preset() {
 				'devices@860x860|!state_paired|~paired'
 				'devices@860x860|!state_paired|^role:button "More actions for empire"|~menu'
 				'devices@860x860|!state_paired|^role:button "More actions for empire"|^role:menuitem "Routes…"|~routes'
+				'devices@860x860|!state_paired|^role:button "More actions for empire"|^role:menuitem "Rename"|~rename'
+				'devices@860x860|!state_paired|^role:button "More actions for iPhone"|~phone-menu'
 				'devices@860x860|!state_pairing|^role:button "Show QR & Link"|~qr'
 				'devices@860x860|!state_pairing|^role:button "Pair"|~lan-code'
 				'devices@860x860|!state_incoming_code|~incoming-code'

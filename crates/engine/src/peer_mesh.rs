@@ -626,6 +626,19 @@ async fn run_registry_sync_stream(
                                     sync_cursor = outcome.after_seq;
                                     let _ = local_changed.borrow_and_update();
                                 }
+                                // A row edited here and by the peer at once (say renamed here
+                                // while the peer re-wrote it on connect) can hold a field the
+                                // peer lacks behind a watermark that says it has it: send it.
+                                let ahead = workspace.export_rows_ahead_of(&ops);
+                                if !ahead.is_empty() {
+                                    record_ops_in_known(&mut peer_known, &ahead);
+                                    let out = RegistrySyncMsg::Ops { ops: ahead };
+                                    if let Ok(buf) = serde_json::to_vec(&out)
+                                        && write_frame(&mut tx, &buf).await.is_err()
+                                    {
+                                        break;
+                                    }
+                                }
                             }
                         }
                     }

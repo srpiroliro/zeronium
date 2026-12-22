@@ -19,6 +19,7 @@ mod delegation;
 mod mcp_servers;
 mod plugins;
 mod projects;
+mod sidebar;
 mod switches;
 mod themes;
 mod threads;
@@ -142,7 +143,7 @@ fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "list_projects",
-            description: "Projects on specific devices. `kind` is folder (a folder the person picked) or bot (a project Zeronium keeps, set up through instructions, knowledge, memory, skills and MCP servers: get_project). Filter by device (id or name); omit for all projects. Use ids when names or paths repeat.",
+            description: "Projects on each device. `kind`: folder (a folder they picked) or bot (Zeronium keeps it: get_project). Filter by device (id or name). Use ids when names or paths repeat.",
             input_schema: json!({ "type": "object", "properties": { "device": device_schema() } }),
         },
         ToolDef {
@@ -429,6 +430,7 @@ fn catalog() -> Vec<ToolDef> {
     tools.extend(commands::catalog());
     tools.extend(mcp_servers::catalog());
     tools.extend(projects::catalog());
+    tools.extend(sidebar::catalog());
     tools
 }
 
@@ -1383,6 +1385,7 @@ impl Tools {
             tool if projects::NAMES.contains(&tool) => {
                 return self.projects(tool, args).await;
             }
+            sidebar::SIDEBAR => return self.sidebar(name, args).await,
             plugin if is_plugin_tool_name(plugin) => {
                 return self.call_plugin_tool(plugin, args).await;
             }

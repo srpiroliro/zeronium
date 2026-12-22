@@ -13,6 +13,7 @@ final class AppModel {
     struct ProjectGroupVM: Equatable {
         let id: String
         var name: String
+        var look: ProjectLook?
         var sessions: [SessionRowVM]
     }
 
@@ -78,6 +79,8 @@ final class AppModel {
     private var rawProjects: [ProjectView] = []
     private var lastHosts: [HostOption] = []
     private var workspaceRevision: UInt64 = 0
+    /// A project's picture came in or went: rows are rebuilt though the workspace didn't change.
+    private var looksChanged = false
     private var observers: [UUID: () -> Void] = [:]
     private var sessionObservers: [String: [UUID: () -> Void]] = [:]
     private var composerObservers: [String: [UUID: () -> Void]] = [:]
@@ -205,8 +208,15 @@ final class AppModel {
             appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
         )
         do {
-            client = try CoreClient(config: config, credentials: credentials, listener: bridge)
+            let core = try CoreClient(config: config, credentials: credentials, listener: bridge)
+            client = core
             client?.setEnergySaver(on: PowerPolicy.shared.saver)
+            ProjectArtwork.shared.fetch = { [weak core] id in try await core?.projectArtwork(spaceId: id) }
+            ProjectArtwork.shared.onChange = { [weak self] in
+                self?.looksChanged = true
+                self?.refreshWorkspace()
+            }
+            ProjectArtwork.shared.reset()
             refreshWorkspace()
             client?.preloadSessions()
             startClock()
@@ -432,11 +442,12 @@ final class AppModel {
         let ws = client.workspace()
         let hosts = hostOptions
         let revisionChanged = ws.revision != workspaceRevision
-        if !revisionChanged && workspaceRevision != 0 && hosts == lastHosts {
+        if !revisionChanged && workspaceRevision != 0 && hosts == lastHosts && !looksChanged {
             if !freshSideChats.isEmpty { sweepFreshSideChats() }
             sweepIdle(pinsReady: ws.pinsReady)
             return
         }
+        looksChanged = false
         workspaceRevision = ws.revision
         var all: [String: SessionRow] = [:]
         func vm(_ r: SessionRow) -> SessionRowVM {
@@ -521,10 +532,12 @@ final class AppModel {
         for (row, vm) in zip(rows, vms) {
             let id: String
             let name: String
+            var look: ProjectLook?
             if let ref = row.project {
                 let project = byId[ref.id]
                 id = "project:" + (project?.groupKey ?? ref.id)
                 name = project?.groupName ?? ref.name
+                look = vm.projectLook
             } else {
                 id = "home:" + row.deviceId
                 name = row.deviceName.map { "Home · \($0)" } ?? "Home"
@@ -533,7 +546,7 @@ final class AppModel {
                 groups[i].sessions.append(vm)
             } else {
                 index[id] = groups.count
-                groups.append(ProjectGroupVM(id: id, name: name, sessions: [vm]))
+                groups.append(ProjectGroupVM(id: id, name: name, look: look, sessions: [vm]))
             }
         }
         return groups
@@ -559,7 +572,7 @@ final class AppModel {
             projectName: r.project?.name ?? r.deviceName ?? "No project",
             hasProject: r.project != nil,
             colorIndex: r.project.map { Int($0.colorIndex) } ?? homeColorIndex,
-            projectTile: r.project?.tile ?? homeTile,
+            projectLook: r.project.map { ProjectLook(id: $0.id, tile: $0.tile, emoji: $0.emoji) } ?? ProjectLook(id: nil, tile: homeTile, emoji: nil),
             harness: r.harness,
             branch: r.branch,
             pr: r.pullRequest.map { pr in
@@ -829,7 +842,7 @@ final class AppModel {
     }
 
     @MainActor var projectOptions: [ProjectOption] {
-        rawProjects.map { ProjectOption(id: $0.id, name: $0.name, path: $0.path, device: $0.deviceId, deviceName: $0.deviceName ?? deviceName($0.deviceId), online: $0.deviceOnline, git: $0.gitDetected, groupKey: $0.groupKey, groupName: $0.groupName, colorIndex: Int($0.colorIndex), tile: $0.tile, githubRepo: $0.githubRepo) }
+        rawProjects.map { ProjectOption(id: $0.id, name: $0.name, path: $0.path, device: $0.deviceId, deviceName: $0.deviceName ?? deviceName($0.deviceId), online: $0.deviceOnline, git: $0.gitDetected, groupKey: $0.groupKey, groupName: $0.groupName, colorIndex: Int($0.colorIndex), tile: $0.tile, emoji: $0.emoji, githubRepo: $0.githubRepo) }
     }
 
     var hostOptions: [HostOption] {

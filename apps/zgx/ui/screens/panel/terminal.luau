@@ -64,8 +64,8 @@ M.Terminal = ui.component(function(props: Props): Node
 	ui.after(0, function()
 	if t0 and not t0.command then
 		local target = target_of(props.project, props.session)
-		if not target and (string.sub(key, 1, 5) == "page:" or key == state.NO_PROJECT) then
-			target = { chat = key }
+		if not target and (string.sub(key, 1, 5) == "page:" or state.is_no_project(key)) then
+			target = { chat = key, device = state.no_project_device(key) }
 		end
 		if not target then
 			failed:set({ key = "panel.terminal.no_session" })

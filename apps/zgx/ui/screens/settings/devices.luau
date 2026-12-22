@@ -303,8 +303,32 @@ local function device(id: string): sessions.Device?
 	return nil
 end
 
+local function peer_of(id: string): peers.PeerSnapshot?
+	for _, p in peers.list:get() do
+		if p.deviceId == id then
+			return p
+		end
+	end
+	return nil
+end
+
+-- The name a device goes by: the one synced across devices when it has one (computers),
+-- else the paired device's own or the one given it here (phones).
+local function current_name(id: string): string?
+	local d = device(id)
+	if d then
+		return d.name
+	end
+	local p = peer_of(id)
+	return if p then p.name else nil
+end
+
 local function name_of(d: sessions.Device): string
 	return pending:get()[d.id] or d.name
+end
+
+local function peer_name(p: peers.PeerSnapshot): string
+	return pending:get()[p.deviceId] or current_name(p.deviceId) or p.name
 end
 
 local function set_pending(id: string, name: string?)
@@ -314,8 +338,8 @@ end
 ui.effect(function()
 	local waiting = pending:get()
 	for id, name in waiting do
-		local d = device(id)
-		if not d or d.name == name then
+		local now = current_name(id)
+		if not now or now == name then
 			set_pending(id, nil)
 		end
 	end
@@ -342,6 +366,23 @@ local function save_rename(id: string)
 	end
 	set_pending(id, name)
 	sessions.rename_device(id, name):after(function() end, function(err: any)
+		set_pending(id, nil)
+		toast.show { title = ui.t("settings.devices.couldnt_rename"):get(), body = why(err), tone = "danger" }
+	end)
+end
+
+-- A computer's new name syncs to every device; a phone has no synced name, so it is
+-- named on this computer only.
+local function save_peer_rename(id: string)
+	local name = trimmed(new_name:peek())
+	renaming:set("")
+	local before = current_name(id)
+	if not before or name == "" or name == (pending:peek()[id] or before) then
+		return
+	end
+	set_pending(id, name)
+	local saving = if device(id) then sessions.rename_device(id, name) else peers.rename(id, name)
+	saving:after(function() end, function(err: any)
 		set_pending(id, nil)
 		toast.show { title = ui.t("settings.devices.couldnt_rename"):get(), body = why(err), tone = "danger" }
 	end)
@@ -430,9 +471,37 @@ local clock: State<number> = ui.state("settings_devices_clock", 0)
 local function peer_row(_p: peers.PeerSnapshot, _i: number, p: State<peers.PeerSnapshot>): Node
 	local id = p:peek().deviceId
 	local menu_open = ui.use_state(false)
+	local trigger = ui.ref()
+	local function shown(): string
+		return peer_name(p:get())
+	end
+	local function editing(): boolean
+		return renaming:get() == id
+	end
+	local function synced(): boolean
+		return device(id) ~= nil
+	end
+	local function refocus()
+		ui.after(0, function()
+			local el = trigger:peek()
+			if el then
+				el:focus()
+			end
+		end)
+	end
+	local function start_rename()
+		menu_open:set(false)
+		new_name:set(peer_name(p:peek()))
+		renaming:set(id)
+	end
 	local more = ds.IconButton {
 		icon = "more-horizontal",
-		label = `More actions for {p:peek().name}`,
+		label = function(): string
+			return `More actions for {shown()}`
+		end,
+		tooltip = function(): string
+			return `More actions for {shown()}`
+		end,
 		size = "md",
 		tone = "quiet",
 		on_click = function()
@@ -445,6 +514,27 @@ local function peer_row(_p: peers.PeerSnapshot, _i: number, p: State<peers.PeerS
 		placement = { side = "bottom", align = "end", offset = 4 },
 		w = 220,
 		Menu.Group {
+			ui.show(
+				synced,
+				Menu.Row {
+					icon = "pen",
+					label = locale.s("settings.devices.rename"),
+					role = "menuitem",
+					on_click = start_rename,
+				}
+			),
+			ui.show(
+				function(): boolean
+					return not synced()
+				end,
+				Menu.Row {
+					icon = "pen",
+					label = locale.s("settings.devices.rename"),
+					description = locale.s("settings.devices.rename_here"),
+					role = "menuitem",
+					on_click = start_rename,
+				}
+			),
 			Menu.Row {
 				icon = "refresh",
 				label = "Retry",
@@ -452,7 +542,7 @@ local function peer_row(_p: peers.PeerSnapshot, _i: number, p: State<peers.PeerS
 				on_click = function()
 					menu_open:set(false)
 					peers.retry(id)
-					toast.show { title = `Reconnecting to {p:peek().name}…`, tone = "neutral" }
+					toast.show { title = `Reconnecting to {peer_name(p:peek())}…`, tone = "neutral" }
 				end,
 			},
 			Menu.Row {
@@ -480,32 +570,50 @@ local function peer_row(_p: peers.PeerSnapshot, _i: number, p: State<peers.PeerS
 					menu_open:set(false)
 					ui.batch(function()
 						unpairing_id:set(id)
-						unpairing_name:set(p:peek().name)
+						unpairing_name:set(peer_name(p:peek()))
 						unpairing_open:set(true)
 					end)
 				end,
 			},
 		},
 	})
-	return ds.Settings.Row {
-		label = function(): string
-			return p:get().name
+	local icon = M.icon(p:peek().platform)
+	return rename.Row {
+		row = ds.Settings.Row {
+			label = shown,
+			description = function(): string
+				return describe_peer(p:get(), clock:get())
+			end,
+			lead = rename.lead(icon),
+			badge = ui.presence(function(): string
+				return (p:get().status and p:get().status.state) or "offline"
+			end, function(st: string): Node
+				return ds.Badge {
+					peer_status_label(st),
+					size = "sm",
+					tone = peer_status_tone(st),
+				}
+			end),
+			truncate = true,
+			control = ui.div { ref = trigger, menu },
+		},
+		lead = function(): Node
+			return rename.lead(icon)
 		end,
-		description = function(): string
-			return describe_peer(p:get(), clock:get())
+		editing = editing,
+		value = new_name,
+		name = ui.t("settings.devices.name_of", { name = peer_name(p:peek()) }),
+		can_save = function(): boolean
+			return trimmed(new_name:get()) ~= ""
 		end,
-		lead = rename.lead(M.icon(p:peek().platform)),
-		badge = ui.presence(function(): string
-			return (p:get().status and p:get().status.state) or "offline"
-		end, function(st: string): Node
-			return ds.Badge {
-				peer_status_label(st),
-				size = "sm",
-				tone = peer_status_tone(st),
-			}
-		end),
-		truncate = true,
-		control = menu,
+		on_save = function()
+			save_peer_rename(id)
+			refocus()
+		end,
+		on_cancel = function()
+			renaming:set("")
+			refocus()
+		end,
 	}
 end
 
@@ -921,7 +1029,7 @@ function M.view(): Node
 			open = routes_open,
 			title = (function(): string
 				local cur = active_routes_peer:get()
-				return if cur then `Routes for {cur.name}` else "Routes"
+				return if cur then `Routes for {peer_name(cur)}` else "Routes"
 			end) :: any,
 			body = "Addresses used to reach this device. Zeronium automatically uses the fastest healthy route.",
 			size = "md",

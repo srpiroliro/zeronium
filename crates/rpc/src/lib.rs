@@ -264,6 +264,8 @@ pub mod methods {
     pub const REFRESH_MCP_SERVERS: &str = "RefreshMcpServers";
 
     pub const CREATE_BOT_PROJECT: &str = "CreateBotProject";
+    /// Add a folder on the device as a project (checked there: it exists, is it git).
+    pub const CREATE_FOLDER_PROJECT: &str = "CreateFolderProject";
     pub const GET_PROJECT_PROFILE: &str = "GetProjectProfile";
     pub const UPDATE_PROJECT_PROFILE: &str = "UpdateProjectProfile";
     pub const LIST_SKILL_LIBRARY: &str = "ListSkillLibrary";
@@ -280,6 +282,7 @@ pub mod methods {
     pub const RESET_PEER_ROUTES: &str = "ResetPeerRoutes";
     pub const REMOVE_PEER: &str = "RemovePeer";
     pub const RETRY_PEER: &str = "RetryPeer";
+    pub const RENAME_PEER: &str = "RenamePeer";
     pub const WATCH_NEARBY_PEERS: &str = "WatchNearbyPeers";
     pub const SCAN_NEARBY_PEERS: &str = "ScanNearbyPeers";
     pub const START_LAN_PAIRING: &str = "StartLanPairing";
@@ -304,6 +307,7 @@ pub fn local_only(method: &str) -> bool {
             | methods::RESET_PEER_ROUTES
             | methods::REMOVE_PEER
             | methods::RETRY_PEER
+            | methods::RENAME_PEER
             | methods::WATCH_NEARBY_PEERS
             | methods::SCAN_NEARBY_PEERS
             | methods::START_LAN_PAIRING
@@ -436,9 +440,11 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::REQUEST_MCP_CHANGE
             | methods::GET_MCP_REQUEST
             | methods::CREATE_BOT_PROJECT
+            | methods::CREATE_FOLDER_PROJECT
             | methods::GET_PROJECT_PROFILE
             | methods::UPDATE_PROJECT_PROFILE
             | methods::LIST_SKILL_LIBRARY
+            | methods::WATCH_SIDEBAR_PREFERENCES
             | methods::LIST_THEMES
             | methods::GET_THEME
             | methods::CREATE_THEME
@@ -622,6 +628,8 @@ mod tests {
     fn agents_set_up_projects_but_never_the_global_skill_library() {
         for method in [
             methods::CREATE_BOT_PROJECT,
+            methods::CREATE_FOLDER_PROJECT,
+            methods::WATCH_SIDEBAR_PREFERENCES,
             methods::GET_PROJECT_PROFILE,
             methods::UPDATE_PROJECT_PROFILE,
             methods::LIST_SKILL_LIBRARY,

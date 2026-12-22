@@ -38,7 +38,8 @@ pub use preview::*;
 pub use program_status::*;
 pub use sidebar_pins::*;
 pub use truchet::{
-    TRUCHET_GRID, TRUCHET_STROKE_RATIO, TruchetTile, default_hue_of, project_default_hue,
+    PROJECT_ARTWORK_MAX_BYTES, PROJECT_ARTWORK_PATHS, TRUCHET_GRID, TRUCHET_STROKE_RATIO,
+    TruchetTile, default_hue_of, project_default_hue,
     project_seed, project_truchet_tile, truchet_tile,
 };
 pub use workspace::*;

@@ -66,13 +66,38 @@ pub(crate) fn gradient(width: u32, height: u32, seed: u32) -> Vec<u8> {
             raw.push(mix(238, tint.2));
         }
     }
+    encode(width, height, &raw)
+}
+
+/// A demo project's app icon: a white ring on a blue-to-violet square.
+pub(crate) fn logo(side: u32) -> Vec<u8> {
+    let mut raw = Vec::with_capacity(((side * 3 + 1) * side) as usize);
+    let c = side as f32 / 2.0;
+    for y in 0..side {
+        raw.push(0);
+        for x in 0..side {
+            let t = (x + y) as f32 / (2 * side) as f32;
+            let d = ((x as f32 + 0.5 - c).powi(2) + (y as f32 + 0.5 - c).powi(2)).sqrt() / c;
+            if (0.42..0.62).contains(&d) {
+                raw.extend_from_slice(&[255, 255, 255]);
+            } else {
+                raw.push((59.0 * (1.0 - t) + 139.0 * t) as u8);
+                raw.push((130.0 * (1.0 - t) + 92.0 * t) as u8);
+                raw.push((246.0 * (1.0 - t) + 246.0 * t) as u8);
+            }
+        }
+    }
+    encode(side, side, &raw)
+}
+
+fn encode(width: u32, height: u32, raw: &[u8]) -> Vec<u8> {
     let mut out = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
     let mut ihdr = Vec::with_capacity(13);
     ihdr.extend_from_slice(&width.to_be_bytes());
     ihdr.extend_from_slice(&height.to_be_bytes());
     ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
     chunk(&mut out, b"IHDR", &ihdr);
-    chunk(&mut out, b"IDAT", &zlib_stored(&raw));
+    chunk(&mut out, b"IDAT", &zlib_stored(raw));
     chunk(&mut out, b"IEND", &[]);
     out
 }
