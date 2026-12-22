@@ -489,42 +489,46 @@ return ui.component(function(props: Props): Node
 					local v = if i > 0 then value_at(s(), i) else nil
 					return if v then ink.format(v, data().fmt) else ""
 				end
-				return ui.show(entries, ui.row {
-					items = "center",
-					gap = "$zeronium.space.tight",
-					ui.div {
-						w = DOT,
-						h = DOT,
-						shrink = 0,
-						rounded = "$radius.full",
-						bg = function(): any
-							return ink.paint(s().color or `chart{si}`)
-						end,
-					},
-					ui.text {
-						function(): string
-							return s().name or ""
-						end,
-						literal = true,
-						text_size = text_sm.size,
-						line_height = text_sm.line,
-						color = "$text.secondary",
-					},
-					ui.show(
-						function(): boolean
-							return shown() ~= ""
-						end,
+				return ui.show(entries, function(): Node
+					return ui.row {
+						items = "center",
+						gap = "$zeronium.space.tight",
+						ui.div {
+							w = DOT,
+							h = DOT,
+							shrink = 0,
+							rounded = "$radius.full",
+							bg = function(): any
+								return ink.paint(s().color or `chart{si}`)
+							end,
+						},
 						ui.text {
-							shown,
+							function(): string
+								return s().name or ""
+							end,
 							literal = true,
-							tabular = true,
 							text_size = text_sm.size,
 							line_height = text_sm.line,
-							weight = "$font.weight.medium",
-							color = "$text.primary",
-						}
-					),
-				})
+							color = "$text.secondary",
+						},
+						ui.show(
+							function(): boolean
+								return shown() ~= ""
+							end,
+							function(): Node
+								return ui.text {
+									shown,
+									literal = true,
+									tabular = true,
+									text_size = text_sm.size,
+									line_height = text_sm.line,
+									weight = "$font.weight.medium",
+									color = "$text.primary",
+								}
+							end
+						),
+					}
+				end)
 			end, { flex_wrap = true, items = "center" }),
 		},
 		ui.canvas {
