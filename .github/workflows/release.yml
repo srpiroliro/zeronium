@@ -31,6 +31,10 @@ jobs:
 
   cursor-compatibility:
     uses: ./.github/workflows/cursor-compatibility.yml
+    # The release gates on its builds and the Cursor SDK contract. The core Rust
+    # suite runs in CI on every push (ci.yml); set this back to true to gate on it.
+    with:
+      rust-tests: false
 
   zgx:
     needs: version
