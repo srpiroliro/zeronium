@@ -75,6 +75,23 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    #[command(about = "List and add projects: a folder on any of your devices, or a bot project Zeronium keeps.")]
+    Project {
+        #[command(subcommand)]
+        command: ProjectCommand,
+    },
+    #[command(
+        about = "Sidebar profiles: named groups of projects to narrow the sidebar to, shared by every device."
+    )]
+    Profile {
+        #[command(subcommand)]
+        command: ProfileCommand,
+    },
+    #[command(about = "Sidebar sections: named groups of chats, shared by every device.")]
+    Section {
+        #[command(subcommand)]
+        command: SectionCommand,
+    },
     #[command(about = "Make, sign, check and list plugins (through the running Zeronium).")]
     Plugin {
         #[command(subcommand)]
@@ -162,6 +179,128 @@ fn absolute_path(text: &str) -> Result<std::path::PathBuf, String> {
         return Err("give a path".into());
     }
     std::path::absolute(text).map_err(|e| e.to_string())
+}
+
+const PROJECT_HELP: &str = "A project: id, name or path (`zeronium project list`).";
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum ProjectCommand {
+    #[command(about = "List the projects on every device (or one, with --device).")]
+    List {
+        #[arg(long, help = "Only this device's (id or name).")]
+        device: Option<String>,
+        #[arg(long, help = "Output raw JSON.")]
+        json: bool,
+    },
+    #[command(
+        about = "Add a folder as a project, as Settings' \"Add project\" does. One that already is a project is shown again."
+    )]
+    Add {
+        #[arg(help = "The folder. On this device a relative path is from here; on another, give it from / or ~.")]
+        path: String,
+        #[arg(long, help = "What to call it (defaults to the folder's name).")]
+        name: Option<String>,
+        #[arg(long, help = "The device with the folder (id or name; defaults to this one).")]
+        device: Option<String>,
+        #[arg(long, help = "Output raw JSON.")]
+        json: bool,
+    },
+    #[command(
+        about = "Make a bot project: one Zeronium keeps for you, with no folder of yours, set up through its instructions, skills and MCP servers."
+    )]
+    Bot {
+        #[arg(help = "Its name.")]
+        name: String,
+        #[arg(long, help = "What it's for and how its agents behave (its AGENTS.md).")]
+        instructions: Option<String>,
+        #[arg(long = "mcp", value_name = "SERVER", help = "An MCP server it may use (repeat for more).")]
+        mcp_servers: Vec<String>,
+        #[arg(long = "skill", value_name = "SKILL", help = "A skill to copy from your skill library (repeat for more).")]
+        skills: Vec<String>,
+        #[arg(long, help = "The device to keep it on (id or name; defaults to this one).")]
+        device: Option<String>,
+        #[arg(long, help = "Output raw JSON.")]
+        json: bool,
+    },
+    #[command(about = "Rename a project. An empty name goes back to the folder's.")]
+    Rename {
+        #[arg(help = PROJECT_HELP)]
+        project: String,
+        name: String,
+    },
+    #[command(about = "Remove a project from Zeronium, with its chats. The folder itself stays.")]
+    Remove {
+        #[arg(help = PROJECT_HELP)]
+        project: String,
+        #[arg(long, short, help = "Don't ask first.")]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum ProfileCommand {
+    #[command(about = "List the profiles and their projects.")]
+    List {
+        #[arg(long, help = "Output raw JSON.")]
+        json: bool,
+    },
+    #[command(
+        about = "Make a profile, optionally with projects. A project named by name or path joins on every device that has it, unless --device."
+    )]
+    Create {
+        name: String,
+        #[arg(help = PROJECT_HELP)]
+        projects: Vec<String>,
+        #[arg(long, help = "Only that device's projects (id or name).")]
+        device: Option<String>,
+    },
+    #[command(about = "Rename a profile.")]
+    Rename { profile: String, name: String },
+    #[command(about = "Delete a profile. Its projects and chats stay.")]
+    Delete { profile: String },
+    #[command(about = "Add projects to a profile (on every device that has them, unless --device).")]
+    Add {
+        profile: String,
+        #[arg(required = true, help = PROJECT_HELP)]
+        projects: Vec<String>,
+        #[arg(long, help = "Only that device's projects (id or name).")]
+        device: Option<String>,
+    },
+    #[command(about = "Take projects out of a profile.")]
+    Remove {
+        profile: String,
+        #[arg(required = true, help = PROJECT_HELP)]
+        projects: Vec<String>,
+        #[arg(long, help = "Only that device's projects (id or name).")]
+        device: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum SectionCommand {
+    #[command(about = "List the sections and their chats.")]
+    List {
+        #[arg(long, help = "Output raw JSON.")]
+        json: bool,
+    },
+    #[command(about = "Make a section, optionally moving chats into it (id, id prefix or title).")]
+    Create { name: String, chats: Vec<String> },
+    #[command(about = "Rename a section.")]
+    Rename { section: String, name: String },
+    #[command(about = "Delete a section. Its chats stay.")]
+    Delete { section: String },
+    #[command(about = "Move chats into a section (a chat is in one section at a time).")]
+    Add {
+        section: String,
+        #[arg(required = true)]
+        chats: Vec<String>,
+    },
+    #[command(about = "Take chats out of a section.")]
+    Remove {
+        section: String,
+        #[arg(required = true)]
+        chats: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -413,6 +552,22 @@ pub enum PeerCommand {
         #[arg(help = "Remote device ID.")]
         device_id: String,
     },
+    #[command(about = "List the Zeronium devices on this network (found over mDNS), paired or not.")]
+    Nearby {
+        #[arg(long, help = "Output raw JSON.")]
+        json: bool,
+    },
+    #[command(
+        about = "Pair with a device on this network: it shows a 6-digit code (in its window, or in `zeronium peer listen` there), and you type it here (or pipe it in)."
+    )]
+    Pair {
+        #[arg(help = "The device, by id or name (`zeronium peer nearby`).")]
+        device: String,
+    },
+    #[command(
+        about = "Let devices on this network pair with this one: shows each request's 6-digit code to type on the other device (for a device with no window open). Ctrl-C stops."
+    )]
+    Listen,
 }
 
 pub enum EngineCommand {
@@ -424,6 +579,9 @@ pub enum EngineCommand {
         json: bool,
     },
     Peer(PeerCommand),
+    Project(ProjectCommand),
+    Profile(ProfileCommand),
+    Section(SectionCommand),
     Status,
     Sync,
     Mcp,
@@ -486,6 +644,9 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
                 Some(
                     Command::Mcp { .. }
                         | Command::Tool { .. }
+                        | Command::Project { .. }
+                        | Command::Profile { .. }
+                        | Command::Section { .. }
                         | Command::Plugin { .. }
                         | Command::Template { .. }
                 )
@@ -507,6 +668,9 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
             engine(EngineCommand::Pair { ttl_secs, label, json })
         }
         Some(Command::Peer { command }) => engine(EngineCommand::Peer(command)),
+        Some(Command::Project { command }) => engine(EngineCommand::Project(command)),
+        Some(Command::Profile { command }) => engine(EngineCommand::Profile(command)),
+        Some(Command::Section { command }) => engine(EngineCommand::Section(command)),
         Some(Command::Status) => engine(EngineCommand::Status),
         Some(Command::Sync) => engine(EngineCommand::Sync),
         Some(Command::Mcp { command: None }) => engine(EngineCommand::Mcp),
@@ -559,6 +723,9 @@ impl Command {
             | Self::Engine
             | Self::Pair { .. }
             | Self::Peer { .. }
+            | Self::Project { .. }
+            | Self::Profile { .. }
+            | Self::Section { .. }
             | Self::Status
             | Self::Sync
             | Self::Mcp { .. }
@@ -644,6 +811,24 @@ mod tests {
             &["peer", "route-add"],
             &["peer", "route-remove"],
             &["peer", "retry"],
+            &["peer", "nearby"],
+            &["peer", "pair"],
+            &["peer", "listen"],
+            &["project", "list"],
+            &["project", "add"],
+            &["project", "bot"],
+            &["project", "rename"],
+            &["project", "remove"],
+            &["profile", "list"],
+            &["profile", "create"],
+            &["profile", "rename"],
+            &["profile", "delete"],
+            &["profile", "add"],
+            &["profile", "remove"],
+            &["section", "list"],
+            &["section", "create"],
+            &["section", "add"],
+            &["section", "remove"],
             &["status"],
             &["sync"],
             &["mcp"],
@@ -676,6 +861,10 @@ mod tests {
             &["engine"],
             &["pair"],
             &["peer", "list"],
+            &["peer", "listen"],
+            &["project", "list"],
+            &["profile", "create", "Work", "zeronium"],
+            &["section", "list"],
             &["status"],
             &["sync"],
             &["mcp"],
@@ -689,6 +878,36 @@ mod tests {
             assert!(!parse(args).unwrap().runs_engine(), "{args:?}");
         }
         assert!(parse(&[]).is_none());
+    }
+
+    #[test]
+    fn workspace_commands_parse() {
+        let parse = |args: &[&str]| {
+            let argv = std::iter::once("zeronium").chain(args.iter().copied());
+            command("0.0.0")
+                .try_get_matches_from(argv)
+                .and_then(|m| Cli::from_arg_matches(&m))
+                .map(|cli| cli.command)
+        };
+        match parse(&["profile", "create", "Work", "comet", "/repo/unique", "--device", "Laptop"]).unwrap() {
+            Some(Command::Profile { command: ProfileCommand::Create { name, projects, device } }) => {
+                assert_eq!((name.as_str(), projects, device.as_deref()), ("Work", vec!["comet".to_owned(), "/repo/unique".to_owned()], Some("Laptop")));
+            }
+            _ => panic!("not profile create"),
+        }
+        match parse(&["project", "bot", "Research", "--mcp", "linear", "--mcp", "notion", "--skill", "notes"]).unwrap() {
+            Some(Command::Project { command: ProjectCommand::Bot { name, mcp_servers, skills, .. } }) => {
+                assert_eq!((name.as_str(), mcp_servers.len(), skills.len()), ("Research", 2, 1));
+            }
+            _ => panic!("not project bot"),
+        }
+        match parse(&["peer", "pair", "imperium"]).unwrap() {
+            Some(Command::Peer { command: PeerCommand::Pair { device } }) => assert_eq!(device, "imperium"),
+            _ => panic!("not peer pair"),
+        }
+        assert!(parse(&["profile", "add", "Work"]).is_err(), "add names a project");
+        assert!(parse(&["section", "remove", "Today"]).is_err(), "remove names a chat");
+        assert!(parse(&["project", "add"]).is_err(), "add names a folder");
     }
 
     #[test]

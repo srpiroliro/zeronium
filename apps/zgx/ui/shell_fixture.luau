@@ -322,8 +322,13 @@ do
 		}
 	end
 end
+-- The real one, for an app that predates profiles: this host has no `sessions.profile`.
+local change_profile = stub.change_profile
+ui.command { id = "fixture.profiles_outdated", title = "Fixture: an app without profiles", menu = "Fixture", run = function()
+	stub.change_profile = change_profile
+end }
 -- A profile's change, kept as the engine would: the sidebar's picker and editor go through it.
-stub.change_profile = function(change: any)
+stub.change_profile = function(change: any): boolean
 	note(`profile:{change.action}:{change.id}`)
 	local list = model.places.profiles or {}
 	local at: number? = nil
@@ -353,6 +358,7 @@ stub.change_profile = function(change: any)
 	end
 	model.places.profiles = list
 	publish()
+	return true
 end
 stub.archive = function(id: string)
 	note(`archive:{id}`)

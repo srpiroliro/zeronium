@@ -43,6 +43,17 @@ local engine: { [string]: any } = {
 	GetNativeSubagents = { switchable = { "claude-code" }, off = {} },
 	GetCodeMode = { supported = { "codex", "muse" }, enabled = {} },
 	GetZeroniumMcpOnly = { supported = { "claude-code", "codex", "pi" }, on = {} },
+	GetZeroniumTools = {
+		tools = {
+			{ name = "show_visual", group = "chat", summary = "Show an interactive Luau visual (chart, table, dashboard, diagram, 2D canvas, 3D scene, or GPU shader) inline in this chat above your final reply; call before writing that reply and don't restate it there." },
+			{ name = "show_image", group = "chat", summary = "Show an image file inline in this chat, above your final reply." },
+			{ name = "ask_user", group = "chat", summary = "Ask the person one or more interactive questions in this chat's composer." },
+			{ name = "create_chat", group = "chats", summary = "Delegate work to a child of your chat." },
+			{ name = "run_command", group = "devices", summary = "Run a shell command on this device or on any other of the person's online devices." },
+			{ name = "use_theme", group = "themes", summary = "Wear a theme." },
+		},
+		off = { "use_theme" },
+	},
 	GetBackgroundSettings = { keepRunningAfterQuit = true },
 }
 local banners = { desktop = true, background_only = true, agent_updates = true }
@@ -74,7 +85,7 @@ local answers: { [string]: (arg: any) -> any } = {
 			if r.error then
 				return r
 			end
-			local get = "Get" .. string.sub(m, 4)
+			local get = if m == "SetZeroniumTool" then "GetZeroniumTools" else "Get" .. string.sub(m, 4)
 			if m == "SetZeroniumMcpOnly" or m == "SetCodeMode" or m == "SetNativeSubagents" then
 				log(`settings.engine:{m}:{arg.params.harness}:{arg.params.targetDeviceId or ""}`)
 			end
@@ -96,6 +107,17 @@ local answers: { [string]: (arg: any) -> any } = {
 					table.remove(on, idx)
 				end
 				engine[get] = { supported = cur.supported, on = on }
+			elseif m == "SetZeroniumTool" then
+				log(`settings.engine:{m}:{arg.params.name}:{arg.params.enabled}:{arg.params.targetDeviceId or ""}`)
+				local cur = engine[get]
+				local off = table.clone(cur.off)
+				local idx = table.find(off, arg.params.name)
+				if arg.params.enabled and idx then
+					table.remove(off, idx)
+				elseif not arg.params.enabled and not idx then
+					table.insert(off, arg.params.name)
+				end
+				engine[get] = { tools = cur.tools, off = off }
 			elseif m == "SetCodeMode" then
 				local cur = engine[get]
 				local enabled = table.clone(cur.enabled)

@@ -8,7 +8,8 @@ final class Toast: UIView {
     static func show(_ text: String, action: String? = nil, in window: UIWindow?, above anchor: UIView? = nil, handler: (() -> Void)? = nil) {
         guard let window else { return }
         current?.dismiss(animated: false)
-        let toast = Toast(text: text, action: action, handler: handler)
+        let margin: CGFloat = 48
+        let toast = Toast(text: text, action: action, maxWidth: window.bounds.width - margin, handler: handler)
         toast.translatesAutoresizingMaskIntoConstraints = false
         window.addSubview(toast)
         let gap: CGFloat = 12
@@ -19,7 +20,7 @@ final class Toast: UIView {
         NSLayoutConstraint.activate([
             toast.centerXAnchor.constraint(equalTo: window.centerXAnchor),
             toast.bottomAnchor.constraint(equalTo: window.topAnchor, constant: top - gap),
-            toast.widthAnchor.constraint(lessThanOrEqualTo: window.widthAnchor, constant: -48),
+            toast.widthAnchor.constraint(lessThanOrEqualTo: window.widthAnchor, constant: -margin),
         ])
         current = toast
         toast.present()
@@ -37,7 +38,7 @@ final class Toast: UIView {
         return top
     }
 
-    private init(text: String, action: String?, handler: (() -> Void)?) {
+    private init(text: String, action: String?, maxWidth: CGFloat, handler: (() -> Void)?) {
         super.init(frame: .zero)
         glass.translatesAutoresizingMaskIntoConstraints = false
         addSubview(glass)
@@ -45,10 +46,10 @@ final class Toast: UIView {
         label.text = text
         label.font = Fonts.ui(.sansMedium, 15)
         label.textColor = Palette.text
-        label.numberOfLines = 2
         let stack = UIStackView(arrangedSubviews: [label])
         stack.spacing = 14
         stack.alignment = .center
+        var room = maxWidth - 20 - (action == nil ? 20 : 10)
         if let action {
             var c = UIButton.Configuration.filled()
             c.title = action
@@ -69,7 +70,15 @@ final class Toast: UIView {
             b.setContentHuggingPriority(.required, for: .horizontal)
             b.setContentCompressionResistancePriority(.required, for: .horizontal)
             stack.addArrangedSubview(b)
+            room -= stack.spacing + ceil(b.intrinsicContentSize.width)
         }
+        // A label left to find its own wrap width can settle a hair narrower than its
+        // text and push the last letter to a second line ("Archive" / "d"): one line
+        // whenever the text fits, else two lines at the width the toast really has.
+        let fits = ceil(label.intrinsicContentSize.width) <= room
+        label.numberOfLines = fits ? 1 : 2
+        label.preferredMaxLayoutWidth = max(0, room)
+        if fits { label.setContentCompressionResistancePriority(.required, for: .horizontal) }
         stack.translatesAutoresizingMaskIntoConstraints = false
         glass.contentView.addSubview(stack)
         NSLayoutConstraint.activate([

@@ -2470,6 +2470,78 @@ fn a_device_removed_from_another_is_gone_everywhere_and_comes_back_on_its_own_bo
     }
 }
 
+fn device_named(ws: &RegistryDoc, id: &str) -> Device {
+    ws.read_devices()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.id == id)
+        .expect("device row")
+}
+
+#[test]
+fn a_rename_made_while_a_device_was_off_survives_its_next_boot() {
+    let mut a = RegistryDoc::new("dev-a");
+    a.upsert_device(&device("dev-a", "Laptop")).unwrap();
+    let mut b = RegistryDoc::new("dev-b");
+    b.upsert_device(&device("dev-b", "box")).unwrap();
+    let mut server = HashMap::new();
+    let mut seq = 0u64;
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+
+    // dev-b is off, so only dev-a hears about the rename.
+    assert!(a.rename_device("dev-b", "Build server").unwrap());
+    server_round(&mut server, &mut seq, &mut [&mut a]);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+
+    // dev-b boots before syncing and writes its own row again: same name, newer version.
+    let mut boot = device("dev-b", "box");
+    boot.version = Some("0.2.0".into());
+    b.upsert_device(&boot).unwrap();
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+
+    for ws in [&a, &b] {
+        let dev = device_named(ws, "dev-b");
+        assert_eq!(dev.name, "Build server", "the rename outranks the boot write");
+        assert_eq!(dev.version.as_deref(), Some("0.2.0"), "the rest of the boot write lands");
+    }
+
+    // A name the device itself changes still goes out with a fresh clock.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let mut renamed_here = boot.clone();
+    renamed_here.name = "Rack".into();
+    b.upsert_device(&renamed_here).unwrap();
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    for ws in [&a, &b] {
+        assert_eq!(device_named(ws, "dev-b").name, "Rack");
+    }
+}
+
+#[test]
+fn a_device_removed_while_it_was_off_comes_back_with_its_name() {
+    let mut a = RegistryDoc::new("dev-a");
+    a.upsert_device(&device("dev-a", "Laptop")).unwrap();
+    let mut b = RegistryDoc::new("dev-b");
+    b.upsert_device(&device("dev-b", "box")).unwrap();
+    let mut server = HashMap::new();
+    let mut seq = 0u64;
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+
+    assert!(a.delete_device("dev-b").unwrap());
+    server_round(&mut server, &mut seq, &mut [&mut a]);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+
+    // dev-b still has its live row locally, so its unchanged name keeps its old clock,
+    // older than the removal: the row must still come back whole.
+    b.upsert_device(&device("dev-b", "box")).unwrap();
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    for ws in [&a, &b] {
+        assert!(!ws.device_deleted("dev-b"));
+        assert_eq!(device_named(ws, "dev-b").name, "box");
+    }
+}
+
 #[test]
 fn a_chat_sleeps_wakes_once_and_clears() {
     use zeronium_proto::{ChatSleep, SleepState};
@@ -3607,4 +3679,54 @@ fn incremental_peer_sync_exports_only_dirty_rows_and_falls_back_after_wrap_or_re
     let reloaded = RegistryDoc::from_bytes(&saved, "dev-a").unwrap();
     let (_, from_zero) = reloaded.export_rows_since(0, &HashMap::new());
     assert_eq!(from_zero.len(), 50);
+}
+
+#[test]
+fn a_field_hidden_behind_the_peers_watermark_is_sent_back() {
+    let mut a = RegistryDoc::new("dev-a");
+    a.set_local_only(true);
+    let mut b = RegistryDoc::new("dev-b");
+    b.set_local_only(true);
+    b.upsert_device(&device("dev-b", "box")).unwrap();
+    let (_, seed) = b.export_rows_all_with_seq(&HashMap::new());
+    a.apply_peer_ops(&seed);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+
+    // a renames dev-b; before that reaches b, b re-writes its own row (as on every connect).
+    assert!(a.rename_device("dev-b", "Build server").unwrap());
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let mut refreshed = device("dev-b", "box");
+    refreshed.version = Some("0.2.0".into());
+    b.upsert_device(&refreshed).unwrap();
+    let (_, from_b) = b.export_rows_all_with_seq(&HashMap::new());
+
+    // b's row is newer as a whole, so its watermark covers a's rename; a sends the row back.
+    a.apply_peer_ops(&from_b);
+    let back = a.export_rows_ahead_of(&from_b);
+    assert_eq!(back.len(), 1);
+    b.apply_peer_ops(&back);
+    for ws in [&a, &b] {
+        let dev = device_named(ws, "dev-b");
+        assert_eq!(dev.name, "Build server");
+        assert_eq!(dev.version.as_deref(), Some("0.2.0"));
+    }
+
+    // Once both hold the same row nothing goes back and forth.
+    assert!(b.export_rows_ahead_of(&back).is_empty());
+    assert!(a.export_rows_ahead_of(&b.export_rows_all_with_seq(&HashMap::new()).1).is_empty());
+}
+
+#[test]
+fn rows_the_peer_already_has_are_never_sent_back() {
+    let mut a = RegistryDoc::new("dev-a");
+    a.set_local_only(true);
+    a.upsert_device(&device("dev-a", "Laptop")).unwrap();
+    a.upsert_chat(&chat("chat-1", "dev-a")).unwrap();
+    assert!(a.delete_device("dev-a").unwrap());
+    let (_, ops) = a.export_rows_all_with_seq(&HashMap::new());
+    let mut b = RegistryDoc::new("dev-b");
+    b.set_local_only(true);
+    b.apply_peer_ops(&ops);
+    assert!(b.export_rows_ahead_of(&ops).is_empty());
+    assert!(b.export_rows_ahead_of(&[]).is_empty());
 }

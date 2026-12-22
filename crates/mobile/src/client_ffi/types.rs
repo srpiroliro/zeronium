@@ -305,6 +305,7 @@ pub struct ProjectRef {
     pub name: String,
     pub color_index: u32,
     pub tile: TruchetTile,
+    pub emoji: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -361,6 +362,7 @@ impl From<&zc::SessionRow> for SessionRow {
                 name: p.name.clone(),
                 color_index: p.color_index,
                 tile: p.tile.into(),
+                emoji: p.emoji.clone(),
             }),
             device_id: r.device_id.clone(),
             device_name: r.device_name.clone(),
@@ -442,6 +444,7 @@ pub struct ProjectView {
     pub path: String,
     pub color_index: u32,
     pub tile: TruchetTile,
+    pub emoji: Option<String>,
     pub device_id: String,
     pub device_name: Option<String>,
     pub device_online: bool,
@@ -463,6 +466,7 @@ impl From<&zc::ProjectView> for ProjectView {
             path: p.path.clone(),
             color_index: p.color_index,
             tile: p.tile.into(),
+            emoji: p.emoji.clone(),
             device_id: p.device_id.clone(),
             device_name: p.device_name.clone(),
             device_online: p.device_online,

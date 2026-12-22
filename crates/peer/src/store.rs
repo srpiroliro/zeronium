@@ -20,7 +20,12 @@ pub const DEFAULT_PAIRING_TTL: Duration = Duration::from_secs(10 * 60);
 #[serde(rename_all = "camelCase")]
 pub struct TrustedPeer {
     pub device_id: String,
+    /// The name the device announces itself; every `Hello` refreshes it.
     pub name: String,
+    /// The name the person gave the device on this one. Shown instead of `name`, and
+    /// never overwritten by the device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     #[serde(default)]
     pub platform: String,
     pub public_key_b64: String,
@@ -50,6 +55,11 @@ impl TrustedPeer {
         self.public_key()
             .map(|k| format_fingerprint(&k))
             .unwrap_or_else(|_| "INVALID".into())
+    }
+
+    /// The person's name for the device when they gave one, else the device's own.
+    pub fn shown_name(&self) -> &str {
+        self.label.as_deref().unwrap_or(&self.name)
     }
 }
 
@@ -261,7 +271,11 @@ impl PeerStore {
 
     pub fn list(&self) -> Vec<TrustedPeer> {
         let mut peers: Vec<_> = lock(&self.state).peers.values().cloned().collect();
-        peers.sort_by(|a, b| a.name.cmp(&b.name).then(a.device_id.cmp(&b.device_id)));
+        peers.sort_by(|a, b| {
+            a.shown_name()
+                .cmp(b.shown_name())
+                .then(a.device_id.cmp(&b.device_id))
+        });
         peers
     }
 
@@ -279,14 +293,18 @@ impl PeerStore {
         lock(&self.state).unpaired_pubkeys.contains(pubkey)
     }
 
-    pub fn upsert_peer(&self, peer: TrustedPeer) -> anyhow::Result<TrustedPeer> {
+    pub fn upsert_peer(&self, mut peer: TrustedPeer) -> anyhow::Result<TrustedPeer> {
         let pk = peer.public_key()?;
         let (rev, snapshot) = {
             let mut state = lock(&self.state);
-            if let Some(old) = state.peers.get(&peer.device_id)
-                && let Ok(old_pk) = old.public_key()
-            {
-                state.by_pubkey.remove(&old_pk);
+            if let Some(old) = state.peers.get(&peer.device_id) {
+                // Pairing again with a device keeps the name the person gave it.
+                if peer.label.is_none() {
+                    peer.label = old.label.clone();
+                }
+                if let Ok(old_pk) = old.public_key() {
+                    state.by_pubkey.remove(&old_pk);
+                }
             }
             state.unpaired_pubkeys.remove(&pk);
             state.by_pubkey.insert(pk, peer.device_id.clone());
@@ -373,6 +391,27 @@ impl PeerStore {
 
     /// Clear all suppressed auto-discovered route IDs for a peer so auto-discovered routes
     /// can be restored.
+    /// Give a paired device a name of the person's own on this device. `None` or a blank
+    /// name goes back to the name the device announces.
+    pub fn set_label(&self, device_id: &str, label: Option<&str>) -> anyhow::Result<Option<TrustedPeer>> {
+        let label = label.map(str::trim).filter(|l| !l.is_empty()).map(str::to_string);
+        let (updated, persist) = {
+            let mut state = lock(&self.state);
+            let Some(peer) = state.peers.get_mut(device_id) else {
+                return Ok(None);
+            };
+            if peer.label == label {
+                return Ok(Some(peer.clone()));
+            }
+            peer.label = label;
+            let updated = peer.clone();
+            let snap = self.snapshot_locked(&state);
+            (updated, snap)
+        };
+        self.persist_snapshot(persist.0, persist.1)?;
+        Ok(Some(updated))
+    }
+
     pub fn clear_suppressed_routes(&self, device_id: &str) -> anyhow::Result<Option<TrustedPeer>> {
         let (updated, persist) = {
             let mut state = lock(&self.state);
@@ -671,4 +710,64 @@ fn pct_decode(s: &str) -> anyhow::Result<String> {
         }
     }
     Ok(String::from_utf8(out)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn peer(device_id: &str, name: &str, key: u8) -> TrustedPeer {
+        TrustedPeer {
+            device_id: device_id.into(),
+            name: name.into(),
+            label: None,
+            platform: "ios".into(),
+            public_key_b64: crate::identity::encode_public_key(&[key; 32]),
+            routes: Vec::new(),
+            suppressed_routes: Vec::new(),
+            paired_at_ms: 1,
+            last_seen_ms: None,
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn a_name_given_here_outlasts_hello_repairing_and_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PeerStore::open(dir.path()).unwrap();
+        store.upsert_peer(peer("phone", "iPhone", 7)).unwrap();
+        assert!(store.set_label("missing", Some("x")).unwrap().is_none());
+
+        let named = store.set_label("phone", Some("  Pocket  ")).unwrap().unwrap();
+        assert_eq!(named.shown_name(), "Pocket");
+        assert_eq!(named.name, "iPhone", "the device's own name is kept");
+
+        store.merge_learned_routes("phone", &[], Some("iPhone 2"), None).unwrap();
+        assert_eq!(store.get("phone").unwrap().shown_name(), "Pocket");
+        assert_eq!(store.get("phone").unwrap().name, "iPhone 2");
+
+        store.upsert_peer(peer("phone", "iPhone", 7)).unwrap();
+        assert_eq!(store.get("phone").unwrap().shown_name(), "Pocket");
+
+        let reopened = PeerStore::open(dir.path()).unwrap();
+        assert_eq!(reopened.get("phone").unwrap().shown_name(), "Pocket");
+
+        let cleared = reopened.set_label("phone", Some("   ")).unwrap().unwrap();
+        assert_eq!(cleared.label, None);
+        assert_eq!(cleared.shown_name(), "iPhone");
+    }
+
+    #[test]
+    fn peers_written_without_a_label_still_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = crate::identity::encode_public_key(&[3; 32]);
+        let file = format!(
+            r#"{{"version":1,"peers":[{{"deviceId":"box","name":"box","publicKeyB64":"{key}","pairedAtMs":1}}]}}"#
+        );
+        std::fs::write(dir.path().join(PEERS_FILE), file).unwrap();
+        let store = PeerStore::open(dir.path()).unwrap();
+        let box_peer = store.get("box").unwrap();
+        assert_eq!(box_peer.label, None);
+        assert_eq!(box_peer.shown_name(), "box");
+    }
 }

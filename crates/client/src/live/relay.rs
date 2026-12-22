@@ -329,6 +329,73 @@ impl Relay {
         Err(ClientError::HostError("attachment too large".into()))
     }
 
+    /// A project's picture from its own folder on its device: the first of
+    /// [`zeronium_proto::PROJECT_ARTWORK_PATHS`] there, as desktop finds it. `None`
+    /// when the folder has none of them; an error when the device can't be asked.
+    pub(crate) async fn project_artwork(&self, device_id: &str, space_id: &str) -> Result<Option<Vec<u8>>> {
+        for path in zeronium_proto::PROJECT_ARTWORK_PATHS {
+            let params = json!({ "spaceId": space_id, "path": path });
+            let file = match self.call(device_id, methods::READ_WORKSPACE_FILE, params).await {
+                Ok(file) => file,
+                Err(ClientError::HostError(_)) => continue,
+                Err(ClientError::Unsupported(_)) => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            let size = file.get("size").and_then(Value::as_u64).unwrap_or(0);
+            let checkout = file.get("checkoutId").and_then(Value::as_str).unwrap_or_default();
+            if size == 0 || size > zeronium_proto::PROJECT_ARTWORK_MAX_BYTES || checkout.is_empty() {
+                continue;
+            }
+            match self.read_workspace_image(device_id, space_id, path, checkout).await {
+                Ok(bytes) => return Ok(Some(bytes)),
+                Err(ClientError::HostError(_)) => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(None)
+    }
+
+    async fn read_workspace_image(
+        &self,
+        device_id: &str,
+        space_id: &str,
+        path: &str,
+        checkout: &str,
+    ) -> Result<Vec<u8>> {
+        let max = zeronium_proto::PROJECT_ARTWORK_MAX_BYTES as usize;
+        let mut out = Vec::new();
+        let mut offset = 0usize;
+        let mut hash: Option<String> = None;
+        for _ in 0..=max / zeronium_proto::WORKSPACE_IMAGE_CHUNK_BYTES + 1 {
+            let params = json!({
+                "spaceId": space_id,
+                "path": path,
+                "expectedCheckoutId": checkout,
+                "offset": offset,
+                "expectedContentHash": hash,
+            });
+            let reply = self.call(device_id, methods::READ_WORKSPACE_IMAGE, params).await?;
+            let chunk: zeronium_proto::WorkspaceImageChunk = serde_json::from_value(reply)
+                .map_err(|e| ClientError::HostError(format!("bad image chunk: {e}")))?;
+            if chunk.size > max || hash.as_ref().is_some_and(|h| *h != chunk.content_hash) {
+                return Err(ClientError::HostError("the picture changed or is too big".into()));
+            }
+            hash = Some(chunk.content_hash);
+            out.extend(
+                b64::decode(&chunk.data)
+                    .ok_or_else(|| ClientError::HostError("bad image chunk".into()))?,
+            );
+            if chunk.done {
+                return Ok(out);
+            }
+            if chunk.next_offset <= offset {
+                return Err(ClientError::HostError("image read made no progress".into()));
+            }
+            offset = chunk.next_offset;
+        }
+        Err(ClientError::HostError("picture too large".into()))
+    }
+
     pub(crate) fn clear_unsupported(&self) {
         lock(&self.unsupported).clear();
     }

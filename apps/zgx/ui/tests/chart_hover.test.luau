@@ -72,3 +72,11 @@ end)
 test("chart: a legend that wraps in a narrow column keeps its height under the pointer", function()
 	steady("crowded", "41.0", 320)
 end)
+
+test("chart: hourly bars grouped by day, with marks and a rule, keep their height under the pointer", function()
+	steady("annotated", ":00")
+end)
+
+test("chart: marks, rules, and groups draw at a phone's width without errors", function()
+	steady("annotated", nil, 320)
+end)

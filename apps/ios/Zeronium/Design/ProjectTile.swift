@@ -1,5 +1,26 @@
 import UIKit
 
+/// What a project's picture is drawn from, as desktop's tile: its own picture (its
+/// repository's app icon, `ProjectArtwork`), else its emoji on its hue, else its tile.
+struct ProjectLook: Hashable {
+    var id: String?
+    var tile: TruchetTile
+    var emoji: String?
+    /// `ProjectArtwork`'s revision for this project when the look was taken.
+    var art = 0
+
+    init(id: String?, tile: TruchetTile, emoji: String?) {
+        self.id = id
+        self.tile = tile
+        self.emoji = emoji?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        self.art = id.map { ProjectArtwork.shared.revision($0) } ?? 0
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
+}
+
 enum ProjectTile {
     private struct CacheKey: Hashable {
         let tile: TruchetTile
@@ -7,8 +28,46 @@ enum ProjectTile {
         let scalePx: Int
     }
 
+    private struct LookKey: Hashable {
+        let look: ProjectLook
+        let sidePx: Int
+        let scalePx: Int
+    }
+
     private static var cache: [CacheKey: UIImage] = [:]
+    private static var looks: [LookKey: UIImage] = [:]
     private static let cacheCap = 256
+
+    /// A project's picture: its own artwork, else its emoji, else its Truchet tile.
+    static func image(look: ProjectLook, side: CGFloat = 14) -> UIImage {
+        let artwork = look.id.flatMap { ProjectArtwork.shared.image($0) }
+        guard artwork != nil || look.emoji != nil else { return image(tile: look.tile, side: side) }
+        let scale = UITraitCollection.current.displayScale > 0 ? UITraitCollection.current.displayScale : 3
+        let key = LookKey(look: look, sidePx: Int((side * 10).rounded()), scalePx: Int((scale * 10).rounded()))
+        if let hit = looks[key] { return hit }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        let rect = CGRect(x: 0, y: 0, width: side, height: side)
+        let img = UIGraphicsImageRenderer(size: rect.size, format: format).image { _ in
+            UIBezierPath(roundedRect: rect, cornerRadius: max(3, side * 0.24)).addClip()
+            if let artwork {
+                let k = min(side / artwork.size.width, side / artwork.size.height)
+                let size = CGSize(width: artwork.size.width * k, height: artwork.size.height * k)
+                artwork.draw(in: CGRect(x: (side - size.width) / 2, y: (side - size.height) / 2, width: size.width, height: size.height))
+            } else if let emoji = look.emoji {
+                UIColor(white: 0.5, alpha: 0.16).setFill()
+                UIRectFill(rect)
+                UIColor(hex: look.tile.primary).withAlphaComponent(0.22).setFill()
+                UIRectFillUsingBlendMode(rect, .normal)
+                let text = NSAttributedString(string: emoji, attributes: [.font: UIFont.systemFont(ofSize: side * 0.8)])
+                let bounds = text.boundingRect(with: rect.size, options: [.usesLineFragmentOrigin], context: nil)
+                text.draw(at: CGPoint(x: (side - bounds.width) / 2, y: (side - bounds.height) / 2))
+            }
+        }.withRenderingMode(.alwaysOriginal)
+        if looks.count >= cacheCap { looks.removeAll(keepingCapacity: true) }
+        looks[key] = img
+        return img
+    }
 
     static func image(tile: TruchetTile, side: CGFloat = 14) -> UIImage {
         let scale = UITraitCollection.current.displayScale > 0 ? UITraitCollection.current.displayScale : 3

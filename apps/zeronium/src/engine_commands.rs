@@ -1,6 +1,6 @@
 use zeronium_cli::EngineCommand;
 
-use crate::{engine_config_from_env, ipc_cli, mcp_cli, peer_cli, plugin_cli};
+use crate::{engine_config_from_env, ipc_cli, mcp_cli, peer_cli, plugin_cli, workspace_cli};
 
 pub fn run_engine_command(command: EngineCommand) -> anyhow::Result<()> {
     match command {
@@ -21,6 +21,21 @@ pub fn run_engine_command(command: EngineCommand) -> anyhow::Result<()> {
             let runtime = tokio::runtime::Runtime::new()?;
             let config = engine_config_from_env();
             runtime.block_on(peer_cli::run(command, config.ipc_port, &config.data_dir))
+        }
+        EngineCommand::Project(command) => {
+            let runtime = tokio::runtime::Runtime::new()?;
+            let config = engine_config_from_env();
+            runtime.block_on(workspace_cli::run_project(command, config.ipc_port, &config.data_dir))
+        }
+        EngineCommand::Profile(command) => {
+            let runtime = tokio::runtime::Runtime::new()?;
+            let config = engine_config_from_env();
+            runtime.block_on(workspace_cli::run_profile(command, config.ipc_port, &config.data_dir))
+        }
+        EngineCommand::Section(command) => {
+            let runtime = tokio::runtime::Runtime::new()?;
+            let config = engine_config_from_env();
+            runtime.block_on(workspace_cli::run_section(command, config.ipc_port, &config.data_dir))
         }
         EngineCommand::Status => {
             let runtime = tokio::runtime::Runtime::new()?;

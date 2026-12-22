@@ -8,6 +8,26 @@ pub const TRUCHET_GRID: usize = 3;
 /// Stroke width as a fraction of one cell's side length (0.28 => half-width 0.14).
 pub const TRUCHET_STROKE_RATIO: f32 = 0.28;
 
+/// Files in a project's folder that are its picture when it has no emoji of its own,
+/// first found wins: the icons web apps, Tauri apps and repositories commonly ship.
+/// Desktop and iOS look for the same ones; the Truchet tile stands in when none is there.
+pub const PROJECT_ARTWORK_PATHS: [&str; 11] = [
+    "public/apple-touch-icon.png",
+    "apple-touch-icon.png",
+    "public/favicon.png",
+    "public/icon.png",
+    "public/logo.png",
+    "favicon.png",
+    "app/icon.png",
+    "src/app/icon.png",
+    "src-tauri/icons/icon.png",
+    "assets/icon.png",
+    "src/assets/icon.png",
+];
+
+/// A project picture file bigger than this is passed over.
+pub const PROJECT_ARTWORK_MAX_BYTES: u64 = 2 * 1024 * 1024;
+
 /// Deterministic 3×3 Truchet tile specification shared across desktop, iOS, and Android.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -1110,6 +1110,12 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     
     func project(spaceId: String)  -> ProjectView?
     
+    /**
+     * A project's picture from its own folder (its repository's app icon or logo),
+     * or `None` when it has none. Throws when the project's device can't be asked.
+     */
+    func projectArtwork(spaceId: String) async throws  -> Data?
+    
     func projectlessSessions()  -> [SessionRow]
     
     func projects()  -> [ProjectView]
@@ -1757,6 +1763,26 @@ open func project(spaceId: String) -> ProjectView?  {
         FfiConverterString.lower(spaceId),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * A project's picture from its own folder (its repository's app icon or logo),
+     * or `None` when it has none. Throws when the project's device can't be asked.
+     */
+open func projectArtwork(spaceId: String)async throws  -> Data?  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeronium_mobile_fn_method_coreclient_project_artwork(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(spaceId)
+                )
+            },
+            pollFunc: ffi_zeronium_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeronium_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeronium_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterOptionData.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
 }
     
 open func projectlessSessions() -> [SessionRow]  {
@@ -8657,14 +8683,16 @@ public struct ProjectRef: Equatable, Hashable {
     public var name: String
     public var colorIndex: UInt32
     public var tile: TruchetTile
+    public var emoji: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, name: String, colorIndex: UInt32, tile: TruchetTile) {
+    public init(id: String, name: String, colorIndex: UInt32, tile: TruchetTile, emoji: String?) {
         self.id = id
         self.name = name
         self.colorIndex = colorIndex
         self.tile = tile
+        self.emoji = emoji
     }
 
     
@@ -8686,7 +8714,8 @@ public struct FfiConverterTypeProjectRef: FfiConverterRustBuffer {
                 id: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
                 colorIndex: FfiConverterUInt32.read(from: &buf), 
-                tile: FfiConverterTypeTruchetTile.read(from: &buf)
+                tile: FfiConverterTypeTruchetTile.read(from: &buf), 
+                emoji: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -8695,6 +8724,7 @@ public struct FfiConverterTypeProjectRef: FfiConverterRustBuffer {
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterUInt32.write(value.colorIndex, into: &buf)
         FfiConverterTypeTruchetTile.write(value.tile, into: &buf)
+        FfiConverterOptionString.write(value.emoji, into: &buf)
     }
 }
 
@@ -8720,6 +8750,7 @@ public struct ProjectView: Equatable, Hashable {
     public var path: String
     public var colorIndex: UInt32
     public var tile: TruchetTile
+    public var emoji: String?
     public var deviceId: String
     public var deviceName: String?
     public var deviceOnline: Bool
@@ -8734,12 +8765,13 @@ public struct ProjectView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, name: String, path: String, colorIndex: UInt32, tile: TruchetTile, deviceId: String, deviceName: String?, deviceOnline: Bool, githubRepo: String?, gitDetected: Bool, createdAtMs: Int64, groupKey: String, groupName: String, indicator: ChatIndicator, unseenCount: UInt32, sessions: [SessionRow]) {
+    public init(id: String, name: String, path: String, colorIndex: UInt32, tile: TruchetTile, emoji: String?, deviceId: String, deviceName: String?, deviceOnline: Bool, githubRepo: String?, gitDetected: Bool, createdAtMs: Int64, groupKey: String, groupName: String, indicator: ChatIndicator, unseenCount: UInt32, sessions: [SessionRow]) {
         self.id = id
         self.name = name
         self.path = path
         self.colorIndex = colorIndex
         self.tile = tile
+        self.emoji = emoji
         self.deviceId = deviceId
         self.deviceName = deviceName
         self.deviceOnline = deviceOnline
@@ -8774,6 +8806,7 @@ public struct FfiConverterTypeProjectView: FfiConverterRustBuffer {
                 path: FfiConverterString.read(from: &buf), 
                 colorIndex: FfiConverterUInt32.read(from: &buf), 
                 tile: FfiConverterTypeTruchetTile.read(from: &buf), 
+                emoji: FfiConverterOptionString.read(from: &buf), 
                 deviceId: FfiConverterString.read(from: &buf), 
                 deviceName: FfiConverterOptionString.read(from: &buf), 
                 deviceOnline: FfiConverterBool.read(from: &buf), 
@@ -8794,6 +8827,7 @@ public struct FfiConverterTypeProjectView: FfiConverterRustBuffer {
         FfiConverterString.write(value.path, into: &buf)
         FfiConverterUInt32.write(value.colorIndex, into: &buf)
         FfiConverterTypeTruchetTile.write(value.tile, into: &buf)
+        FfiConverterOptionString.write(value.emoji, into: &buf)
         FfiConverterString.write(value.deviceId, into: &buf)
         FfiConverterOptionString.write(value.deviceName, into: &buf)
         FfiConverterBool.write(value.deviceOnline, into: &buf)
@@ -16781,6 +16815,30 @@ fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionData: FfiConverterRustBuffer {
+    typealias SwiftType = Data?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterData.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterData.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypePlatformMeasurer: FfiConverterRustBuffer {
     typealias SwiftType = PlatformMeasurer?
 
@@ -19017,6 +19075,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeronium_mobile_checksum_method_coreclient_project() != 35568) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeronium_mobile_checksum_method_coreclient_project_artwork() != 40094) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeronium_mobile_checksum_method_coreclient_projectless_sessions() != 48300) {

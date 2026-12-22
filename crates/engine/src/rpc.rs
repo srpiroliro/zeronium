@@ -1,6 +1,7 @@
 mod agent_gate;
 mod bot_projects;
 mod device_stats;
+mod folder_projects;
 mod remote_plugins;
 mod voice_chat;
 mod voice_remote;
@@ -82,6 +83,12 @@ async fn list_models_retrying_context_change(
 #[serde(rename_all = "camelCase")]
 struct SetHarnessEnabledParams {
     harness: HarnessId,
+    enabled: bool,
+}
+
+#[derive(Deserialize)]
+struct SetZeroniumToolParams {
+    name: String,
     enabled: bool,
 }
 
@@ -780,6 +787,14 @@ struct RedeemPairingParams {
 #[serde(rename_all = "camelCase")]
 struct PeerDeviceParams {
     device_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RenamePeerParams {
+    device_id: String,
+    #[serde(default)]
+    name: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2168,6 +2183,8 @@ fn forwardable(method: &str) -> bool {
             | methods::SET_CODE_MODE
             | methods::GET_ZERONIUM_MCP_ONLY
             | methods::SET_ZERONIUM_MCP_ONLY
+            | methods::GET_ZERONIUM_TOOLS
+            | methods::SET_ZERONIUM_TOOL
             | methods::SET_HARNESS_ENABLED
             | methods::LIST_MODELS
             | methods::LIST_SKILLS
@@ -2222,6 +2239,7 @@ fn forwardable(method: &str) -> bool {
             | methods::DELETE_PROJECT_ACTION
             | methods::RUN_PROJECT_ACTION
             | methods::CREATE_BOT_PROJECT
+            | methods::CREATE_FOLDER_PROJECT
             | methods::GET_PROJECT_PROFILE
             | methods::UPDATE_PROJECT_PROFILE
             | methods::LIST_SKILL_LIBRARY
@@ -2872,6 +2890,9 @@ impl RpcService for EngineRpc {
         if bot_projects::handles(method) {
             return Box::pin(self.bot_project_rpc(method, params)).await;
         }
+        if method == methods::CREATE_FOLDER_PROJECT {
+            return Box::pin(self.create_folder_project(params)).await;
+        }
         if crate::acp_registry::handles(method) {
             return Box::pin(crate::acp_registry::dispatch(
                 &self.registry,
@@ -2950,6 +2971,14 @@ impl RpcService for EngineRpc {
             }
             methods::GET_CODE_MODE => RpcReply::value(&self.registry.code_mode_settings()),
             methods::GET_ZERONIUM_MCP_ONLY => RpcReply::value(&self.registry.zeronium_mcp_only_settings()),
+            methods::GET_ZERONIUM_TOOLS => RpcReply::value(&self.registry.zeronium_tool_settings()),
+            methods::SET_ZERONIUM_TOOL => {
+                let p: SetZeroniumToolParams = parse_params(params)?;
+                self.registry
+                    .set_zeronium_tool(&p.name, p.enabled)
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&self.registry.zeronium_tool_settings())
+            }
             methods::SET_ZERONIUM_MCP_ONLY => {
                 let p: SetHarnessEnabledParams = parse_params(params)?;
                 self.registry
@@ -5702,6 +5731,17 @@ impl RpcService for EngineRpc {
                 let p: PeerDeviceParams = parse_params(params)?;
                 self.peer_node()?.retry_peer(&p.device_id);
                 RpcReply::value(&serde_json::json!({ "ok": true }))
+            }
+            methods::RENAME_PEER => {
+                let p: RenamePeerParams = parse_params(params)?;
+                let updated = self
+                    .peer_node()?
+                    .rename_peer(&p.device_id, p.name.as_deref())
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let peer = updated.ok_or_else(|| {
+                    RpcError::Failed(format!("peer `{}` not found", p.device_id))
+                })?;
+                RpcReply::value(&serde_json::json!({ "peer": peer }))
             }
             methods::WATCH_NEARBY_PEERS => {
                 let rx = self.peer_node()?.watch_nearby_peers();

@@ -22,7 +22,10 @@ struct ProjectOption: Equatable {
     let groupName: String
     let colorIndex: Int
     let tile: TruchetTile
+    var emoji: String?
     var githubRepo: String?
+
+    var look: ProjectLook { ProjectLook(id: id, tile: tile, emoji: emoji) }
 }
 
 struct HostOption: Equatable {
@@ -242,7 +245,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
     private func refreshChips() {
         var chips: [ComposerChip] = []
         if let p = project {
-            chips.append(ComposerChip(id: "project", title: p.groupName, symbol: nil, icon: ProjectTile.image(tile: p.tile)))
+            chips.append(ComposerChip(id: "project", title: p.groupName, symbol: nil, icon: ProjectTile.image(look: p.look)))
             chips.append(ComposerChip(id: "host", title: p.deviceName, symbol: "desktopcomputer"))
             if p.git {
                 chips.append(ComposerChip(id: "branch", title: draft.worktree ? "New worktree" : (draft.branch ?? "Current branch"), symbol: nil, icon: BranchIcon.sized()))
@@ -283,7 +286,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
             let first = members[0]
             var hosts: [String] = []
             for m in members where !hosts.contains(m.deviceName) { hosts.append(m.deviceName) }
-            return UIAction(title: first.groupName, subtitle: hosts.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }.joined(separator: ", "), image: ProjectTile.image(tile: first.tile, side: 18), state: first.groupKey == picked ? .on : .off) { [weak self] _ in
+            return UIAction(title: first.groupName, subtitle: hosts.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }.joined(separator: ", "), image: ProjectTile.image(look: first.look, side: 18), state: first.groupKey == picked ? .on : .off) { [weak self] _ in
                 self?.pickProject(members)
             }
         })]

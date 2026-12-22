@@ -345,21 +345,6 @@ local function kept(row: { [string]: any }): { [string]: any }
 	return row
 end
 
-route.narrowed_project(function(): string?
-	if not shared.details.project_filter:peek() then
-		return nil
-	end
-	local id = shared.project:peek()
-	local dev = scoped("device", shared.scope:peek())
-	local prof = profile_shown:peek()
-	for _, p in sessions.now:peek().projects do
-		if p.id == id then
-			return if (dev and p.device ~= dev) or (prof and not prof.has[id]) then nil else id
-		end
-	end
-	return nil
-end)
-
 type Groups = { list: { ds.SidebarProject }, of: { [string]: string } }
 local groups = ui.computed(function(): Groups
 	local now = sessions.now:get()
@@ -739,7 +724,7 @@ local environment = {
 				label = d.name,
 				icon = "monitor",
 				tag = if d.here then locale.s("shell.sidebar.environment.this_device") else nil,
-				warn = if not d.here and d.online == false then true else nil,
+				presence = if d.here or d.online then "online" else "offline",
 			})
 		end
 		return out

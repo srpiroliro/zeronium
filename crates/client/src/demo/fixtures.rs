@@ -391,14 +391,21 @@ pub(crate) fn spaces(now: i64) -> Vec<Space> {
         space
     };
     vec![
-        space(
-            "space-blog",
-            STUDIO,
-            "/Users/dev/Projects/blog",
-            None,
-            false,
-            20 * DAY,
-        ),
+        Space {
+            icon: Some(zeronium_proto::SpaceIcon {
+                emoji: Some("📝".into()),
+                image: None,
+                hue: None,
+            }),
+            ..space(
+                "space-blog",
+                STUDIO,
+                "/Users/dev/Projects/blog",
+                None,
+                false,
+                20 * DAY,
+            )
+        },
         zeronium(space(
             "space-zeronium",
             MAC,

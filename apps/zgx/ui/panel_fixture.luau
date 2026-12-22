@@ -14,9 +14,13 @@ end
 local busy = ui.state("test_term_busy", false)
 local opened = 0
 local sessions: { [string]: any } = {}
-tapi.start = function(_target: any): any
+local targets: { string } = {}
+local term_targets = ui.state("test_term_targets", "")
+tapi.start = function(target: any): any
 	opened += 1
 	term_note(`open:term-{opened}`)
+	table.insert(targets, `{target.chat or target.space}@{target.device or "here"}`)
+	term_targets:set(table.concat(targets, ","))
 	return settle({ command = `bridge term-{opened}`, claim = `claim-{opened}` })
 end
 tapi.claimed = function(claim: string): any
@@ -306,6 +310,9 @@ local Panel = require("@app/screens/panel")
 local Workspace = require("@app/screens/files/workspace")
 
 local session = ui.state("test_panel_session", { id = "chat-1", cwd = "/proj" } :: any)
+local loose = ui.state("test_panel_loose", false)
+local loose_device = ui.state("test_panel_device", nil :: string?)
+local nothing = ui.state("test_panel_nothing", nil :: any)
 local generation = ui.state("test_panel_generation", 1)
 local panel_closed = ui.state("test_panel_closed", 0)
 local visible = ui.state("test_panel_visible", true)
@@ -416,11 +423,24 @@ return ui.column {
 		return Panel.home_key(e)
 	end,
 	ui.presence(function(): string
-		return tostring(generation:get())
+		return `{generation:get()}:{loose:get()}`
 	end, function(): Node
 		if generation:peek() ~= built then
 			built = generation:peek()
 			Workspace.forget()
+		end
+		if loose:peek() then
+			return Panel.Panel {
+				visible = function(): boolean
+					return visible:get()
+				end,
+				session = nothing,
+				project = nothing,
+				device = loose_device,
+				no_project = true,
+				w_full = true,
+				h_full = true,
+			}
 		end
 		return Panel.Panel {
 			visible = function(): boolean

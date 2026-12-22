@@ -1508,6 +1508,20 @@ impl Client {
         Ok(bytes)
     }
 
+    /// A project's picture from its own folder, as desktop shows it when the project
+    /// has no emoji: read from the project's device. `None` when its folder has none
+    /// (or there is no such project); an error when the device can't be asked.
+    pub async fn project_artwork(&self, space_id: &str) -> Result<Option<Vec<u8>>> {
+        let live = match self.inner.backend() {
+            Backend::Demo(demo) => return Ok(demo.project_artwork(space_id)),
+            Backend::Live(live) => live,
+        };
+        let Some(device_id) = self.workspace().project(space_id).map(|p| p.device_id.clone()) else {
+            return Ok(None);
+        };
+        live.relay.project_artwork(&device_id, space_id).await
+    }
+
     pub fn set_network_online(&self, online: bool) {
         let was = self.inner.path_online.swap(online, Ordering::AcqRel);
         if !self.inner.is_demo() {

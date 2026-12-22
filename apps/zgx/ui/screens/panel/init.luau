@@ -13,6 +13,7 @@ local ContextMenu = require("@ds/context_menu")
 local IconButton = require("@ds/icon_button").IconButton
 
 local state = require("@app/screens/panel/state")
+local sessions = require("@account/sessions")
 require("@app/screens/panel/lanes_seen")
 local Files = require("@app/screens/files")
 local FilePaths = require("@app/screens/files/paths")
@@ -166,7 +167,11 @@ local function route_key(): string?
 	if k or not no_project_panel then
 		return k
 	end
-	return if route.chat and route.chat:peek().name == "home" then state.NO_PROJECT else nil
+	if not route.chat or route.chat:peek().name ~= "home" then
+		return nil
+	end
+	local device = if route.new_chat_device then route.new_chat_device:peek() else nil
+	return state.no_project_key(device, sessions.here:peek())
 end
 
 local function panel_open(): boolean
@@ -513,20 +518,24 @@ local function title_of(tab: Tab): (string, boolean)
 	return ui.t("panel.tab.terminal", { n = tab.n or 1 }):get(), false
 end
 
-export type Props = { project: any?, session: any?, page: any?, visible: (() -> boolean)?, on_last_closed: (() -> ())?, content: { [any]: any }?, [any]: any }
+export type Props = { project: any?, session: any?, page: any?, device: any?, visible: (() -> boolean)?, on_last_closed: (() -> ())?, content: { [any]: any }?, [any]: any }
 
 
 M.Panel = ui.component(function(props: Props): Node
-	local project, session, page = props.project, props.session, props.page
+	local project, session, page, device = props.project, props.session, props.page, props.device
 	if project == nil and session == nil then
 		local route = require("@app/screens/shell/route") :: any
-		project, session, page = route.project, route.session, route.page
+		project, session, page, device = route.project, route.session, route.page, route.new_chat_device
 	end
 	if props.no_project then
 		no_project_panel = true
 	end
 	local key = ui.computed(function(): string?
-		return state.key(read(session), read(project), read(page)) or (if props.no_project then state.NO_PROJECT else nil)
+		local k = state.key(read(session), read(project), read(page))
+		if k or not props.no_project then
+			return k
+		end
+		return state.no_project_key(read(device), sessions.here:get())
 	end)
 	local leaving = ui.use_state(nil :: { key: string, tab: Tab }?)
 	local function held(k: string?): Tab?
@@ -1328,7 +1337,7 @@ M.Panel = ui.component(function(props: Props): Node
 
 	local box: { [any]: any } = {}
 	for k, v in props do
-		if k ~= "project" and k ~= "session" and k ~= "page" and k ~= "no_project" and k ~= "visible" and k ~= "on_last_closed" and k ~= "children" and k ~= "content" then
+		if k ~= "project" and k ~= "session" and k ~= "page" and k ~= "device" and k ~= "no_project" and k ~= "visible" and k ~= "on_last_closed" and k ~= "children" and k ~= "content" then
 			box[k] = v
 		end
 	end
