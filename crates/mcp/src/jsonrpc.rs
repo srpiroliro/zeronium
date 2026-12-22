@@ -41,7 +41,7 @@ const SIDE_CHATS_ONLY: &str = "\n\n\
 Your own subagent tools are turned off in Zeronium's settings: where you would start a \
 subagent, delegate through Zeronium chats instead, with `create_chats` (or `create_chat`).";
 
-/// The tools a person turned off in Settings → Zeronium tools (see `tools::switches`), as the
+/// The tools a person turned off in Settings → Agent tools (see `tools::switches`), as the
 /// instructions see them: what's off isn't mentioned, so it costs the agent no context.
 struct Enabled(std::collections::BTreeSet<String>);
 

@@ -313,7 +313,7 @@ struct RunHandle {
     delegation: zeronium_mcp::Delegation,
     extra_mcp_key: [u8; 32],
     tools_mode: ZeroniumToolsMode,
-    /// The Zeronium tools that were off (Settings → Zeronium tools) when this session started.
+    /// The Zeronium tools that were off (Settings → Agent tools) when this session started.
     tools_off: std::collections::BTreeSet<String>,
 }
 

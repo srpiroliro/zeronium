@@ -1324,7 +1324,7 @@ impl Tools {
     pub async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
         if !tool_enabled(name) {
             return Err(format!(
-                "`{name}` is turned off in Zeronium's settings (Settings → Zeronium tools); \
+                "`{name}` is turned off in Zeronium's settings (Settings → Agent tools); \
                  do without it"
             ));
         }
