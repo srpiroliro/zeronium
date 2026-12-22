@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use super::{
     ASK_USER, DEVICE_STATS, REQUEST_SECRET, SHOW_IMAGE, SHOW_VISUAL, WAIT_ON_BACKGROUND,
-    ZERONIUM_CALL, ZERONIUM_DISCOVER, catalog, commands, mcp_servers, plugins, projects, themes,
+    ZERONIUM_CALL, ZERONIUM_DISCOVER, catalog, commands, mcp_servers, plugins, projects, sidebar, themes,
 };
 
 /// Comma-separated names of the tools that are off, for the stdio fallback server.
@@ -105,7 +105,7 @@ fn group(name: &str) -> &'static str {
         ASK_USER | REQUEST_SECRET | SHOW_VISUAL | SHOW_IMAGE | WAIT_ON_BACKGROUND => "chat",
         "list_devices" | DEVICE_STATS | "list_harnesses" | "list_models" => "devices",
         n if commands::NAMES.contains(&n) => "devices",
-        "list_projects" => "projects",
+        "list_projects" | sidebar::SIDEBAR => "projects",
         n if projects::NAMES.contains(&n) => "projects",
         n if mcp_servers::NAMES.contains(&n) => "mcp",
         n if themes::NAMES.contains(&n) => "themes",
@@ -149,6 +149,7 @@ mod tests {
         assert_eq!(group_of("use_template"), "plugins");
         assert_eq!(group_of("mcp_call"), "mcp");
         assert_eq!(group_of("create_project"), "projects");
+        assert_eq!(group_of("sidebar"), "projects");
         assert_eq!(group_of("create_chats"), "chats");
         assert!(tools.iter().all(|t| !t.summary.is_empty() && t.summary.chars().count() <= MAX_SUMMARY + 1));
     }
