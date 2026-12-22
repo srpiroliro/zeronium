@@ -1,5 +1,5 @@
 -- What there is to update, wherever: on the top bar, beside the panel toggle, a button that only shows when there's something, wearing the marks of what's waiting
--- Rows are agents (`kind = "agent"`) and Zeronium itself on each device (`kind = "zeronium"`, from its GitHub releases, DIV-026); M.Notice puts Zeronium's own in the sidebar's foot
+-- Rows are agents (`kind = "agent"`) and Zeronium itself on each device (`kind = "zeronium"`, from its GitHub releases, DIV-032); M.Notice puts Zeronium's own in the sidebar's foot
 
 local ds = require("@ds")
 local sessions = require("@account/sessions")

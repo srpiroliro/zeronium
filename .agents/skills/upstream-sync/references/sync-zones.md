@@ -23,7 +23,7 @@ Always inspect actual diffs before finalizing any disposition.
   - `apps/zgx/src/auth.rs`, `apps/zgx/ui/account/auth.luau`, `apps/zgx/ui/intro.luau`, `apps/zgx/ui/onboarding_order.luau`
 - **Upstream Distribution, Auto-Updater & Telemetry**:
   - `crates/update/`, `apps/zgx/src/engine_update.rs`, `.github/` release/deploy workflows targeting `zeron.sh`
-  - Not to be confused with Zeronium's own GitHub Releases updater (`crates/app-update/`, `crates/engine/src/app_updates.rs`, `scripts/install.sh`, `DIV-026`): fork-only, never replaced by upstream's.
+  - Not to be confused with Zeronium's own GitHub Releases updater (`crates/app-update/`, `crates/engine/src/app_updates.rs`, `scripts/install.sh`, `DIV-032`): fork-only, never replaced by upstream's.
 - **Removed Android Client**:
   - `apps/android/`, `scripts/android/`, `.github/workflows/android.yml`, `crates/mobile/uniffi.toml`
 

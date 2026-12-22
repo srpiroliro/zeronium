@@ -1,4 +1,4 @@
-//! `zeronium update [--check] [--all]`: Zeronium's own releases (`DIV-026`), through the running engine.
+//! `zeronium update [--check] [--all]`: Zeronium's own releases (`DIV-032`), through the running engine.
 
 use std::time::Duration;
 

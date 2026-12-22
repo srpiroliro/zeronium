@@ -1,4 +1,4 @@
--- Isolated visual-audit fixture for Zeronium's own updates (DIV-026): the sidebar foot's
+-- Isolated visual-audit fixture for Zeronium's own updates (DIV-032): the sidebar foot's
 -- notice and the top bar's updates panel, with Zeronium rows for this Mac and other devices.
 -- `scripts/ui-snap.sh --spec 'app_updates@900x560|!state_restart|~restart'` (see the `updates` preset).
 

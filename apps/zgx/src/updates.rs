@@ -22,7 +22,7 @@ struct Device {
     name: String,
     platform: String,
     reports_agents: bool,
-    /// Answers `WatchAppUpdate`: Zeronium's own releases (`DIV-026`).
+    /// Answers `WatchAppUpdate`: Zeronium's own releases (`DIV-032`).
     reports_app: bool,
     online: bool,
     connected: bool,

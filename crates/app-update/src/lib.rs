@@ -1,4 +1,4 @@
-//! Zeronium's own updates, from the fork's GitHub Releases (`DIV-026`).
+//! Zeronium's own updates, from the fork's GitHub Releases (`DIV-032`).
 //!
 //! A release (`.github/workflows/release.yml`, on a `v*` tag) publishes
 //! `manifest.json` (`{ version, files: { name: { sha256 } } }`) beside its

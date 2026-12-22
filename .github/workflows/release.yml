@@ -38,7 +38,7 @@ jobs:
     secrets: inherit
     with:
       version: ${{ needs.version.outputs.version }}
-      # macOS and Linux: what Zeronium updates itself to (DIV-026). Windows only when asked for.
+      # macOS and Linux: what Zeronium updates itself to (DIV-032). Windows only when asked for.
       platforms: ${{ github.event_name == 'push' && 'macos linux' || inputs.platforms }}
 
   publish:

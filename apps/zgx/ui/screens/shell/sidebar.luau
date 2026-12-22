@@ -865,7 +865,7 @@ local function foot_notes(): Node
 		w_full = true,
 		shrink = 0,
 		connection_line(),
-		-- Zeronium's own update (a new GitHub release, DIV-026): restart here, or update other devices.
+		-- Zeronium's own update (a new GitHub release, DIV-032): restart here, or update other devices.
 		ui.div {
 			w_full = true,
 			on_resize = measured(app_h),

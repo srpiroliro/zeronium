@@ -1,4 +1,4 @@
-//! Zeronium's own updates from the fork's GitHub Releases (`DIV-026`).
+//! Zeronium's own updates from the fork's GitHub Releases (`DIV-032`).
 //!
 //! Every engine checks the newest release an hour apart (20 s after it starts),
 //! reports what it found as [`AppUpdateStatus`] (`WatchAppUpdate`), and, when it

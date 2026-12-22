@@ -1,4 +1,4 @@
-//! Zeronium's own updates, from the fork's GitHub Releases (`DIV-026`).
+//! Zeronium's own updates, from the fork's GitHub Releases (`DIV-032`).
 //!
 //! Each engine reports how it was installed, the newest release it found and
 //! where an update stands. The desktop shows one row per device from these, and
