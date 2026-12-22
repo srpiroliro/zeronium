@@ -121,13 +121,31 @@ function M.bind(c: Choices)
 		return out
 	end)
 
+	local function choice_of(p: sessions.Project): { [string]: any }
+		local l = route.look(p.id) or { hue = route.hue(p.id), seed = route.seed(p.id) }
+		return { value = p.id, label = p.name, hue = l.hue, seed = l.seed, src = l.src, emoji = l.emoji, project = p.id, plain = not p.git or nil }
+	end
 	local projects = ui.computed(function(): { any }
 		local out = {}
 		local chosen = c.project:get()
-		local list = on_device(c.device:get())
-		for _, p in list do
-			local l = route.look(p.id) or { hue = route.hue(p.id), seed = route.seed(p.id) }
-			table.insert(out, { value = p.id, label = p.name, hue = l.hue, seed = l.seed, src = l.src, emoji = l.emoji, project = p.id, plain = not p.git or nil })
+		local device = c.device:get()
+		for _, p in on_device(device) do
+			table.insert(out, choice_of(p))
+		end
+		-- The other devices' projects wait for a search, so one whose device slipped the mind still
+		-- turns up there. Each names its device; picking one moves the chat to it, unless it's out of reach.
+		for _, d in computers() do
+			if d.id ~= device then
+				local up = online(d)
+				for _, p in on_device(d.id) do
+					local row = choice_of(p)
+					row.when_searched = true
+					row.tag = d.name
+					row.warn = not up or nil
+					row.disabled = not up or nil
+					table.insert(out, row)
+				end
+			end
 		end
 		if chosen and chosen ~= M.NO_PROJECT then
 			local found = false

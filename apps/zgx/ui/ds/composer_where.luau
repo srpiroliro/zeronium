@@ -31,6 +31,9 @@ export type Project = {
 	disabled: boolean?,
 	description: string?,
 	plain: boolean?,
+	-- Another device's project: its device's name at the row's end, listed only once a search finds it.
+	tag: string?,
+	when_searched: boolean?,
 }
 export type Devices = { Device } | State<{ Device }> | () -> { Device }
 export type Projects = { Project } | State<{ Project }> | () -> { Project }
@@ -227,6 +230,8 @@ function M.project_choices(projects: Projects): () -> { Choice }
 				warn = p.warn,
 				disabled = p.disabled,
 				description = p.description,
+				tag = p.tag,
+				when_searched = p.when_searched,
 			})
 		end
 		return out

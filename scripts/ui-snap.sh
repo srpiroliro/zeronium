@@ -31,6 +31,8 @@ Presets:
 Options:
   --spec <spec>   Add a custom audit_shots spec (repeatable), e.g.:
                   --spec 'devices@920x900|!state_paired|~paired'
+                  Steps: !command, ^click, ?field=text (type), >key, *hover,
+                  =state:json, +ms (wait), #crop, ~name
   --out <dir>     Output directory for PNGs (default: /tmp/zeronium-ui-snap)
   --light         Render in light mode (default: dark mode)
   --both          Render both dark and light modes (into <out>/dark and <out>/light)
