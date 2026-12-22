@@ -660,7 +660,7 @@ fn paint_plot(
                     out.dot([sx(*x), vy(*y)], r, color);
                 }
             }
-            paint_annotations(out, ctx, palette, chart, plan, |x| sx(x));
+            paint_annotations(out, ctx, palette, chart, plan, sx);
         }
     }
 }
