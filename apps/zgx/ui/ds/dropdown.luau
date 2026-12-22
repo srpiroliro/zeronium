@@ -36,6 +36,8 @@ export type Item = {
 	-- A device's reach, as a dot at the row's end: green online, red offline.
 	presence: ("online" | "offline")?,
 	disabled: boolean?,
+	-- Kept out of the list until the search has words in it: a match from farther off.
+	when_searched: boolean?,
 }
 export type Menu = {
 	open: State<boolean>,
@@ -432,7 +434,7 @@ return ui.component(function(props: Props): Node
 		for _, raw in items() do
 			if type(raw) == "table" then
 				local item = normalize_item(raw)
-				if (keep == nil or keep(item)) and found(item, q) then
+				if (keep == nil or keep(item)) and (q ~= "" or not item.when_searched) and found(item, q) then
 					local k = key_of(item)
 					if not seen[k] then
 						seen[k] = true
