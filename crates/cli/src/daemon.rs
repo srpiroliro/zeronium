@@ -217,7 +217,14 @@ fn exec_path_for(exe: &Path, home: Option<&Path>) -> String {
         .map(|home| home.join(".zeronium/app"))
         .is_some_and(|app_root| exe.starts_with(app_root));
     if installed {
-        "%h/.zeronium/app/current/zeronium".to_string()
+        // The binary that runs this, through `current` so a release update
+        // (which republishes `current`) is what the service starts next: the
+        // engine on a headless install, the app (which hands `headless` to it) otherwise.
+        let name = match exe.file_name().and_then(|name| name.to_str()) {
+            Some(name @ "zeronium-engine") => name,
+            _ => "zeronium",
+        };
+        format!("%h/.zeronium/app/current/{name}")
     } else {
         format!("{}", exe.display())
     }
@@ -366,6 +373,14 @@ mod tests {
                 Some(Path::new("/home/u")),
             ),
             "%h/.zeronium/app/current/zeronium"
+        );
+        assert_eq!(
+            exec_path_for(
+                Path::new("/home/u/.zeronium/app/.releases/0.3.30.gen-ab12/0.3.30/zeronium-engine"),
+                Some(Path::new("/home/u")),
+            ),
+            "%h/.zeronium/app/current/zeronium-engine",
+            "a headless install's service runs the engine"
         );
         assert_eq!(
             exec_path_for(

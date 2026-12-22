@@ -53,6 +53,11 @@ pub fn run_engine_command(command: EngineCommand) -> anyhow::Result<()> {
                 &config.data_dir,
             ))
         }
+        EngineCommand::Update { check, all } => {
+            let runtime = tokio::runtime::Runtime::new()?;
+            let config = engine_config_from_env();
+            runtime.block_on(crate::update_cli::run(check, all, config.ipc_port, &config.data_dir))
+        }
         EngineCommand::Engine => crate::background::run(),
     }
 }

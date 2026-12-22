@@ -229,6 +229,37 @@ case "$VERSION" in
   *) DIR_NAME="$VERSION" ;;
 esac
 
+# --headless: a server with no desktop. `zeronium` on PATH is the engine (the
+# desktop binary needs display and sound libraries a server may not have), and
+# no launcher entry is installed. The choice is kept in $APP_ROOT/.headless, so
+# updates (which run this script with no arguments) keep it; --desktop drops it.
+HEADLESS=0
+WANT_MODE=""
+for arg in "$@"; do
+  case "$arg" in
+    --headless) WANT_MODE=headless ;;
+    --desktop) WANT_MODE=desktop ;;
+    -h | --help)
+      echo "usage: install.sh [--headless | --desktop]"
+      exit 0
+      ;;
+    *)
+      echo "Zeronium install: unknown argument '$arg' (try --help)." >&2
+      exit 1
+      ;;
+  esac
+done
+case "$WANT_MODE" in
+  headless) HEADLESS=1 ;;
+  desktop) HEADLESS=0 ;;
+  *) [ -e "$APP_ROOT/.headless" ] && HEADLESS=1 ;;
+esac
+if [ "$HEADLESS" -eq 1 ]; then
+  LINK_NAME="zeronium-engine"
+else
+  LINK_NAME="zeronium"
+fi
+
 GEN_ROOT=""
 CUR_TMP=""
 BIN_TMP=""
@@ -278,8 +309,26 @@ dir_in_use() {
   return 1
 }
 
+verify_headless_release() {
+  local target="$1" said
+  if [ ! -f "$target/zeronium-engine" ] || [ -L "$target/zeronium-engine" ] || [ ! -x "$target/zeronium-engine" ]; then
+    echo "Zeronium install: the staged engine is missing or damaged; existing installation was not modified." >&2
+    return 1
+  fi
+  said="$("$target/zeronium-engine" --version </dev/null 2>/dev/null || true)"
+  if [ "$said" != "zeronium-engine $VERSION" ]; then
+    echo "Zeronium install: the staged engine could not start (it said '$said'); existing installation was not modified." >&2
+    return 1
+  fi
+  return 0
+}
+
 verify_staged_release() {
   local target="$1"
+  if [ "$HEADLESS" -eq 1 ]; then
+    verify_headless_release "$target"
+    return
+  fi
   if ! "$target/zeronium" --version </dev/null >/dev/null; then
     echo "Zeronium could not start; see the loader error above. Install the missing runtime libraries (including ALSA, libasound.so.2), then retry." >&2
     return 1
@@ -358,7 +407,7 @@ if [ -n "$CURRENT_REAL" ] && [ "$HERE_REAL" = "$CURRENT_REAL" ]; then
   mkdir -p "$HOME/.local/bin"
   BIN_TMP="$HOME/.local/bin/.zeronium.$$"
   rm -f "$BIN_TMP"
-  ln -s "$APP_ROOT/current/zeronium" "$BIN_TMP"
+  ln -s "$APP_ROOT/current/$LINK_NAME" "$BIN_TMP"
   if ! mv -Tf "$BIN_TMP" "$HOME/.local/bin/zeronium"; then
     echo "Zeronium install: could not update $HOME/.local/bin/zeronium." >&2
     exit 1
@@ -392,7 +441,7 @@ else
   mkdir -p "$HOME/.local/bin"
   BIN_TMP="$HOME/.local/bin/.zeronium.$$"
   rm -f "$BIN_TMP"
-  ln -s "$APP_ROOT/current/zeronium" "$BIN_TMP"
+  ln -s "$APP_ROOT/current/$LINK_NAME" "$BIN_TMP"
   if ! mv -Tf "$BIN_TMP" "$HOME/.local/bin/zeronium"; then
     echo "Zeronium install: could not update $HOME/.local/bin/zeronium; previous releases were left intact." >&2
     exit 1
@@ -472,10 +521,19 @@ install_desktop_entry() {
     && gtk-update-icon-cache -q -t -f "$data_home/icons/hicolor" >/dev/null 2>&1 || true
   return 0
 }
-install_desktop_entry "$ACTIVE_DEST" "$APP_ROOT" \
-  || echo "warn: could not install the desktop entry — Zeronium won't appear in application launchers"
+if [ "$HEADLESS" -eq 1 ]; then
+  : >"$APP_ROOT/.headless" || echo "warn: could not record the headless install in $APP_ROOT/.headless" >&2
+else
+  rm -f "$APP_ROOT/.headless"
+  install_desktop_entry "$ACTIVE_DEST" "$APP_ROOT" \
+    || echo "warn: could not install the desktop entry — Zeronium won't appear in application launchers"
+fi
 
-echo "Installed Zeronium $VERSION."
+if [ "$HEADLESS" -eq 1 ]; then
+  echo "Installed Zeronium $VERSION (headless: \`zeronium\` is the engine)."
+else
+  echo "Installed Zeronium $VERSION."
+fi
 case ":$PATH:" in
   *":$HOME/.local/bin:"*) ;;
   *) echo "Add ~/.local/bin to your PATH to run \`zeronium\` from a terminal." ;;

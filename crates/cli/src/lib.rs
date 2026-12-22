@@ -92,6 +92,16 @@ enum Command {
         #[command(subcommand)]
         command: DaemonCommand,
     },
+    #[command(
+        about = "Install the newest Zeronium release from GitHub, through the running Zeronium: on this device, or on every paired device with --all.",
+        long_about = "Install the newest Zeronium release from GitHub, through the running Zeronium.\n\nA Linux install (from install.sh) installs it and restarts its service. The macOS app restarts from its own sidebar (Restart to update). A zinstall or NixOS install says how it updates instead."
+    )]
+    Update {
+        #[arg(long, help = "Only check and say what's new; install nothing.")]
+        check: bool,
+        #[arg(long, help = "Every paired device that's online, as well as this one.")]
+        all: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -422,6 +432,7 @@ pub enum EngineCommand {
     Tool(Vec<String>),
     Plugin(PluginCommand),
     Template(TemplateCommand),
+    Update { check: bool, all: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -523,6 +534,7 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
         Some(Command::Tool { args }) => engine(EngineCommand::Tool(args)),
         Some(Command::Plugin { command }) => engine(EngineCommand::Plugin(command)),
         Some(Command::Template { command }) => engine(EngineCommand::Template(command)),
+        Some(Command::Update { check, all }) => engine(EngineCommand::Update { check, all }),
         #[cfg(target_os = "linux")]
         Some(Command::Appshot) => Launch::Appshot,
         Some(Command::Daemon { command }) => Launch::Done(match command {
@@ -552,7 +564,8 @@ impl Command {
             | Self::Mcp { .. }
             | Self::Tool { .. }
             | Self::Plugin { .. }
-            | Self::Template { .. } => true,
+            | Self::Template { .. }
+            | Self::Update { .. } => true,
             #[cfg(target_os = "linux")]
             Self::Appshot => false,
             Self::Daemon { .. } => false,
