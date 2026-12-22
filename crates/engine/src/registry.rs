@@ -79,13 +79,13 @@ struct HarnessPrefsFile {
     native_subagents_off: Vec<HarnessId>,
     code_mode_on: Vec<HarnessId>,
     zeronium_mcp_only_on: Vec<HarnessId>,
-    /// Zeronium tools turned off in Settings → Zeronium tools, for every agent on this device.
+    /// Zeronium tools turned off in Settings → Agent tools, for every agent on this device.
     zeronium_tools_off: Vec<String>,
     #[serde(skip_serializing)]
     enabled: Option<Vec<HarnessId>>,
 }
 
-/// Settings → Zeronium tools: every built-in tool that can be turned off, and which are off.
+/// Settings → Agent tools: every built-in tool that can be turned off, and which are off.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ZeroniumToolSettings {

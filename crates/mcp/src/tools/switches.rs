@@ -1,4 +1,4 @@
-//! Zeronium tools the person turned off in Settings → Zeronium tools. A tool that's off is left
+//! Zeronium tools the person turned off in Settings → Agent tools. A tool that's off is left
 //! out of every tool list (MCP, the compact bridge's `zeronium_discover`, `zeronium tool list`),
 //! refused when called, and dropped from the instructions, so it costs the agent no context.
 //!
@@ -60,7 +60,7 @@ pub fn tool_enabled(name: &str) -> bool {
         .contains(name)
 }
 
-/// One row of Settings → Zeronium tools.
+/// One row of Settings → Agent tools.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SwitchableTool {
     pub name: &'static str,
