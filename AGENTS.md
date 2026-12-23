@@ -77,9 +77,9 @@ Every code change follows [`.agents/skills/new-feature/SKILL.md`](.agents/skills
 - **Cadence:** Commit before every turn ends, finished or not. Each part of a split feature gets its own commit.
 - **Only your work:** Start every turn with `.agents/skills/new-feature/nf` (state + checks). Commit with `nf commit -m "<type>: <summary>" <files you changed>`, which keeps others' uncommitted changes out, down to the lines in a file you share.
 - **UI changes:** Show the user screenshots of every changed screen, every turn that changes UI. Can't capture → say so. Never skip silently.
-- **Never push**, except §6 TestFlight releases.
+- **Never push**, except post-merge GitHub releases (`new-feature` §6) and §6 TestFlight releases.
 - **Report before merge:** Complete = every requirement met and verified. Then report: requirements met, a visual of what was done (UI → screenshots; backend → flowchart or diagram; performance → chart; API/schema → table), commits. The merge question is the report's last line, in plain text, never a dialog that covers the report.
-- **Merge:** Only on an explicit yes.
+- **Merge:** Only on an explicit yes. Merging a new feature or user-facing desktop, engine, or CLI change triggers a GitHub release from `main` via `scripts/dev/zrelease <x.y.z> --push` (choosing the version bump for the scope shipping since the last tag, before §6 TestFlight if iOS also changed).
 
 ## 8. Never Use the Middle Dot
 

@@ -207,6 +207,18 @@ def checks(repo, paths) -> list[str]:
     src = {"/".join(p.split("/")[:2]) for p in code if p.startswith("crates/") and "/tests/" not in p}
     if ios or src and src & mobile_dirs(repo):
         out.append("ships in iOS: TestFlight after merge (AGENTS §6)")
+    shipped = any(
+        (p.startswith("crates/") and "/tests/" not in p and not p.startswith("crates/mobile/"))
+        or (p.startswith("apps/zeronium/") and "/tests/" not in p)
+        or (
+            p.startswith("apps/zgx/")
+            and not p.startswith(("apps/zgx/tests/", "apps/zgx/ui/tests/"))
+            and not p.endswith(("_tests.rs", "_fixture.luau"))
+        )
+        for p in code
+    )
+    if shipped:
+        out.append("ships desktop/engine: scripts/dev/zrelease <x.y.z> --push after merge (SKILL §6)")
     if code and "docs/zeronium/features.md" not in paths:
         out.append("features.md untouched: update it if a feature changed (AGENTS §1)")
     return out
