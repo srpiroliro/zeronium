@@ -221,6 +221,7 @@ mod tests {
             device_id: "dev-a".into(),
             status: Some(MessageStatus::Complete),
             continuation_of: None,
+            citations: Vec::new(),
         }
     }
 

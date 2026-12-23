@@ -1118,6 +1118,7 @@ fn derive_pending(st: &mut CoreState, device_id: &str, degraded: bool, now: i64)
                             status: Some(MessageStatus::Complete),
                             continuation_of: None,
                             duration_ms: None,
+                            citations: Vec::new(),
                         }),
                         echo: Some(LocalEcho {
                             state: pending.state,
@@ -1850,6 +1851,7 @@ mod room_tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         }
     }
 

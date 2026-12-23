@@ -505,6 +505,7 @@ impl ChatDocHandle {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         })
     }
 
@@ -550,9 +551,22 @@ impl ChatDocHandle {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         })?;
         self.doc.mark_provider_switched()?;
         Ok(true)
+    }
+
+    pub fn set_message_citations(
+        &self,
+        message_id: &str,
+        citations: &[zeronium_proto::ClaimCitation],
+    ) -> Result<bool, DocError> {
+        let changed = self.doc.set_message_citations(message_id, citations)?;
+        if changed {
+            self.publish_messages();
+        }
+        Ok(changed)
     }
 
     pub fn mark_abandoned_streams(&self, note: &str) -> Result<Vec<(String, i64)>, DocError> {
@@ -606,6 +620,7 @@ impl ChatDocHandle {
             status: Some(MessageStatus::Aborted),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         })?;
         self.doc
             .append_error_part(&id, &format!("{id}-note"), note)?;
@@ -636,6 +651,7 @@ impl ChatDocHandle {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         })?;
         self.doc.append_error_part(
             &id,
@@ -4114,6 +4130,7 @@ mod transfer_progress_tests {
                     status: None,
                     continuation_of: None,
                     duration_ms: None,
+                    citations: Vec::new(),
                 })
                 .unwrap();
         }
@@ -4173,6 +4190,7 @@ mod transfer_progress_tests {
                     status: None,
                     continuation_of: None,
                     duration_ms: None,
+                    citations: Vec::new(),
                 })
                 .unwrap();
         }
@@ -4214,6 +4232,7 @@ mod transfer_progress_tests {
                     status: None,
                     continuation_of: None,
                     duration_ms: None,
+                    citations: Vec::new(),
                 })
                 .unwrap();
         }
@@ -4746,6 +4765,7 @@ mod publication_eviction_tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         })
         .unwrap();
         let delta = doc.export(loro::ExportMode::updates(&vv)).unwrap();
@@ -4791,6 +4811,7 @@ mod publication_eviction_tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         })
         .unwrap();
         let empty = SessionDoc::init("needs-salvage").unwrap();

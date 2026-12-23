@@ -23,6 +23,7 @@ fn main() {
         status: Some(MessageStatus::Complete),
         continuation_of: None,
         duration_ms: None,
+        citations: Vec::new(),
     })
     .expect("push user message");
 

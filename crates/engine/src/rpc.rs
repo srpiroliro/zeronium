@@ -3339,6 +3339,7 @@ impl RpcService for EngineRpc {
                             device_id: self.doc_host.device_id().to_owned(),
                             status: Some(zeronium_doc::MessageStatus::Complete),
                             continuation_of: None,
+                            citations: Vec::new(),
                         })
                         .map_err(|e| RpcError::Failed(e.to_string()))?;
                 }
@@ -6300,6 +6301,7 @@ mod tests {
                 status: None,
                 continuation_of: None,
                 duration_ms: None,
+                citations: Vec::new(),
             })
             .unwrap();
         let held = handle.clone();
@@ -6868,6 +6870,7 @@ mod context_usage_tests {
                     status: Some(zeronium_doc::MessageStatus::Streaming),
                     continuation_of: None,
                     duration_ms: None,
+                    citations: Vec::new(),
                 })
                 .unwrap()
         };
@@ -6984,6 +6987,7 @@ mod context_usage_tests {
             status: Some(zeronium_doc::MessageStatus::Streaming),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         };
         handle.doc().push_message(&entry("local-before")).unwrap();
         source.update_context_usage(Some(10), Some(100)).unwrap();
@@ -7314,6 +7318,7 @@ mod cold_open_tests {
                 status: Some(MessageStatus::Complete),
                 continuation_of: None,
                 duration_ms: None,
+                citations: Vec::new(),
             };
         }
         let mut parts = vec![MessagePart::Reasoning { id: format!("{id}-r"), text: words.text(900) }];
@@ -7340,6 +7345,7 @@ mod cold_open_tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: Some(1_000),
+            citations: Vec::new(),
         }
     }
 

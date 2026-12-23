@@ -275,7 +275,7 @@ impl Drop for TitleAfterFirstOutput {
     }
 }
 
-fn cheapest_model(models: &[Model]) -> Option<String> {
+pub(crate) fn cheapest_model(models: &[Model]) -> Option<String> {
     if models.is_empty() {
         return None;
     }
@@ -298,7 +298,7 @@ fn clean_title(raw: &str) -> String {
         .collect()
 }
 
-async fn collect_text(
+pub(crate) async fn collect_text(
     harness: &dyn zeronium_harness::Harness,
     request: RunRequest,
     execution_lease: Option<Arc<tokio::sync::OwnedRwLockReadGuard<()>>>,

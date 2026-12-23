@@ -3,6 +3,7 @@ pub mod agent_messages;
 pub mod attachment_mentions;
 pub mod chat_context;
 pub mod chat_mentions;
+pub mod citations;
 pub mod delegation;
 pub mod change_request_assessment;
 pub mod device_paths;
@@ -28,6 +29,7 @@ pub mod workspace;
 
 pub use agent::*;
 pub use chat_context::*;
+pub use citations::*;
 pub use delegation::{
     CohortDisposition, CompletionWake, DelegatedInput, DelegatedStatus, DelegatedTask, DelegatedTaskView,
     DelegationBaseline, DelegationMode, DeliveryState, WakeItem, WakeKind, WakeNotice,
