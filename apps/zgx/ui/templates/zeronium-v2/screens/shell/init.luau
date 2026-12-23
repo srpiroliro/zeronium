@@ -487,6 +487,7 @@ return function(): Node
 			}
 		),
 		ds.toast.Host {},
+		ds.CitationCard.Host {},
 		MenuAt.Host {},
 		boundary.screen(boundary.named("shell.boundary.screen.update_watch"), "@app/screens/engine/update", function(update): Node
 			return update.Watch()

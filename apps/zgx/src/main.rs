@@ -7,6 +7,7 @@ mod agents;
 mod appshots;
 mod carried_settings;
 mod chat;
+mod citations;
 mod dev;
 mod dictation;
 mod completion;
@@ -46,6 +47,8 @@ mod transparency;
 mod visuals;
 #[cfg(test)]
 mod audit_shots;
+#[cfg(test)]
+mod citations_tests;
 #[cfg(test)]
 mod menu_tests;
 #[cfg(test)]
@@ -813,6 +816,7 @@ fn serve_with(
     cx.ui.input.set_drag_threshold(6.);
     let platform = selection_platform(cx, &host);
     editor_menu::install(&host, cx.ui.downgrade(), platform.clone());
+    citations::install(&host, cx.ui.downgrade());
     images::install(&host, platform.clone());
     pasted::install(&host, platform.clone());
     favicons::install(&host);

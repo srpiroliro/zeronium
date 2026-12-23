@@ -10,6 +10,7 @@ local shared = require("@app/screens/chat/shared")
 local prefs = require("@app/screens/settings/prefs")
 local ReplyImages = require("@app/screens/chat/reply_images")
 local FileLinks = require("@app/screens/chat/file_links")
+local CitationLinks = require("@app/screens/chat/citation_links")
 local LinkChips = require("@app/screens/chat/link_chips")
 local LinkMenu = require("@app/screens/chat/link_menu")
 local Find = require("@app/screens/chat/find")
@@ -269,6 +270,21 @@ local function Session(id: Id?): Node
 							end
 						end,
 						open_link = open_link,
+						on_open_citation = function(citation: any): boolean
+							return CitationLinks.open(citation, {
+								session_id = which,
+								cwd = function(): string?
+									local s = store.session:peek()
+									return if s then s.cwd else nil
+								end,
+								project = function(): any
+									return route.project:peek()
+								end,
+								route = route,
+								panel = boundary.load("@app/screens/panel"),
+								open_link = open_link,
+							})
+						end,
 						link_chip = LinkChips(function(): any
 							return store.session:peek()
 						end),

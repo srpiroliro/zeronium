@@ -26,6 +26,7 @@ Presets:
   secret      Chat request_secret card (masked fields, link, forever, narrow)
   bots        Bot projects: the panel's bot page (each section, a new bot), New bot project, Settings → Skills
   context     Composer context panel: the ring, the open panel, on-demand/in-context servers, skills, nearly full, loading, failed
+  citations   Claim-to-tool-call citation underlines and hover evidence cards (diff, exec, website quote, PDF document quote)
   all         Every preset above
 
 Options:
@@ -52,7 +53,7 @@ EOF
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
-		devices|question|secret|bots|context|all)
+		devices|question|secret|bots|context|citations|all)
 			PRESETS+=("$1")
 			shift
 			;;
@@ -162,12 +163,22 @@ add_preset() {
 				'context_panel@1000x980|=ctx_card:true|=ctx_answer:"failed"|#ctx-card-shot|~8-failed'
 			)
 			;;
+		citations)
+			SPECS+=(
+				'citations@780x440|!hover_clear|~1-rest'
+				'citations@780x440|!hover_retry|~2-edit-diff'
+				'citations@780x440|!hover_bench|~3-exec-bench'
+				'citations@780x440|!hover_stripe|~4-web-quote'
+				'citations@780x440|!hover_msa|~5-doc-quote'
+			)
+			;;
 		all)
 			add_preset devices
 			add_preset question
 			add_preset secret
 			add_preset bots
 			add_preset context
+			add_preset citations
 			;;
 	esac
 }

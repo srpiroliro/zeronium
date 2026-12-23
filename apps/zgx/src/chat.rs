@@ -6135,7 +6135,8 @@ fn reply_copy_text(entry: &Json) -> String {
 
 fn blocks(entry: &Json) -> Value {
     let parts: Vec<&Json> = entry["parts"].as_array().into_iter().flatten().collect();
-    blocks_of(&parts, entry["status"].as_str() == Some("streaming"))
+    let cites = crate::citations::by_part(entry);
+    blocks_of(&parts, entry["status"].as_str() == Some("streaming"), Some(&cites))
 }
 
 fn delegating_part(part: &Json) -> Option<(zeronium_proto::delegation::DelegatingKind, Vec<zeronium_proto::delegation::Delegating>)> {
@@ -6192,7 +6193,11 @@ fn delegated_block(parts: &mut Vec<&Json>) -> Option<Value> {
     ]))
 }
 
-fn blocks_of(parts: &[&Json], streaming: bool) -> Value {
+fn blocks_of(
+    parts: &[&Json],
+    streaming: bool,
+    citations: Option<&std::collections::HashMap<String, Value>>,
+) -> Value {
     let last_ix = parts.len().saturating_sub(1);
     let mut out: Vec<Value> = Vec::new();
     let mut group: Vec<&Json> = Vec::new();
@@ -6279,11 +6284,18 @@ fn blocks_of(parts: &[&Json], streaming: bool) -> Value {
                 if words.trim().is_empty() {
                     continue;
                 }
-                out.push(Value::record([
-                    ("id", Value::from(part["id"].as_str().unwrap_or_default())),
+                let part_id = part["id"].as_str().unwrap_or_default();
+                let mut fields = vec![
+                    ("id", Value::from(part_id)),
                     ("kind", Value::from("text")),
                     ("text", Value::from(words.as_str())),
-                ]));
+                ];
+                if kind == Some("text")
+                    && let Some(list) = citations.and_then(|map| map.get(part_id))
+                {
+                    fields.push(("citations", list.clone()));
+                }
+                out.push(Value::record(fields));
             }
         }
     }
@@ -6332,13 +6344,14 @@ fn compact_blocks(entry: &Json) -> Option<Value> {
         Some(secs) => format!("Worked for {}", elapsed(secs)),
         None => group_summary(&tools),
     };
+    let cites = crate::citations::by_part(entry);
     let work = Value::record([
         ("id", Value::from("work")),
         ("kind", Value::from("work")),
         ("summary", Value::from(line.as_str())),
         ("live", Value::Bool(streaming)),
         ("tools", Value::List(tools.iter().filter_map(|p| tool(p)).collect::<Vec<_>>().into())),
-        ("blocks", blocks_of(&work_parts, streaming)),
+        ("blocks", blocks_of(&work_parts, streaming, Some(&cites))),
     ]);
     let mut out: Vec<Value> = Vec::new();
     let mut placed = false;
@@ -6379,11 +6392,18 @@ fn compact_blocks(entry: &Json) -> Option<Value> {
         if words.trim().is_empty() {
             continue;
         }
-        out.push(Value::record([
-            ("id", Value::from(part["id"].as_str().unwrap_or_default())),
+        let part_id = part["id"].as_str().unwrap_or_default();
+        let mut fields = vec![
+            ("id", Value::from(part_id)),
             ("kind", Value::from("text")),
             ("text", Value::from(words.as_str())),
-        ]));
+        ];
+        if part["kind"].as_str() == Some("text")
+            && let Some(list) = cites.get(part_id)
+        {
+            fields.push(("citations", list.clone()));
+        }
+        out.push(Value::record(fields));
     }
     out.extend(images_block(&mut pictures));
     Some(Value::List(out.into()))

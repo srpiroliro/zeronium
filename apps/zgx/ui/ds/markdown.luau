@@ -14,6 +14,7 @@ local Math = require("@self/math")
 local Mermaid = require("@self/mermaid")
 local MarkdownFind = require("@self/markdown_find")
 local AttachmentMentions = require("@self/attachment_mentions")
+local CitationCard = require("@self/citation_card")
 local locale = require("@self/locale")
 local look = require("@self/look")
 
@@ -38,6 +39,8 @@ export type Props = {
 	find: Find?,
 	small: boolean?,
 	ink: string?,
+	citations: { CitationCard.Citation }?,
+	on_open_citation: ((c: CitationCard.Citation) -> ())?,
 }
 export type FindAt = { key: string, block: number, k: number }
 export type Find = {
@@ -332,6 +335,8 @@ type Ctx = {
 	find: { q: string, cur: number, n: number }?,
 	small: boolean?,
 	source: (() -> string)?,
+	citations: { CitationCard.Citation }?,
+	on_open_citation: ((c: CitationCard.Citation) -> ())?,
 }
 
 local orders: { [string]: { ReplyPicture.Entry } } = {}
@@ -606,8 +611,284 @@ end
 
 local PENDING_LINK = "zgx:pending-link"
 
+type HitRange = {
+	id: string,
+	start: number,
+	finish: number,
+	sentence_start: number,
+	sentence_end: number,
+	citation: CitationCard.Citation,
+}
+
+local function sentence_bounds(flat: string, s: number, e: number): (number, number)
+	local len = #flat
+	local left = 1
+	local i = s - 1
+	while i >= 1 do
+		local ch = string.sub(flat, i, i)
+		if ch == "\n" then
+			left = i + 1
+			break
+		elseif ch == "." or ch == "!" or ch == "?" then
+			local next_ch = string.sub(flat, i + 1, i + 1)
+			local prev_ch = if i > 1 then string.sub(flat, i - 1, i - 1) else ""
+			if (next_ch == " " or next_ch == "\t" or next_ch == "\n") and not string.match(prev_ch, "%d") then
+				left = i + 2
+				break
+			end
+		end
+		i -= 1
+	end
+	while left < s and string.match(string.sub(flat, left, left), "%s") do
+		left += 1
+	end
+	local right = len
+	local j = e + 1
+	while j <= len do
+		local ch = string.sub(flat, j, j)
+		if ch == "\n" then
+			right = j - 1
+			break
+		elseif ch == "." or ch == "!" or ch == "?" then
+			local next_ch = if j < len then string.sub(flat, j + 1, j + 1) else ""
+			local prev_ch = if j > 1 then string.sub(flat, j - 1, j - 1) else ""
+			if (next_ch == "" or next_ch == " " or next_ch == "\t" or next_ch == "\n") and not string.match(prev_ch, "%d") then
+				right = j
+				break
+			end
+		end
+		j += 1
+	end
+	while right > e and string.match(string.sub(flat, right, right), "%s") do
+		right -= 1
+	end
+	return left - 1, right
+end
+
+local function is_anchor_boundary(flat: string, s: number, e: number): boolean
+	local prev = if s > 1 then string.sub(flat, s - 1, s - 1) else ""
+	local next_c = if e < #flat then string.sub(flat, e + 1, e + 1) else ""
+	local prev_ok = prev == "" or not string.match(prev, "[%w_/]")
+	local next_ok = next_c == "" or not string.match(next_c, "[%w_/]")
+	return prev_ok and next_ok
+end
+
+local function citation_runs(list: { MarkdownRun }, ctx: Ctx?): ({ MarkdownRun }, { HitRange })
+	local cites = if ctx then ctx.citations else nil
+	if not cites or #cites == 0 then
+		return list, {}
+	end
+	local flat_parts: { string } = {}
+	for _, run in list do
+		table.insert(flat_parts, if run.img then MarkdownFind.PICTURE else run.x)
+	end
+	local flat = table.concat(flat_parts)
+	if #flat == 0 then
+		return list, {}
+	end
+
+	local matched: { { s: number, e: number, c: CitationCard.Citation } } = {}
+	for _, c in cites do
+		local anchor = c.anchor
+		if type(anchor) == "string" and #anchor > 0 then
+			local from = 1
+			while from <= #flat do
+				local s, e = string.find(flat, anchor, from, true)
+				if not s or not e then
+					break
+				end
+				local overlaps = false
+				for _, m in matched do
+					if s <= m.e and e >= m.s then
+						overlaps = true
+						break
+					end
+				end
+				if not overlaps and is_anchor_boundary(flat, s, e) then
+					table.insert(matched, { s = s, e = e, c = c })
+					break
+				end
+				from = e + 1
+			end
+		end
+	end
+	if #matched == 0 then
+		return list, {}
+	end
+	table.sort(matched, function(a, b)
+		return a.s < b.s
+	end)
+
+	local hit_ranges: { HitRange } = {}
+	for _, m in matched do
+		local ss, se = sentence_bounds(flat, m.s, m.e)
+		table.insert(hit_ranges, {
+			id = m.c.id,
+			start = m.s - 1,
+			finish = m.e,
+			sentence_start = ss,
+			sentence_end = se,
+			citation = m.c,
+		})
+	end
+
+	local out: { MarkdownRun } = {}
+	local pos = 0
+	local mi = 1
+	for _, run in list do
+		local text = if run.img then MarkdownFind.PICTURE else run.x
+		local r_start = pos + 1
+		local r_end = pos + #text
+		pos = r_end
+		if run.img or #text == 0 then
+			table.insert(out, run)
+			continue
+		end
+		while mi <= #matched and matched[mi].e < r_start do
+			mi += 1
+		end
+		if mi > #matched or matched[mi].s > r_end then
+			table.insert(out, run)
+			continue
+		end
+		local cursor = r_start
+		local k = mi
+		while k <= #matched and matched[k].s <= r_end do
+			local m = matched[k]
+			local seg_s = math.max(m.s, cursor)
+			local seg_e = math.min(m.e, r_end)
+			if seg_s > cursor then
+				local before = table.clone(run)
+				before.x = string.sub(text, cursor - r_start + 1, seg_s - r_start)
+				table.insert(out, before)
+			end
+			if seg_e >= seg_s then
+				local cited = table.clone(run) :: any
+				cited.x = string.sub(text, seg_s - r_start + 1, seg_e - r_start + 1)
+				cited.citation = m.c
+				table.insert(out, cited)
+				cursor = seg_e + 1
+			end
+			if m.e <= r_end then
+				k += 1
+			else
+				break
+			end
+		end
+		if cursor <= r_end then
+			local rest = table.clone(run)
+			rest.x = string.sub(text, cursor - r_start + 1)
+			table.insert(out, rest)
+		end
+	end
+
+	return out, hit_ranges
+end
+
+local CitedParagraph = ui.component(function(props: {
+	rich_props: { [any]: any },
+	hit_ranges: { HitRange },
+	on_open: ((c: CitationCard.Citation) -> ())?,
+}): Node
+	local hit_ranges = props.hit_ranges
+	local by_id: { [string]: CitationCard.Citation } = {}
+	local query_ranges: { any } = {}
+	for _, r in hit_ranges do
+		by_id[r.id] = r.citation
+		table.insert(query_ranges, {
+			id = r.id,
+			start = r.start,
+			finish = r.finish,
+			sentence_start = r.sentence_start,
+			sentence_end = r.sentence_end,
+		})
+	end
+
+	local local_hit = ui.use_state(nil :: any)
+	local last_id: string? = nil
+
+	local function active_here(): any
+		local cur_id = CitationCard.active_id()
+		if not cur_id or not by_id[cur_id] then
+			return nil
+		end
+		local h = local_hit:get()
+		if h and h.id == cur_id then
+			return h
+		end
+		return nil
+	end
+
+	local rich_props = table.clone(props.rich_props)
+	rich_props.on_pointer_move = function(e: any)
+		local ok, hit = pcall(ui.call_sync, "citations.hit_test", {
+			x = e.x,
+			y = e.y,
+			ranges = query_ranges,
+		})
+		if ok and type(hit) == "table" and hit.id and by_id[hit.id] then
+			last_id = hit.id
+			local_hit:set(hit)
+			CitationCard.hover(by_id[hit.id], hit, props.on_open)
+		elseif last_id then
+			local prev = last_id
+			last_id = nil
+			CitationCard.leave(prev)
+		end
+	end
+	rich_props.on_hover = function(inside: boolean)
+		if not inside and last_id then
+			local prev = last_id
+			last_id = nil
+			CitationCard.leave(prev)
+		end
+	end
+
+	local wash_rects = ui.computed(function(): { { x: number, y: number, w: number, h: number } }
+		local h = active_here()
+		if not h then
+			return {}
+		end
+		if type(h.sentence) == "table" and #h.sentence > 0 then
+			return h.sentence
+		end
+		return { { x = 0, y = h.local_y or 0, w = h.node_w or 0, h = h.h or 22 } }
+	end)
+
+	return ui.div {
+		relative = true,
+		w_full = true,
+		min_w = 0,
+		ui.each(wash_rects, function(rect: { x: number, y: number, w: number, h: number }): Node
+			return ui.div {
+				class = "citation-sentence-wash",
+				absolute = true,
+				pointer_events = "none",
+				left = rect.x - 7,
+				top = rect.y - 3,
+				w = rect.w + 14,
+				h = rect.h + 6,
+				rounded = "$radius.lg",
+				bg = "$zeronium.secondary.bg",
+			}
+		end, {
+			absolute = true,
+			top = 0,
+			left = 0,
+			right = 0,
+			bottom = 0,
+			pointer_events = "none",
+			enter = { opacity = { 0, 1 }, duration = 120, ease = "outQuad" },
+			exit = { opacity = { 1, 0 }, duration = 100, ease = "outQuad" },
+		}),
+		ui.rich(rich_props),
+	}
+end)
+
 local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: Ctx?, veil_id: string?): Node
+	local hit_ranges: { HitRange } = {}
 	list = attached_runs(autolinked(list), ctx)
+	list, hit_ranges = citation_runs(list, ctx)
 	local size, line = size_of(ctx)
 	local props: { [any]: any } = {
 		wrap = true,
@@ -755,6 +1036,27 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 			attachment_chip(span, r.x, { kind = "file", icon = "cursor" })
 		elseif chip and chip.skill then
 			invocation_chip(span, "$" .. chip.skill)
+		elseif (r :: any).citation then
+			local c: CitationCard.Citation = (r :: any).citation
+			local is_warn = c.status == "unverified"
+			local is_bad = c.status == "contradicted"
+			span.underline = true
+			span.underline_offset = 3
+			span.underline_thickness = 1.25
+			span.underline_style = if is_warn or is_bad then "dotted" else "solid"
+			span.underline_color = if is_bad
+				then "$danger"
+				elseif is_warn then "$zeronium.tone.warning.ink"
+				else "$text.tertiary"
+			span.hover = { underline = true, color = "$text.primary" }
+			local open_cite = if ctx then ctx.on_open_citation else nil
+			span.on_click = function(): boolean
+				if open_cite then
+					open_cite(c)
+				end
+				CitationCard.dismiss()
+				return true
+			end
 		elseif r.a then
 			span.color = accented_ink(span.color)
 			span.underline = true
@@ -804,6 +1106,13 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 		else
 			emit(span, r.x)
 		end
+	end
+	if #hit_ranges > 0 then
+		return CitedParagraph {
+			rich_props = props,
+			hit_ranges = hit_ranges,
+			on_open = if ctx then ctx.on_open_citation else nil,
+		}
 	end
 	return ui.rich(props)
 end
@@ -1725,8 +2034,8 @@ end
 return function(props: Props): Node
 	local text = props.text
 	local opts: MarkdownOptions = { key = props.key, breaks = props.breaks }
-	local ctx: Ctx? = if props.image or props.open or props.link_menu or props.link_chip or props.attached or props.task or props.pictures or props.small
-		then { image = props.image, image_size = props.image_size, open = props.open, link_menu = props.link_menu, link_chip = props.link_chip, attached = props.attached, task = props.task, tasks = {}, pictures = props.pictures, group = props.group, small = props.small }
+	local ctx: Ctx? = if props.image or props.open or props.link_menu or props.link_chip or props.attached or props.task or props.pictures or props.small or props.citations or props.on_open_citation
+		then { image = props.image, image_size = props.image_size, open = props.open, link_menu = props.link_menu, link_chip = props.link_chip, attached = props.attached, task = props.task, tasks = {}, pictures = props.pictures, group = props.group, small = props.small, citations = props.citations, on_open_citation = props.on_open_citation }
 		else nil
 	if type(text) == "function" then
 		ctx = ctx or { tasks = {} }

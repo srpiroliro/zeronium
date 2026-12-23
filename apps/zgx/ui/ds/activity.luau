@@ -234,6 +234,7 @@ end
 
 local CALLS_OPEN = ui.state("activity_calls_open", {} :: { [string]: boolean })
 local GROUPS_CHOSEN = ui.state("activity_groups_chosen", {} :: { [string]: boolean })
+local REVEAL_REQUEST = ui.state("activity_reveal_request", nil :: { group: string?, tool: string, seq: number }?)
 local call_open_subs: { [string]: { State<boolean> } } = {}
 local group_chosen_subs: { [string]: { State<boolean?> } } = {}
 
@@ -1133,6 +1134,30 @@ return ui.component(function(props: Props): Node
 	end)
 	local count = ui.computed(function(): number
 		return #tools:get()
+	end)
+	local last_reveal_seq = 0
+	ui.effect(function()
+		local req = REVEAL_REQUEST:get()
+		if not req or req.seq == last_reveal_seq then
+			return
+		end
+		last_reveal_seq = req.seq
+		if req.group and key and req.group == key then
+			choose(true)
+			if type(req.tool) == "string" and req.tool ~= "" then
+				set_call_open(req.tool, true)
+			end
+			return
+		end
+		if type(req.tool) == "string" and req.tool ~= "" then
+			for _, t in tools:peek() do
+				if t.id == req.tool or key_of(t) == req.tool then
+					choose(true)
+					set_call_open(key_of(t), true)
+					return
+				end
+			end
+		end
 	end)
 	local last_branch = ui.computed(function(): number
 		local list = tools:get()
