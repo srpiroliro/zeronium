@@ -344,23 +344,23 @@ fn markdown_link_ranges(text: &str, fenced: &[Range<usize>]) -> Vec<(Range<usize
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'[' && (i == 0 || bytes[i - 1] != b'!') {
-            if let Some(close_bracket) = find_unescaped(bytes, i + 1, b']')
-                && close_bracket + 1 < bytes.len()
-                && bytes[close_bracket + 1] == b'('
-                && let Some(close_paren) = find_matching_paren(bytes, close_bracket + 2)
-            {
-                let full = i..(close_paren + 1);
-                if !inside_ranges(fenced, full.start, full.end) {
-                    let label = (i + 1)..close_bracket;
-                    let url = text[(close_bracket + 2)..close_paren].trim().to_owned();
-                    if !label.is_empty() && !url.is_empty() {
-                        out.push((full, label, url));
-                    }
+        if bytes[i] == b'['
+            && (i == 0 || bytes[i - 1] != b'!')
+            && let Some(close_bracket) = find_unescaped(bytes, i + 1, b']')
+            && close_bracket + 1 < bytes.len()
+            && bytes[close_bracket + 1] == b'('
+            && let Some(close_paren) = find_matching_paren(bytes, close_bracket + 2)
+        {
+            let full = i..(close_paren + 1);
+            if !inside_ranges(fenced, full.start, full.end) {
+                let label = (i + 1)..close_bracket;
+                let url = text[(close_bracket + 2)..close_paren].trim().to_owned();
+                if !label.is_empty() && !url.is_empty() {
+                    out.push((full, label, url));
                 }
-                i = close_paren + 1;
-                continue;
             }
+            i = close_paren + 1;
+            continue;
         }
         i += 1;
     }
@@ -444,12 +444,22 @@ fn exec_summary_label(command: &str) -> String {
     clip_utf8(&words.join(" "), 40)
 }
 
+type DiffSnippet = (
+    Vec<CitationLine>,
+    bool,
+    bool,
+    Option<u64>,
+    Option<u64>,
+    Option<u32>,
+    Option<u32>,
+);
+
 fn build_diff_snippet(
     diff: Option<&ToolDiff>,
     call: &ToolCall,
     additions: Option<u64>,
     deletions: Option<u64>,
-) -> (Vec<CitationLine>, bool, bool, Option<u64>, Option<u64>, Option<u32>, Option<u32>) {
+) -> DiffSnippet {
     if let Some(d) = diff {
         let old_lines: Vec<&str> = d.old_text.as_deref().unwrap_or("").lines().collect();
         let new_lines: Vec<&str> = d.new_text.lines().collect();
@@ -596,7 +606,7 @@ fn extract_window_around(
     }
     let (match_line_idx, match_range) = find_line_match(&raw_lines, needle)?;
 
-    let before = if max_lines >= 4 { 1 } else { 1 };
+    let before = 1usize;
     let mut start_idx = match_line_idx.saturating_sub(before);
     let mut end_idx = (start_idx + max_lines).min(raw_lines.len());
     if end_idx - start_idx < max_lines && start_idx > 0 {
@@ -818,6 +828,7 @@ fn extract_title_from_output(output: &str) -> Option<String> {
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 fn citation_for_tool_match(
     part_id: &str,
     text: &str,
