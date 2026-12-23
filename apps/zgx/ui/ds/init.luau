@@ -61,6 +61,7 @@ return {
 	Composer = composer,
 	ComposerHeadline = require("@self/composer_headline"),
 	HoverCard = require("@self/hover_card"),
+	CitationCard = require("@self/citation_card"),
 	context_usage = require("@self/context_usage"),
 	ContextPanel = require("@self/context_panel"),
 	ModelPicker = model_picker,

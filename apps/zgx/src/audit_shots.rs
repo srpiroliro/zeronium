@@ -262,6 +262,7 @@ fn take(shot: &Shot, out: &Path, scale: f32, dark: bool) -> Result<PathBuf, Stri
     })
     .map_err(|e| format!("{}: {e}", shot.name))?;
     let (w, h) = shot.size;
+    crate::citations::install(&app.host, app.ui.downgrade());
     app.ui.scene.borrow_mut().resize(w, h);
     let mut gpu = GpuRenderer::new((w * scale).round() as u32, (h * scale).round() as u32).map_err(|e| format!("GPU: {e:?}"))?;
     gpu.set_scale_factor(scale);

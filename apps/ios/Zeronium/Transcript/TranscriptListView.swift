@@ -709,6 +709,28 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             onOpenChat?(id)
             return
         }
+        if url.scheme == "zeronium-cite" {
+            guard let payload = CitationPayload.decode(from: url) else { return }
+            let sheet = CitationEvidenceSheetController(
+                citation: payload,
+                onOpenChat: { [weak self] chatId in
+                    self?.onOpenChat?(chatId)
+                },
+                onOpenURL: { [weak vc] target in
+                    guard let vc else { return }
+                    let safari = SFSafariViewController(url: target)
+                    safari.preferredControlTintColor = Palette.accent
+                    vc.present(safari, animated: true)
+                }
+            )
+            sheet.modalPresentationStyle = .pageSheet
+            if let pres = sheet.sheetPresentationController {
+                pres.detents = [.medium(), .large()]
+                pres.prefersGrabberVisible = true
+            }
+            vc.present(sheet, animated: true)
+            return
+        }
         if url.scheme == "http" || url.scheme == "https" {
             let safari = SFSafariViewController(url: url)
             safari.preferredControlTintColor = Palette.accent

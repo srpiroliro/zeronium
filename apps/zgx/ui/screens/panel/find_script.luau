@@ -1,4 +1,6 @@
--- Find in page, run in a page by the browser tab's find bar (screens/panel/browser): every match of the words lit with the CSS Highlight API (Safari 17.2+, so Web
+-- Find in page and quote highlighting, run by the browser tab (screens/panel/browser):
+-- lights matches with the CSS Highlight API, supporting both exact single-node matches
+-- and cross-node whitespace-normalized quote matches (for web citations).
 
 return [==[
 (() => {
@@ -11,8 +13,8 @@ return [==[
     ranges = []; current = -1;
   };
   const skip = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'TEXTAREA']);
-  const collect = (query) => {
-    const q = query.toLowerCase(), out = [];
+  const visibleTextNodes = () => {
+    const nodes = [];
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
       acceptNode: (n) => {
         const p = n.parentElement;
@@ -21,7 +23,14 @@ return [==[
       },
     });
     let n;
-    while ((n = walker.nextNode()) && out.length < MOST) {
+    while ((n = walker.nextNode())) nodes.push(n);
+    return nodes;
+  };
+  const collect = (query) => {
+    const q = query.toLowerCase(), out = [];
+    const nodes = visibleTextNodes();
+    for (const n of nodes) {
+      if (out.length >= MOST) break;
       const text = n.data.toLowerCase();
       let i = 0;
       while ((i = text.indexOf(q, i)) !== -1 && out.length < MOST) {
@@ -32,10 +41,46 @@ return [==[
         i += q.length;
       }
     }
+    if (out.length > 0) return out;
+
+    // Cross-node whitespace-normalized quote matching (handles quotes spanning <a>, <code>, <em>, etc.)
+    const normQuery = query.replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').replace(/\s+/g, ' ').trim().toLowerCase();
+    if (normQuery.length < 4) return out;
+    let flat = '';
+    const map = [];
+    let lastSpace = true;
+    for (const n of nodes) {
+      const s = n.data;
+      for (let i = 0; i < s.length; i++) {
+        let ch = s[i];
+        if (ch === '\u2018' || ch === '\u2019') ch = "'";
+        else if (ch === '\u201C' || ch === '\u201D') ch = '"';
+        if (/\s/.test(ch)) {
+          if (!lastSpace) {
+            flat += ' ';
+            map.push({ node: n, offset: i });
+            lastSpace = true;
+          }
+        } else {
+          flat += ch.toLowerCase();
+          map.push({ node: n, offset: i });
+          lastSpace = false;
+        }
+      }
+    }
+    let idx = flat.indexOf(normQuery);
+    if (idx !== -1 && idx + normQuery.length - 1 < map.length) {
+      const start = map[idx];
+      const end = map[idx + normQuery.length - 1];
+      try {
+        const r = new Range();
+        r.setStart(start.node, start.offset);
+        r.setEnd(end.node, Math.min(end.offset + 1, end.node.data.length));
+        out.push(r);
+      } catch (_) {}
+    }
     return out;
   };
-  // The current match paints over the others whatever order the registry
-  // keeps them in (a higher priority is on top), so it reads as current.
   const paint = () => {
     if (!supports) return;
     const all = new Highlight(...ranges);
@@ -63,8 +108,6 @@ return [==[
       if (!style) {
         const t = theme || {};
         style = document.createElement('style');
-        // Every match a light wash of the accent; the current one the accent
-        // itself with its ink, underlined too, so it stands out on any page.
         style.textContent = `::highlight(zeronium-find){background:${t.wash || 'rgba(146,119,176,.28)'};color:inherit}` +
           `::highlight(zeronium-find-current){background:${t.accent || '#9277b0'};color:${t.ink || '#fff'};text-decoration:underline}`;
         document.documentElement.appendChild(style);

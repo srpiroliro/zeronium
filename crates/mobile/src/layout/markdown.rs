@@ -15,6 +15,8 @@ pub(crate) struct Ctx<'a> {
     /// Lay code out in one colour, skipping the syntax highlighter: for the
     /// code block a streaming reply is still writing.
     pub plain_code: bool,
+    /// Verified claim citations for the text part currently being laid out.
+    pub citations: Vec<zeronium_proto::ClaimCitation>,
 }
 
 #[derive(Default)]
@@ -267,6 +269,156 @@ fn size_lh(kind: TextKind) -> (f32, f32) {
     }
 }
 
+fn base64url_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        }
+    }
+    out
+}
+
+fn encode_citation_url(c: &zeronium_proto::ClaimCitation) -> Option<String> {
+    let json = serde_json::to_vec(c).ok()?;
+    Some(format!("zeronium-cite:{}", base64url_encode(&json)))
+}
+
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn is_anchor_boundary(text: &str, start: usize, end: usize) -> bool {
+    let bytes = text.as_bytes();
+    let left_ok = if start == 0 {
+        true
+    } else {
+        !(is_word_byte(bytes[start - 1]) && is_word_byte(bytes[start]))
+    };
+    let right_ok = if end >= bytes.len() {
+        true
+    } else {
+        !(is_word_byte(bytes[end - 1]) && is_word_byte(bytes[end]))
+    };
+    left_ok && right_ok
+}
+
+fn split_runs_for_citations(
+    runs: &[InlineRun],
+    citations: &[zeronium_proto::ClaimCitation],
+) -> Vec<(InlineRun, Option<String>)> {
+    if citations.is_empty() {
+        return runs.iter().cloned().map(|r| (r, None)).collect();
+    }
+    let mut flat = String::new();
+    for run in runs {
+        if run.style.task.is_some() {
+            continue;
+        }
+        if let Some(img) = &run.style.image {
+            flat.push_str(if img.alt.is_empty() { "image" } else { &img.alt });
+        } else {
+            flat.push_str(&run.text);
+        }
+    }
+    if flat.is_empty() {
+        return runs.iter().cloned().map(|r| (r, None)).collect();
+    }
+
+    let mut matched: Vec<(usize, usize, String)> = Vec::new();
+    for c in citations {
+        if c.anchor.is_empty() {
+            continue;
+        }
+        let Some(url) = encode_citation_url(c) else { continue };
+        let mut from = 0usize;
+        while from < flat.len() {
+            let Some(rel) = flat[from..].find(&c.anchor) else { break };
+            let s = from + rel;
+            let e = s + c.anchor.len();
+            let overlaps = matched.iter().any(|(ms, me, _)| s < *me && e > *ms);
+            if !overlaps && is_anchor_boundary(&flat, s, e) {
+                matched.push((s, e, url));
+                break;
+            }
+            from = e;
+        }
+    }
+    if matched.is_empty() {
+        return runs.iter().cloned().map(|r| (r, None)).collect();
+    }
+    matched.sort_by_key(|(s, _, _)| *s);
+
+    let mut out = Vec::with_capacity(runs.len() + matched.len() * 2);
+    let mut pos = 0usize;
+    let mut mi = 0usize;
+    for run in runs {
+        if run.style.task.is_some() {
+            out.push((run.clone(), None));
+            continue;
+        }
+        if let Some(img) = &run.style.image {
+            let len = if img.alt.is_empty() { "image".len() } else { img.alt.len() };
+            pos += len;
+            out.push((run.clone(), None));
+            continue;
+        }
+        let r_start = pos;
+        let r_end = pos + run.text.len();
+        pos = r_end;
+        if run.text.is_empty() || run.style.link.is_some() || run.style.math {
+            out.push((run.clone(), None));
+            continue;
+        }
+        while mi < matched.len() && matched[mi].1 <= r_start {
+            mi += 1;
+        }
+        if mi >= matched.len() || matched[mi].0 >= r_end {
+            out.push((run.clone(), None));
+            continue;
+        }
+        let mut cursor = r_start;
+        let mut k = mi;
+        while k < matched.len() && matched[k].0 < r_end {
+            let (ms, me, ref url) = matched[k];
+            let seg_s = ms.max(cursor);
+            let seg_e = me.min(r_end);
+            if seg_s > cursor {
+                let mut before = run.clone();
+                before.text = run.text[(cursor - r_start)..(seg_s - r_start)].to_owned();
+                out.push((before, None));
+            }
+            if seg_e > seg_s {
+                let mut cited = run.clone();
+                cited.text = run.text[(seg_s - r_start)..(seg_e - r_start)].to_owned();
+                out.push((cited, Some(url.clone())));
+                cursor = seg_e;
+            }
+            if me <= r_end {
+                k += 1;
+            } else {
+                break;
+            }
+        }
+        if cursor < r_end {
+            let mut rest = run.clone();
+            rest.text = run.text[(cursor - r_start)..].to_owned();
+            out.push((rest, None));
+        }
+    }
+    out
+}
+
 pub(crate) fn prepare_runs(ctx: &mut Ctx, runs: &[InlineRun], kind: TextKind, muted: bool) -> PText {
     let (size, lh) = size_lh(kind);
     let heading = matches!(kind, TextKind::Heading(_) | TextKind::TableHeader);
@@ -279,22 +431,24 @@ pub(crate) fn prepare_runs(ctx: &mut Ctx, runs: &[InlineRun], kind: TextKind, mu
     let math_pad = ctx.typo.px(1.5);
     let math_size = ctx.math.size(ctx.typo.px(size));
 
+    let cited_runs = split_runs_for_citations(runs, &ctx.citations);
     let mut text = String::new();
-    let mut spans = Vec::with_capacity(runs.len());
-    let mut paints = Vec::with_capacity(runs.len());
+    let mut spans = Vec::with_capacity(cited_runs.len());
+    let mut paints = Vec::with_capacity(cited_runs.len());
     let mut links: Vec<String> = Vec::new();
     let mut math = Vec::new();
-    for run in runs {
+    for (run, cite_url) in &cited_runs {
         let s = &run.style;
         if s.task.is_some() {
             continue;
         }
+        let is_citation = cite_url.is_some() && s.link.is_none() && s.image.is_none();
         let (content, link) = match &s.image {
             Some(img) => (
                 if img.alt.is_empty() { "image".to_owned() } else { img.alt.clone() },
                 Some(img.link.clone().unwrap_or_else(|| img.source.clone())),
             ),
-            None => (run.text.clone(), s.link.clone()),
+            None => (run.text.clone(), s.link.clone().or_else(|| cite_url.clone())),
         };
         if content.is_empty() {
             continue;
@@ -311,7 +465,13 @@ pub(crate) fn prepare_runs(ctx: &mut Ctx, runs: &[InlineRun], kind: TextKind, mu
         let style = if chip {
             code
         } else {
-            let weight = if s.bold { Weight::Semibold.max(base_weight) } else if link.is_some() { Weight::Medium.max(base_weight) } else { base_weight };
+            let weight = if s.bold {
+                Weight::Semibold.max(base_weight)
+            } else if link.is_some() && !is_citation {
+                Weight::Medium.max(base_weight)
+            } else {
+                base_weight
+            };
             ctx.typo.style(Family::Sans, weight, s.italic, size)
         };
         let start = text.len();
@@ -347,7 +507,7 @@ pub(crate) fn prepare_runs(ctx: &mut Ctx, runs: &[InlineRun], kind: TextKind, mu
             }
         };
         spans.push(span);
-        let color = if link.is_some() {
+        let color = if link.is_some() && !is_citation {
             ColorRole::Link
         } else if chip {
             ColorRole::InlineCodeText
@@ -356,9 +516,16 @@ pub(crate) fn prepare_runs(ctx: &mut Ctx, runs: &[InlineRun], kind: TextKind, mu
         } else {
             ColorRole::Text
         };
+        let decoration = if s.strikethrough {
+            Decoration::Strikethrough
+        } else if is_citation {
+            Decoration::Underline
+        } else {
+            Decoration::None
+        };
         paints.push(SpanPaint {
             color,
-            decoration: if s.strikethrough { Decoration::Strikethrough } else { Decoration::None },
+            decoration,
             link,
             chip,
         });

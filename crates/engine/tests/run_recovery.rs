@@ -350,6 +350,7 @@ fn manufacture_crash(
         status: Some(status),
         continuation_of: None,
         duration_ms: None,
+        citations: Vec::new(),
     };
     doc.push_message(&entry(
         "msg-user-1",

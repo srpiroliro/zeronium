@@ -90,7 +90,13 @@ final class RowView: UIView {
         linkElements = d.links.map { l in
             let e = UIAccessibilityElement(accessibilityContainer: self)
             let url = URL(string: l.url)
-            e.accessibilityLabel = url?.scheme == "zeronium-chat" ? "Open chat" : url?.host() ?? l.url
+            if url?.scheme == "zeronium-chat" {
+                e.accessibilityLabel = "Open chat"
+            } else if url?.scheme == "zeronium-cite" {
+                e.accessibilityLabel = "View source"
+            } else {
+                e.accessibilityLabel = url?.host() ?? l.url
+            }
             e.accessibilityValue = l.url
             e.accessibilityTraits = .link
             e.accessibilityIdentifier = "transcript-link"

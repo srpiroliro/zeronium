@@ -18,6 +18,7 @@ local SelectionMenu = require("@self/selection_menu")
 local Rail = require("@self/rail")
 local motion = require("@self/motion")
 local locale = require("@self/locale")
+local CitationCard = require("@self/citation_card")
 
 export type Tool = Activity.Tool
 export type Message = {
@@ -77,6 +78,7 @@ export type Props = {
 	link_chip: ((target: string) -> { file: boolean?, skill: string? }?)?,
 	find: TranscriptFind?,
 	on_open_subagent: ((sub: { ref: string, title: string?, status: string? }) -> ())?,
+	on_open_citation: ((citation: any, message: Message) -> boolean?)?,
 }
 export type Anchor = { id: string, dy: number }
 export type TranscriptFind = {
@@ -99,6 +101,7 @@ export type Block = {
 	blocks: { Block }?,
 	what: ("subagents" | "chats" | "message")?,
 	tasks: { Handed }?,
+	citations: { any }?,
 }
 export type Handed = { title: string?, chat: string?, agent: Mark.Name?, pending: boolean?, failed: boolean? }
 
@@ -156,6 +159,27 @@ local LANE = 32
 local LANE_TOP = 8
 
 local COPIED = ui.state("transcript_copied", {} :: { [string]: boolean })
+local ACTIVITY_REVEAL = ui.state("activity_reveal_request", nil :: { group: string?, tool: string, seq: number }?)
+local activity_reveal_seq = 0
+
+local function reveal_tool_call(tool_id: string?)
+	if type(tool_id) ~= "string" or tool_id == "" then
+		return
+	end
+	activity_reveal_seq += 1
+	ACTIVITY_REVEAL:set({ tool = tool_id, seq = activity_reveal_seq })
+end
+
+local function citations_sig(list: { any }?): string
+	if type(list) ~= "table" or #list == 0 then
+		return ""
+	end
+	local ids = table.create(#list)
+	for i, c in list do
+		ids[i] = tostring(c.id or i)
+	end
+	return table.concat(ids, ",")
+end
 
 local function strip(m: Message, row: State<Message>, hovered: () -> boolean): Node
 	local mine = m.role == "user"
@@ -587,6 +611,7 @@ type View = {
 	open_subagent: ((sub: any) -> ())?,
 	chat_of: ((id: string) -> { title: string, mark: Mark.Name?, status: string?, detail: string? }?)?,
 	open_chat: ((chat: string, title: string) -> ())?,
+	open_citation: ((citation: any, message: Message) -> ())?,
 	find: ((key: string) -> any)?,
 }
 
@@ -774,31 +799,44 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 			return brow:get().text or ""
 		end
 		local streaming = now().streaming == true
-		return Markdown {
-			text = words,
-			key = if streaming then `reply:{m.id}:{b.id}` else nil,
-			veil = streaming,
-			veil_seed = ui.now() - opened_at < 300,
-			track = track(m.id),
-			window = if view
-				then {
-					key = `{m.id}:{b.id}`,
-					view = view.view,
-					offset = view.offset,
-					live = function(): boolean
-						return now().streaming == true
-					end,
-					at_end = view.at_end,
-					row = view.row,
-				}
-				else nil,
-			pictures = if view then view.pictures else nil,
-			open = if view then view.open else nil,
-			link_menu = if view then view.link_menu else nil,
-			link_chip = if view then view.link_chip else nil,
-			find = if view and view.find then view.find(`{m.id}:{b.id}`) else nil,
-			group = `reply:{m.id}`,
-		}
+		local open_cite = if view and view.open_citation
+			then function(c: any)
+				(view.open_citation :: any)(c, m)
+			end
+			else function(c: any)
+				reveal_tool_call(c.toolId)
+			end
+		return ui.presence(function(): string
+			return citations_sig(brow:get().citations)
+		end, function(): Node
+			return Markdown {
+				text = words,
+				key = if streaming then `reply:{m.id}:{b.id}` else nil,
+				veil = streaming,
+				veil_seed = ui.now() - opened_at < 300,
+				track = track(m.id),
+				window = if view
+					then {
+						key = `{m.id}:{b.id}`,
+						view = view.view,
+						offset = view.offset,
+						live = function(): boolean
+							return now().streaming == true
+						end,
+						at_end = view.at_end,
+						row = view.row,
+					}
+					else nil,
+				pictures = if view then view.pictures else nil,
+				open = if view then view.open else nil,
+				link_menu = if view then view.link_menu else nil,
+				link_chip = if view then view.link_chip else nil,
+				find = if view and view.find then view.find(`{m.id}:{b.id}`) else nil,
+				citations = brow:peek().citations,
+				on_open_citation = open_cite,
+				group = `reply:{m.id}`,
+			}
+		end, { w_full = true, min_w = 0 })
 	end
 	local function key(b: Block): string
 		return b.id
@@ -1801,6 +1839,7 @@ local function Transcript(props: Props): Node
 	local function wheeled(): boolean?
 		wheeled_at = ui.now()
 		waiting = nil
+		CitationCard.dismiss()
 		if gliding:peek() then
 			glides += 1
 			freeze_at = nil
@@ -2248,7 +2287,12 @@ local function Transcript(props: Props): Node
 						strip(m, state, hovered),
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
-					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for }),
+					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, open_citation = function(c: any, msg: Message)
+						local handled = if props.on_open_citation then props.on_open_citation(c, msg) else false
+						if not handled then
+							reveal_tool_call(c.toolId)
+						end
+					end, find = find_for }),
 			},
 		}
 	end

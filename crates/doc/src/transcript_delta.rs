@@ -1328,12 +1328,18 @@ fn feed_entry(entry: &SessionMessageEntry, h: &mut Fnv) -> Result<(), FnvSerErro
         status,
         continuation_of,
         duration_ms,
+        citations,
     } = entry;
     let len = 5
+        + usize::from(!citations.is_empty())
         + usize::from(continuation_of.is_some())
         + usize::from(duration_ms.is_some())
         + usize::from(status.is_some());
     h.write_object_header(len);
+    if !citations.is_empty() {
+        h.write_key("citations");
+        citations.serialize(FnvSerializer { sink: h })?;
+    }
     if let Some(continuation_of) = continuation_of {
         h.write_key("continuationOf");
         h.write_str(continuation_of);
@@ -1632,6 +1638,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         }
     }
 
@@ -1980,6 +1987,7 @@ mod context_update_tests {
             status: Some(crate::MessageStatus::Streaming),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         };
         let baseline = TranscriptBaseline::capture(&[entry.clone()]);
         assert!(baseline.covers(&entry));
@@ -2118,6 +2126,7 @@ mod context_update_tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         };
         let held: Vec<_> = (0..30).map(|i| entry(&format!("e{i}"), "done")).collect();
         let known: Vec<(String, u64)> = held.iter().map(|e| (e.id.clone(), entry_sum_of(e))).collect();
@@ -2414,6 +2423,7 @@ mod context_update_tests {
                 },
                 continuation_of: (ix % 2 == 0).then(|| "root-0".into()),
                 duration_ms: (ix % 3 == 0).then_some(12_345),
+                citations: Vec::new(),
             };
             assert_exact(&format!("part-{ix}"), &e);
         }
@@ -2427,6 +2437,7 @@ mod context_update_tests {
             status: Some(MessageStatus::Complete),
             continuation_of: Some("root".into()),
             duration_ms: Some(9876),
+            citations: Vec::new(),
         };
         assert_exact("combined", &combined);
     }

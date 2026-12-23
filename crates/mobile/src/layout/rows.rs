@@ -162,6 +162,7 @@ struct PartState {
     parser: IncrementalParser,
     source_len: usize,
     source_hash: Option<u64>,
+    citations_hash: u64,
     streaming: bool,
     blocks: Vec<BlockRow>,
 }
@@ -396,6 +397,18 @@ impl RowBuilder {
     fn entry_sig(&self, entry: &SessionMessageEntry, gaps: u64, workspace: Option<&WorkspaceIndex<'_>>) -> (u64, bool) {
         if entry.role != MessageRole::User {
             let mut h = None::<std::collections::hash_map::DefaultHasher>;
+            if !entry.citations.is_empty() {
+                let h = h.get_or_insert_with(|| {
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    gaps.hash(&mut h);
+                    h
+                });
+                entry.citations.len().hash(h);
+                for c in &entry.citations {
+                    c.id.hash(h);
+                    c.part_id.hash(h);
+                }
+            }
             for part in &entry.parts {
                 let MessagePart::Tool { call, chats, .. } = part else { continue };
                 if zeronium_proto::delegation::delegating(call).is_some() {
@@ -557,7 +570,54 @@ impl RowBuilder {
                         MessagePart::Text { id, text } => {
                             let pkey = format!("{}#{}", entry.id, id);
                             let part_streaming = streaming && pi + 1 == nparts;
-                            let blocks = self.text_blocks(ctx, &entry.id, &pkey, text, part_streaming);
+                            let part_cites: Vec<zeronium_proto::ClaimCitation> = if !entry.citations.is_empty() {
+                                entry
+                                    .citations
+                                    .iter()
+                                    .filter(|c| c.part_id.is_empty() || c.part_id == *id)
+                                    .cloned()
+                                    .collect()
+                            } else if !part_streaming {
+                                let evidence: Vec<zeronium_proto::ToolEvidence<'_>> = entry
+                                    .parts
+                                    .iter()
+                                    .filter_map(|p| match p {
+                                        MessagePart::Tool {
+                                            id: tid,
+                                            call,
+                                            output,
+                                            diff,
+                                            diff_stats,
+                                            exit_code,
+                                            is_error,
+                                            ..
+                                        } => {
+                                            let additions = diff_stats.as_ref().map(|s| s.iter().map(|d| d.additions).sum());
+                                            let deletions = diff_stats.as_ref().map(|s| s.iter().map(|d| d.deletions).sum());
+                                            Some(zeronium_proto::ToolEvidence {
+                                                id: tid,
+                                                call,
+                                                output: output.as_deref(),
+                                                diff: diff.as_ref(),
+                                                additions,
+                                                deletions,
+                                                is_error: *is_error,
+                                                exit_code: *exit_code,
+                                                duration_ms: None,
+                                            })
+                                        }
+                                        _ => None,
+                                    })
+                                    .collect();
+                                if evidence.is_empty() {
+                                    Vec::new()
+                                } else {
+                                    zeronium_proto::ground_text_part(id, text, &evidence)
+                                }
+                            } else {
+                                Vec::new()
+                            };
+                            let blocks = self.text_blocks(ctx, &entry.id, &pkey, text, part_streaming, &part_cites);
                             live_parts.push(pkey);
                             for (bi, core) in blocks.into_iter().enumerate() {
                                 let heading = matches!(core.content, Content::Block(PBlock::Heading(_)));
@@ -620,16 +680,34 @@ impl RowBuilder {
     /// writing is shown without syntax colours (highlighting the whole
     /// block again on every delta is quadratic in its length); it gets its
     /// colours once the block is no longer the one being written.
-    fn text_blocks(&mut self, ctx: &mut Ctx, entry_id: &str, pkey: &str, text: &str, streaming: bool) -> Vec<Arc<RowCore>> {
+    fn text_blocks(
+        &mut self,
+        ctx: &mut Ctx,
+        entry_id: &str,
+        pkey: &str,
+        text: &str,
+        streaming: bool,
+        citations: &[zeronium_proto::ClaimCitation],
+    ) -> Vec<Arc<RowCore>> {
+        let mut ch = std::collections::hash_map::DefaultHasher::new();
+        citations.len().hash(&mut ch);
+        for c in citations {
+            c.id.hash(&mut ch);
+            c.anchor.hash(&mut ch);
+        }
+        let citations_hash = ch.finish();
         let state = self.parts.entry(pkey.to_owned()).or_insert_with(|| PartState {
             parser: IncrementalParser::new(),
             source_len: usize::MAX,
             source_hash: None,
+            citations_hash: 0,
             streaming,
             blocks: Vec::new(),
         });
         let same_len = state.source_len == text.len();
+        let same_cites = state.citations_hash == citations_hash;
         if same_len
+            && same_cites
             && state.streaming == streaming
             && let Some(prev_hash) = state.source_hash
             && quick_hash(text) == prev_hash
@@ -644,20 +722,26 @@ impl RowBuilder {
         state.parser.set_text(text);
         state.source_len = text.len();
         state.source_hash = next_hash;
+        state.citations_hash = citations_hash;
         state.streaming = streaming;
         let tree = if streaming { state.parser.display_tree() } else { state.parser.tree().clone() };
         let count = tree.blocks.len();
         let mut next = Vec::with_capacity(count);
         let mut cores = Vec::with_capacity(count);
         let entry_arc: Arc<str> = Arc::from(entry_id);
+        let prev_citations = std::mem::replace(&mut ctx.citations, citations.to_vec());
         for (bi, block) in tree.blocks.iter().enumerate() {
             let copy = text.get(block.range.clone()).unwrap_or("").trim_end();
             let plain = streaming && bi + 1 == count && matches!(block.block, Block::CodeBlock { .. });
-            let reuse = state
-                .blocks
-                .get(bi)
-                .filter(|b| (Arc::ptr_eq(&b.block, block) || b.block.block == block.block) && b.core.copy_text == copy && b.plain == plain)
-                .map(|b| b.core.clone());
+            let reuse = if same_cites {
+                state
+                    .blocks
+                    .get(bi)
+                    .filter(|b| (Arc::ptr_eq(&b.block, block) || b.block.block == block.block) && b.core.copy_text == copy && b.plain == plain)
+                    .map(|b| b.core.clone())
+            } else {
+                None
+            };
             let core = reuse.unwrap_or_else(|| {
                 let id = format!("{pkey}.{bi}");
                 ctx.math_area = 0.0;
@@ -676,6 +760,7 @@ impl RowBuilder {
             cores.push(core.clone());
             next.push(BlockRow { block: block.clone(), core, plain });
         }
+        ctx.citations = prev_citations;
         state.blocks = next;
         cores
     }

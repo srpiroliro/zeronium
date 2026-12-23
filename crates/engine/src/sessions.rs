@@ -471,6 +471,7 @@ struct Inner {
     fresh_start_notices: Mutex<std::collections::HashSet<String>>,
     legacy_mcp_notice_sent: Mutex<std::collections::HashSet<String>>,
     titles: OnceLock<crate::titles::TitleGenerator>,
+    citations: OnceLock<crate::citations::CitationAttributor>,
     generated_images: OnceLock<(crate::uploads::Uploads, std::path::PathBuf)>,
     scratch_root: OnceLock<std::path::PathBuf>,
     secret_files: OnceLock<Arc<crate::secret_requests::SecretFiles>>,
@@ -667,6 +668,7 @@ impl SessionsEngine {
                 fresh_start_notices: Mutex::new(std::collections::HashSet::new()),
                 legacy_mcp_notice_sent: Mutex::new(std::collections::HashSet::new()),
                 titles: OnceLock::new(),
+                citations: OnceLock::new(),
                 generated_images: OnceLock::new(),
                 scratch_root: OnceLock::new(),
                 secret_files: OnceLock::new(),
@@ -912,6 +914,10 @@ impl SessionsEngine {
 
     pub fn set_titles(&self, titles: crate::titles::TitleGenerator) {
         let _ = self.inner.titles.set(titles);
+    }
+
+    pub fn set_citations(&self, citations: crate::citations::CitationAttributor) {
+        let _ = self.inner.citations.set(citations);
     }
 
     pub fn follow_chat_deletions(&self, mut chats: watch::Receiver<Vec<zeronium_proto::Chat>>) {
@@ -5146,6 +5152,7 @@ impl SubagentSink {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         };
         if let Err(err) = self.doc.push_message(&entry) {
             tracing::warn!(doc = %self.doc_id, error = %err, "subagent steer write failed");
@@ -6322,6 +6329,7 @@ async fn drive_run(
     }
     let doc_ref: &SessionDoc = &doc;
     let mut folded: Vec<MessagePart> = Vec::new();
+    let mut turn_evidence = crate::citations::TurnEvidenceCollector::new();
     let mut seen_tools: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut open_tools: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut closed_tools: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -7760,6 +7768,7 @@ async fn drive_run(
             }
             _ => {}
         }
+        turn_evidence.observe(&event);
         match &event {
             AgentEvent::ToolCall { id, .. }
                 if id != zeronium_proto::LIVE_PLAN_TOOL_ID && !closed_tools.contains(id) =>
@@ -8267,6 +8276,25 @@ async fn drive_run(
                         tracing::warn!(chat = %chat_id, error = %err, "final segment finish failed");
                     }
                 }
+                let deterministic = turn_evidence.ground_folded(&folded);
+                if !deterministic.is_empty()
+                    && let Err(err) = doc_ref.set_message_citations(&entry_id, &deterministic)
+                {
+                    tracing::debug!(chat = %chat_id, error = %err, "deterministic citation write failed");
+                }
+                if *status == DoneStatus::Completed
+                    && let Some(attributor) = inner.citations.get()
+                    && let Some(job) = turn_evidence.snapshot_for_attribution(&folded)
+                    && let Some(handle) = inner.doc_host().and_then(|host| host.open(&chat_id).ok())
+                {
+                    attributor.maybe_attribute(
+                        handle,
+                        entry_id.clone(),
+                        harness_id,
+                        job,
+                        deterministic,
+                    );
+                }
                 inner.note_message(&chat_id, &folded_text(&folded));
             }
             if !open_tools.is_empty() {
@@ -8365,6 +8393,7 @@ async fn drive_run(
             .then(|| entry_id.clone());
             if stays_alive {
                 folded.clear();
+                turn_evidence.clear();
                 dirty = false;
                 entry_id = new_id();
                 segment_started = now_ms();
@@ -8663,6 +8692,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         })
         .unwrap();
         let current = format!("Current {skill}\nKeep **Markdown**");
@@ -8704,6 +8734,7 @@ mod tests {
                 status: None,
                 continuation_of: None,
                 duration_ms: None,
+                citations: Vec::new(),
             })
             .unwrap();
         }
@@ -9772,6 +9803,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         };
         let entries = vec![
             entry("u1", MessageRole::User, "first"),
@@ -10659,6 +10691,7 @@ mod tests {
                 status: Some(MessageStatus::Complete),
                 duration_ms: None,
                 continuation_of: None,
+                citations: Vec::new(),
             })
             .unwrap();
 
@@ -10975,6 +11008,7 @@ mod tests {
             status: Some(zeronium_doc::MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         };
         let legacy_entry = tool_entry(
             "m1",
@@ -11049,6 +11083,7 @@ mod tests {
             status: Some(zeronium_doc::MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         };
         journal
             .append_with_execution_key(
@@ -11203,6 +11238,7 @@ mod tests {
             status: Some(zeronium_doc::MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         };
         let prompt = format_history_prompt(&[entry], "next", "intro").unwrap();
         assert!(!prompt.contains("PRIVATE_ARG"), "{prompt}");
@@ -11543,6 +11579,7 @@ mod tests {
             status: Some(zeronium_doc::MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         };
         assert!(!history_used_legacy_zeronium_mcp(
             &[normalized_entry],

@@ -59,6 +59,7 @@ type BrowserModule = {
 	icon: (tab: state.Tab) -> string?,
 	has_keyboard: (tab: state.Tab) -> boolean,
 	open_find: (tab: state.Tab) -> (),
+	highlight_quote: ((tab_id: string, url: string?, quote: string) -> ())?,
 	close: (tab: state.Tab) -> (),
 	Browser: (props: { key: string, tab: string, project: any?, session: any?, open_url: ((url: string) -> ())? }) -> Node,
 }
@@ -346,7 +347,7 @@ function M.open_file(session: any, path: string, project: any?, at: any?)
 	end
 end
 
-function M.open_url(session: any, url: string?, project: any?, page: any?): boolean
+function M.open_url(session: any, url: string?, project: any?, page: any?, opts: { quote: string? }?): boolean
 	local k = state.key(session, project, page)
 	if not k then
 		return false
@@ -359,10 +360,15 @@ function M.open_url(session: any, url: string?, project: any?, page: any?): bool
 			end
 		end
 	end
+	local tab_id: string
 	if found then
 		state.activate(k, found)
+		tab_id = found
 	else
-		state.open(k, "browser", { url = url })
+		tab_id = state.open(k, "browser", { url = url })
+	end
+	if opts and type(opts.quote) == "string" and opts.quote ~= "" and Browser and Browser.highlight_quote then
+		Browser.highlight_quote(tab_id, url, opts.quote)
 	end
 	local set_files = (if shell_view then shell_view.set_files else nil) :: ((boolean) -> ())?
 	if set_files then

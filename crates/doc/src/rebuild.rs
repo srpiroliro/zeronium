@@ -278,6 +278,7 @@ mod tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         }
     }
 
@@ -410,6 +411,7 @@ mod tests {
                 status: Some(MessageStatus::Complete),
                 continuation_of: None,
                 duration_ms: None,
+                citations: Vec::new(),
             })
             .unwrap();
         let rebuilt = rebuild_thin_doc(&source).unwrap();
@@ -469,6 +471,7 @@ mod tests {
                 status: Some(MessageStatus::Complete),
                 duration_ms: None,
                 continuation_of: None,
+                citations: Vec::new(),
             })
             .unwrap();
         let rebuilt = rebuild_thin_doc(&source).unwrap();
@@ -545,6 +548,7 @@ mod tests {
                 status: Some(MessageStatus::Complete),
                 duration_ms: None,
                 continuation_of: None,
+                citations: Vec::new(),
             })
             .unwrap();
 
@@ -678,6 +682,7 @@ mod tests {
                 status: Some(MessageStatus::Complete),
                 duration_ms: None,
                 continuation_of: None,
+                citations: Vec::new(),
             })
             .unwrap();
 

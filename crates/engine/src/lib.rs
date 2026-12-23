@@ -34,6 +34,7 @@ mod change_request_store;
 pub mod change_requests;
 mod chat_context;
 mod chat_persistence;
+pub mod citations;
 pub mod commands;
 pub mod commit_credit;
 pub mod delegation;
@@ -104,6 +105,7 @@ pub use source_control::{
 pub use spaces::SpacesSync;
 pub use terminals::Terminals;
 pub use titles::TitleGenerator;
+pub use citations::CitationAttributor;
 pub use uploads::{AttachmentChunk, Uploads};
 pub use workspace_files::WorkspaceFiles;
 pub use workspace_host::{WORKSPACE_DOC_ID, WorkspaceHost, WorkspaceHostConfig};
@@ -404,6 +406,7 @@ impl EngineCore {
             registry.clone(),
             repos.clone(),
         ));
+        sessions.set_citations(CitationAttributor::new(registry.clone()));
         let diff_sync = CheckoutDiffSync::start(repos.clone(), workspace.clone(), &device_id);
         let turn_diff = diff_sync.clone();
         sessions.set_turn_listener(Arc::new(move |chat_id, cwd| {

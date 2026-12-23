@@ -40,6 +40,8 @@ pub struct SessionMessageEntry {
     pub continuation_of: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub citations: Vec<zeronium_proto::ClaimCitation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -1406,6 +1408,35 @@ impl SessionDoc {
         Ok(false)
     }
 
+    pub fn set_message_citations(
+        &self,
+        message_id: &str,
+        citations: &[zeronium_proto::ClaimCitation],
+    ) -> Result<bool, DocError> {
+        let messages = self.doc.get_list("messages");
+        for i in (0..messages.len()).rev() {
+            if let Some(loro::ValueOrContainer::Container(loro::Container::Map(map))) =
+                messages.get(i)
+            {
+                let id_matches = matches!(
+                    map.get("id"),
+                    Some(loro::ValueOrContainer::Value(LoroValue::String(s))) if s.as_str() == message_id
+                );
+                if id_matches {
+                    if citations.is_empty() {
+                        map.insert("citations", LoroValue::Null)?;
+                    } else {
+                        let json = serde_json::to_value(citations)?;
+                        map.insert("citations", loro_value_from_json(&json))?;
+                    }
+                    self.commit();
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     pub fn append_error_part(
         &self,
         message_id: &str,
@@ -1901,6 +1932,10 @@ fn write_entry_scalar_fields(map: &LoroMap, entry: &SessionMessageEntry) -> Resu
     if let Some(duration_ms) = entry.duration_ms {
         map.insert("durationMs", duration_ms)?;
     }
+    if !entry.citations.is_empty() {
+        let json = serde_json::to_value(&entry.citations)?;
+        map.insert("citations", loro_value_from_json(&json))?;
+    }
     Ok(())
 }
 
@@ -2185,6 +2220,7 @@ pub fn decode_entry_map_cached(
     let mut status: Option<MessageStatus> = None;
     let mut continuation_of: Option<String> = None;
     let mut duration_ms: Option<i64> = None;
+    let mut citations: Vec<zeronium_proto::ClaimCitation> = Vec::new();
     let mut parts_cid: Option<loro::ContainerID> = None;
 
     for (k, v) in fields.iter() {
@@ -2230,6 +2266,11 @@ pub fn decode_entry_map_cached(
                 LoroValue::I64(n) => duration_ms = Some(*n),
                 _ => return None,
             },
+            "citations" => {
+                citations = loro_opt_json(v)?
+                    .and_then(|j| serde_json::from_value(j).ok())
+                    .unwrap_or_default();
+            }
             "parts" => match v {
                 LoroValue::Null => parts_cid = None,
                 LoroValue::Container(cid) => parts_cid = Some(cid.clone()),
@@ -2304,6 +2345,7 @@ pub fn decode_entry_map_cached(
         + id.len()
         + device_id.len()
         + continuation_of.as_ref().map_or(0, String::len)
+        + citations.len() * 192
         + parts_bytes;
     Some((
         SessionMessageEntry {
@@ -2315,6 +2357,7 @@ pub fn decode_entry_map_cached(
             status,
             continuation_of,
             duration_ms,
+            citations,
         },
         size,
     ))
@@ -2336,6 +2379,8 @@ fn entry_from_json(v: serde_json::Value) -> Result<SessionMessageEntry, DocError
         continuation_of: Option<String>,
         #[serde(default)]
         duration_ms: Option<i64>,
+        #[serde(default)]
+        citations: Vec<zeronium_proto::ClaimCitation>,
     }
     // Deserialize from a borrow: `v` is only needed again to salvage a
     // malformed entry, and cloning it first copied every streaming entry
@@ -2350,6 +2395,7 @@ fn entry_from_json(v: serde_json::Value) -> Result<SessionMessageEntry, DocError
             status: raw.status,
             continuation_of: raw.continuation_of,
             duration_ms: raw.duration_ms,
+            citations: raw.citations,
         }),
         Err(strict_err) => salvage_entry(v, strict_err),
     }
@@ -2405,6 +2451,10 @@ fn salvage_entry(
             .and_then(|s| serde_json::from_value(s.clone()).ok()),
         continuation_of: str_field("continuationOf"),
         duration_ms: obj.get("durationMs").and_then(|x| x.as_i64()),
+        citations: obj
+            .get("citations")
+            .and_then(|c| serde_json::from_value(c.clone()).ok())
+            .unwrap_or_default(),
     })
 }
 
@@ -2544,6 +2594,7 @@ pub fn join_continuation_entries(entries: Vec<SessionMessageEntry>) -> Vec<Sessi
             Some(root_id) => {
                 if let Some(&at) = root_index.get(root_id) {
                     out[at].parts.extend(entry.parts);
+                    out[at].citations.extend(entry.citations);
                     if entry.duration_ms.is_some() {
                         out[at].duration_ms = entry.duration_ms;
                     }
@@ -2589,6 +2640,7 @@ impl<'a> SegmentWriter<'a> {
                 status: Some(MessageStatus::Streaming),
                 continuation_of: None,
                 duration_ms: None,
+                citations: Vec::new(),
             },
         )?;
         map.insert_container("parts", LoroList::new())?;
@@ -3202,6 +3254,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         };
         for i in 0..200 {
             doc.push_message(&entry(&format!("row-{i}"))).unwrap();
@@ -3264,6 +3317,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         };
         let b = Arc::new(SessionDoc::init("b").unwrap());
         for i in 0..5 {
@@ -3309,6 +3363,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         };
         let shared: Arc<OnceLock<Arc<SessionDoc>>> = Arc::default();
         let update: Arc<Mutex<Option<Vec<u8>>>> = Arc::default();
@@ -3377,6 +3432,7 @@ mod tests {
             status: None,
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         };
         let a = SessionDoc::init("moves").unwrap();
         for i in 0..20 {
@@ -3489,6 +3545,7 @@ mod tests {
             status: None,
             continuation_of: continuation_of.map(Into::into),
             duration_ms: None,
+            citations: Vec::new(),
         };
         for i in 0..50 {
             doc.push_message(&entry(&format!("row-{i}"), None)).unwrap();
@@ -3570,6 +3627,7 @@ mod tests {
             device_id: "dev".into(),
             status: Some(MessageStatus::Complete),
             continuation_of: None,
+            citations: Vec::new(),
         })
         .unwrap();
         let entries = doc.read_entries().unwrap();
@@ -3614,6 +3672,7 @@ mod tests {
             device_id: "dev".into(),
             status: Some(MessageStatus::Complete),
             continuation_of: None,
+            citations: Vec::new(),
         })
         .unwrap();
         doc.mark_provider_switched().unwrap();
@@ -3640,6 +3699,7 @@ mod tests {
                 status: Some(MessageStatus::Complete),
                 continuation_of: (segment > 0).then(|| "segment-0".into()),
                 duration_ms: None,
+                citations: Vec::new(),
             })
             .unwrap();
         }
@@ -3677,6 +3737,7 @@ mod tests {
                 status: Some(MessageStatus::Complete),
                 continuation_of: continuation_of.map(Into::into),
                 duration_ms: None,
+                citations: Vec::new(),
             })
             .unwrap();
         };
@@ -3789,6 +3850,7 @@ mod tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         }
     }
 
@@ -4051,6 +4113,7 @@ mod tests {
             status: Some(MessageStatus::Aborted),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         })
         .unwrap();
         let picked = vec![zeronium_proto::UserInputAnswer {
@@ -4093,6 +4156,7 @@ mod tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         })
         .unwrap();
         assert_eq!(doc.read_entries().unwrap()[0].parts[0], answered);
@@ -4523,6 +4587,7 @@ mod tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         })
         .unwrap();
         let entries = doc.read_entries().unwrap();
@@ -4792,6 +4857,7 @@ mod context_usage_tests {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         };
 
         // Peer A builds history; Peer B syncs early (will become lagging); Peer C starts empty.

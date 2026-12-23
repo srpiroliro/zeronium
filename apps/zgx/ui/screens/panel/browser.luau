@@ -44,6 +44,8 @@ local focused_once = ui.state("panel_browser_focused", {} :: { [string]: boolean
 local webs: { [string]: any } = {}
 local nonces = ui.state("panel_browser_nonces", {} :: { [string]: number })
 local last_chips = ui.state("panel_browser_last_chip", {} :: { [string]: string })
+local pending_quotes = ui.state("panel_browser_pending_quote", {} :: { [string]: { url: string?, quote: string, seq: number } })
+local pending_quote_seq = 0
 local FIND_FIELD, FIND_TALLY = 360, 96
 local MOST_PICKS = 24
 
@@ -171,6 +173,14 @@ function M.open_find(tab: Tab)
 	find_focus:add(1)
 end
 
+function M.highlight_quote(tab_id: string, url: string?, quote: string)
+	if type(tab_id) ~= "string" or tab_id == "" or type(quote) ~= "string" or quote == "" then
+		return
+	end
+	pending_quote_seq += 1
+	pending_quotes:set_key(tab_id, { url = url, quote = quote, seq = pending_quote_seq })
+end
+
 function M.open_settings(page: string?)
 	pcall(function()
 		local route: any = (require :: any)("@app/screens/shell/route")
@@ -205,6 +215,7 @@ function M.close(tab: Tab)
 	last_chips:set_key(tab.id, nil)
 	session_picks:set_key(tab.id, nil)
 	marked:set_key(tab.id, nil)
+	pending_quotes:set_key(tab.id, nil)
 end
 
 local function read(v: any): any
@@ -967,6 +978,25 @@ Page = ui.component(function(props: Props): Node
 			took(value)
 		end)
 	end
+	local applied_quote_seq = 0
+	local function apply_pending_quote()
+		local req = pending_quotes:peek()[id]
+		if not req or req.seq == applied_quote_seq then
+			return
+		end
+		if not has_page(web) or web.loading then
+			return
+		end
+		applied_quote_seq = req.seq
+		pending_quotes:set_key(id, nil)
+		search(req.quote)
+	end
+	ui.effect(function()
+		local req = pending_quotes:get()[id]
+		if req and req.seq ~= applied_quote_seq then
+			apply_pending_quote()
+		end
+	end)
 	local function step(by: number)
 		if not has_page(web) or found:peek().count == 0 then
 			return
@@ -1370,6 +1400,7 @@ Page = ui.component(function(props: Props): Node
 				if type(e) == "table" and e.kind == "finished" then
 					restore_marks()
 					find_icon()
+					apply_pending_quote()
 				end
 			end,
 			on_download = function(d: any)
