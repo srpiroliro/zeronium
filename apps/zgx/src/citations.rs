@@ -56,25 +56,7 @@ pub fn install(host: &ScriptHost, ui: WeakUi) {
             let Some(rect) = matched else {
                 continue;
             };
-            let s_start = item
-                .field("sentence_start")
-                .and_then(Value::as_f64)
-                .map(|n| (n as usize).min(text_len))
-                .unwrap_or(0);
-            let s_end = item
-                .field("sentence_end")
-                .and_then(Value::as_f64)
-                .map(|n| (n as usize).min(text_len))
-                .unwrap_or(text_len);
-            let sentence_rects: Vec<Value> = if s_start < s_end {
-                shaped
-                    .selection(s_start..s_end)
-                    .into_iter()
-                    .map(rect_value)
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            let quote_rects: Vec<Value> = span_rects.iter().copied().map(rect_value).collect();
             return Value::record([
                 ("id", Value::from(id.as_str())),
                 ("x", Value::Num((bounds.x + rect.x) as f64)),
@@ -87,7 +69,7 @@ pub fn install(host: &ScriptHost, ui: WeakUi) {
                 ("node_y", Value::Num(bounds.y as f64)),
                 ("node_w", Value::Num(bounds.width as f64)),
                 ("node_h", Value::Num(bounds.height as f64)),
-                ("sentence", Value::List(sentence_rects.into())),
+                ("rects", Value::List(quote_rects.into())),
             ]);
         }
         Value::Nil

@@ -615,55 +615,8 @@ type HitRange = {
 	id: string,
 	start: number,
 	finish: number,
-	sentence_start: number,
-	sentence_end: number,
 	citation: CitationCard.Citation,
 }
-
-local function sentence_bounds(flat: string, s: number, e: number): (number, number)
-	local len = #flat
-	local left = 1
-	local i = s - 1
-	while i >= 1 do
-		local ch = string.sub(flat, i, i)
-		if ch == "\n" then
-			left = i + 1
-			break
-		elseif ch == "." or ch == "!" or ch == "?" then
-			local next_ch = string.sub(flat, i + 1, i + 1)
-			local prev_ch = if i > 1 then string.sub(flat, i - 1, i - 1) else ""
-			if (next_ch == " " or next_ch == "\t" or next_ch == "\n") and not string.match(prev_ch, "%d") then
-				left = i + 2
-				break
-			end
-		end
-		i -= 1
-	end
-	while left < s and string.match(string.sub(flat, left, left), "%s") do
-		left += 1
-	end
-	local right = len
-	local j = e + 1
-	while j <= len do
-		local ch = string.sub(flat, j, j)
-		if ch == "\n" then
-			right = j - 1
-			break
-		elseif ch == "." or ch == "!" or ch == "?" then
-			local next_ch = if j < len then string.sub(flat, j + 1, j + 1) else ""
-			local prev_ch = if j > 1 then string.sub(flat, j - 1, j - 1) else ""
-			if (next_ch == "" or next_ch == " " or next_ch == "\t" or next_ch == "\n") and not string.match(prev_ch, "%d") then
-				right = j
-				break
-			end
-		end
-		j += 1
-	end
-	while right > e and string.match(string.sub(flat, right, right), "%s") do
-		right -= 1
-	end
-	return left - 1, right
-end
 
 local function is_anchor_boundary(flat: string, s: number, e: number): boolean
 	local prev = if s > 1 then string.sub(flat, s - 1, s - 1) else ""
@@ -721,13 +674,10 @@ local function citation_runs(list: { MarkdownRun }, ctx: Ctx?): ({ MarkdownRun }
 
 	local hit_ranges: { HitRange } = {}
 	for _, m in matched do
-		local ss, se = sentence_bounds(flat, m.s, m.e)
 		table.insert(hit_ranges, {
 			id = m.c.id,
 			start = m.s - 1,
 			finish = m.e,
-			sentence_start = ss,
-			sentence_end = se,
 			citation = m.c,
 		})
 	end
@@ -799,8 +749,6 @@ local CitedParagraph = ui.component(function(props: {
 			id = r.id,
 			start = r.start,
 			finish = r.finish,
-			sentence_start = r.sentence_start,
-			sentence_end = r.sentence_end,
 		})
 	end
 
@@ -849,10 +797,10 @@ local CitedParagraph = ui.component(function(props: {
 		if not h then
 			return {}
 		end
-		if type(h.sentence) == "table" and #h.sentence > 0 then
-			return h.sentence
+		if type(h.rects) == "table" and #h.rects > 0 then
+			return h.rects
 		end
-		return { { x = 0, y = h.local_y or 0, w = h.node_w or 0, h = h.h or 22 } }
+		return { { x = h.local_x or 0, y = h.local_y or 0, w = h.w or 0, h = h.h or 22 } }
 	end)
 
 	return ui.div {
@@ -861,14 +809,14 @@ local CitedParagraph = ui.component(function(props: {
 		min_w = 0,
 		ui.each(wash_rects, function(rect: { x: number, y: number, w: number, h: number }): Node
 			return ui.div {
-				class = "citation-sentence-wash",
+				class = "citation-quote-wash",
 				absolute = true,
 				pointer_events = "none",
-				left = rect.x - 7,
-				top = rect.y - 3,
-				w = rect.w + 14,
-				h = rect.h + 6,
-				rounded = "$radius.lg",
+				left = rect.x - 4,
+				top = rect.y - 2,
+				w = rect.w + 8,
+				h = rect.h + 4,
+				rounded = "$radius.md",
 				bg = "$zeronium.secondary.bg",
 			}
 		end, {

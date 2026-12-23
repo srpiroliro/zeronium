@@ -110,7 +110,7 @@ fn citations_hover_and_switch_smoothly() {
     let (mut app, _gpu) = mount_fixture(760.0, 480.0, true);
     assert!(app.error().is_none(), "fixture error: {:?}", app.error());
 
-    let (rx, ry, _) = find_anchor_center(&app.ui.scene.borrow(), "retry.ts")
+    let (rx, ry, r_rect) = find_anchor_center(&app.ui.scene.borrow(), "retry.ts")
         .expect("find retry.ts anchor");
     let (bx, by, _) = find_anchor_center(&app.ui.scene.borrow(), "18ms")
         .expect("find 18ms anchor");
@@ -119,9 +119,16 @@ fn citations_hover_and_switch_smoothly() {
     let (mx, my, _) = find_anchor_center(&app.ui.scene.borrow(), "30-day written notice")
         .expect("find 30-day written notice anchor");
 
-    // 1. Hover retry.ts -> Edit diff card
+    // 1. Hover retry.ts -> Edit diff card + highlight ONLY the hovered quote (not the whole sentence)
     pointer_move(&mut app, rx, ry);
     app.frames(18);
+    let wash_bounds = app.bounds(".citation-quote-wash");
+    assert!(
+        (wash_bounds.width - (r_rect.width + 8.0)).abs() < 4.0,
+        "highlight wash should match only the hovered quote ({:.1}px), got {:.1}px",
+        r_rect.width + 8.0,
+        wash_bounds.width
+    );
     let texts = card_texts(&mut app);
     assert!(
         texts.iter().any(|t| t.contains("Edited retry.ts")),
