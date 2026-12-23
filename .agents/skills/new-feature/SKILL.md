@@ -65,7 +65,7 @@ The current checkout, on its current branch, linked worktree or not. Never creat
   - Split commits → one `NF commit` per part, each with its own files.
 - Never `git add -A`/`.`/`-u` or `git commit -a`: they sweep up others' changes.
 - `NF commit` prints the branch's commits and the checks. Use them for the report.
-- Never push. Only exception: `AGENTS.md` §6 TestFlight releases.
+- Never push. Only exceptions: post-merge GitHub releases (§6) and `AGENTS.md` §6 TestFlight releases.
 
 ## 5. Report
 
@@ -99,6 +99,10 @@ Only on an explicit yes.
 - `git -C <checkout of base> merge --no-ff -m "merge: <branch> into <base>" <branch>` (`git worktree list` finds the checkout).
 - The target may hold others' uncommitted changes. Git refuses a merge that would overwrite them → stop, report.
 - Conflict → `git -C <checkout> merge --abort`. On your branch: `git merge -m "merge: <base> into <branch>" <base>`, resolve, `git commit --no-edit`, retry.
+- Merged a new feature (or any user-facing desktop, engine, or CLI change) into `main` → cut and push a GitHub release from the clean, up-to-date `main` checkout: `scripts/dev/zrelease <x.y.z> --push`. This is a standing instruction; don't ask again after merge approval. Skip for docs-only, test-only, CI, or skill/tooling changes that don't alter what ships.
+  - Pick `<x.y.z>` as you see fit each time from the current `[workspace.package]` version in `Cargo.toml` and what is shipping since the last `v*` tag: bump patch (`x.y.(z+1)`) for fixes, small improvements, or focused incremental features; bump minor (`x.(y+1).0`) for major features or large multi-feature milestones; bump major only when explicitly asked.
+  - Ensure `main` is up to date with `origin/main` first. If the change also ships in the iOS app (`AGENTS.md` §6), run `zrelease <x.y.z> --push` first so `main` gets bumped and pushed once, then ship TestFlight from that exact tip.
+  - Report the version, tag, commit SHA, and release workflow URL (`https://github.com/srpiroliro/zeronium/actions/workflows/release.yml`). If `main` has others' uncommitted changes or `zrelease` fails, report why; never skip silently.
 - Change ships in the iOS app → `AGENTS.md` §6.
 - Keep the branch unless told to delete it.
 

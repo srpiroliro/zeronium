@@ -139,6 +139,15 @@ class NfTest(unittest.TestCase):
         self.git("switch", "-q", "-c", "zeronium/some-long-auto-branch-name-here")
         self.assertIn("git branch -m <type>/some-long-auto-branch-name", self.ok())
 
+    def test_release_check_only_for_shipped_code(self):
+        self.ok()
+        self.write("docs/notes.md", "doc\n")
+        out = self.ok("commit", "-m", "docs: add notes", "docs/notes.md")
+        self.assertNotIn("zrelease", out)
+        self.write("apps/zgx/ui/screen.luau", "return {}\n")
+        out = self.ok("commit", "-m", "feat: add screen", "apps/zgx/ui/screen.luau")
+        self.assertIn("scripts/dev/zrelease <x.y.z> --push after merge", out)
+
 
 if __name__ == "__main__":
     unittest.main()
