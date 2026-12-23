@@ -107,19 +107,22 @@ fn card_texts(app: &mut TestApp) -> Vec<String> {
 
 #[test]
 fn citations_hover_and_switch_smoothly() {
-    let (mut app, _gpu) = mount_fixture(760.0, 480.0, true);
+    let (mut app, _gpu) = mount_fixture(780.0, 520.0, true);
     assert!(app.error().is_none(), "fixture error: {:?}", app.error());
 
     let (rx, ry, r_rect) = find_anchor_center(&app.ui.scene.borrow(), "retry.ts")
         .expect("find retry.ts anchor");
-    let (bx, by, _) = find_anchor_center(&app.ui.scene.borrow(), "18ms")
+    let (bx, by, b_rect) = find_anchor_center(&app.ui.scene.borrow(), "18ms")
         .expect("find 18ms anchor");
-    let (sx, sy, _) = find_anchor_center(&app.ui.scene.borrow(), "100 req/s")
+    let (sx, sy, s_rect) = find_anchor_center(&app.ui.scene.borrow(), "100 req/s")
         .expect("find 100 req/s anchor");
-    let (mx, my, _) = find_anchor_center(&app.ui.scene.borrow(), "30-day written notice")
+    let (mx, my, m_rect) = find_anchor_center(&app.ui.scene.borrow(), "30-day written notice")
         .expect("find 30-day written notice anchor");
+    let p2_bounds = app.bounds("citations-prose-2");
+    let p3_bounds = app.bounds("citations-prose-3");
 
-    // 1. Hover retry.ts -> Edit diff card + highlight ONLY the hovered quote (not the whole sentence)
+    // 1. Hover retry.ts -> Edit diff card directly underneath retry.ts, floating OVER paragraph 2,
+    //    highlighting ONLY the hovered quote (not the whole sentence)
     pointer_move(&mut app, rx, ry);
     app.frames(18);
     let wash_bounds = app.bounds(".citation-quote-wash");
@@ -128,6 +131,17 @@ fn citations_hover_and_switch_smoothly() {
         "highlight wash should match only the hovered quote ({:.1}px), got {:.1}px",
         r_rect.width + 8.0,
         wash_bounds.width
+    );
+    let card_bounds = app.bounds("citation-evidence-card");
+    let expected_top = r_rect.y + r_rect.height + 8.0;
+    assert!(
+        (card_bounds.y - expected_top).abs() < 6.0,
+        "card should appear directly under retry.ts (~{expected_top:.1}), got {:.1}",
+        card_bounds.y
+    );
+    assert!(
+        card_bounds.y < p2_bounds.y + p2_bounds.height && card_bounds.y + card_bounds.height > p2_bounds.y,
+        "card should float over paragraph 2 below it (card={card_bounds:?}, p2={p2_bounds:?})"
     );
     let texts = card_texts(&mut app);
     assert!(
@@ -139,9 +153,28 @@ fn citations_hover_and_switch_smoothly() {
         "expected +3/-2 stats in card, got {texts:?}"
     );
 
-    // 2. Move to 18ms -> Exec benchmark card
+    // Move away -> card closes cleanly, revealing lower paragraphs
+    pointer_move(&mut app, 12.0, 12.0);
+    app.frames(25);
+    assert!(
+        !app.shown("citation-evidence-card"),
+        "card must close after user stops hovering retry.ts"
+    );
+
+    // 2. Hover 18ms in paragraph 2 -> Exec benchmark card directly underneath 18ms, floating OVER paragraph 3
     pointer_move(&mut app, bx, by);
     app.frames(18);
+    let card_bounds = app.bounds("citation-evidence-card");
+    let expected_top = b_rect.y + b_rect.height + 8.0;
+    assert!(
+        (card_bounds.y - expected_top).abs() < 6.0,
+        "card should appear directly under 18ms (~{expected_top:.1}), got {:.1}",
+        card_bounds.y
+    );
+    assert!(
+        card_bounds.y < p3_bounds.y + p3_bounds.height && card_bounds.y + card_bounds.height > p3_bounds.y,
+        "card should float over paragraph 3 below it (card={card_bounds:?}, p3={p3_bounds:?})"
+    );
     let texts = card_texts(&mut app);
     assert!(
         texts.iter().any(|t| t.contains("node scripts/bench.mjs --load")),
@@ -152,9 +185,21 @@ fn citations_hover_and_switch_smoothly() {
         "expected Benchmark load latency footer, got {texts:?}"
     );
 
-    // 3. Move to 100 req/s -> Website quote card
+    // Move away -> closes
+    pointer_move(&mut app, 12.0, 12.0);
+    app.frames(25);
+    assert!(!app.shown("citation-evidence-card"));
+
+    // 3. Hover 100 req/s in paragraph 3 -> Website quote card right under 100 req/s
     pointer_move(&mut app, sx, sy);
     app.frames(18);
+    let card_bounds = app.bounds("citation-evidence-card");
+    let expected_top = s_rect.y + s_rect.height + 8.0;
+    assert!(
+        (card_bounds.y - expected_top).abs() < 6.0,
+        "card should appear directly under 100 req/s (~{expected_top:.1}), got {:.1} (card={card_bounds:?}, s_rect={s_rect:?})",
+        card_bounds.y
+    );
     let texts = card_texts(&mut app);
     assert!(
         texts.iter().any(|t| t.contains("docs.stripe.com")),
@@ -165,9 +210,33 @@ fn citations_hover_and_switch_smoothly() {
         "expected Stripe quote body, got {texts:?}"
     );
 
-    // 4. Move to 30-day written notice -> PDF document quote card
+    // 4. Glide across to 30-day written notice -> large 12-line PDF excerpt sits strictly
+    //    BELOW the hovered quote (never overlapping it!), stays height-capped and inside viewport
     pointer_move(&mut app, mx, my);
     app.frames(18);
+    let card_bounds = app.bounds("citation-evidence-card");
+    let expected_top = m_rect.y + m_rect.height + 8.0;
+    assert!(
+        (card_bounds.y - expected_top).abs() < 6.0,
+        "large PDF card should appear directly under 30-day written notice (~{expected_top:.1}), got {:.1}",
+        card_bounds.y
+    );
+    assert!(
+        card_bounds.y >= m_rect.y + m_rect.height,
+        "card must never overlap the hovered quote (card.y={:.1}, quote_bottom={:.1})",
+        card_bounds.y,
+        m_rect.y + m_rect.height
+    );
+    assert!(
+        card_bounds.height <= 310.0,
+        "large document excerpt must be height-capped and scrollable, got {:.1}px",
+        card_bounds.height
+    );
+    assert!(
+        card_bounds.y + card_bounds.height <= 520.0,
+        "card must stay inside viewport, got bottom {:.1}",
+        card_bounds.y + card_bounds.height
+    );
     let texts = card_texts(&mut app);
     assert!(
         texts.iter().any(|t| t.contains("Read msa-2026.pdf")),
@@ -178,19 +247,32 @@ fn citations_hover_and_switch_smoothly() {
         "expected p. 12 meta, got {texts:?}"
     );
 
-    // 5. Click 18ms -> opens citation & expands Activity group
+    // Moving cursor down into the card keeps it open (so the user can read/scroll big text),
+    // and leaving the card dismisses it cleanly.
+    pointer_move(
+        &mut app,
+        card_bounds.x + card_bounds.width * 0.5,
+        card_bounds.y + card_bounds.height * 0.5,
+    );
+    app.frames(25);
+    assert!(
+        app.shown("citation-evidence-card"),
+        "card should remain open while pointer is inside it"
+    );
+
+    // 5. Move away -> closes cleanly
+    pointer_move(&mut app, 12.0, 12.0);
+    app.frames(25);
+    assert!(
+        !app.shown("citation-evidence-card"),
+        "expected card to dismiss after leaving card"
+    );
+
+    // 6. Click 18ms -> expands Activity group
     pointer_move(&mut app, bx, by);
     app.frames(4);
     pointer_click(&mut app, bx, by);
     app.frames(10);
-
-    // 6. Move away -> card fades out cleanly after grace window
-    pointer_move(&mut app, 12.0, 12.0);
-    app.frames(30);
-    assert!(
-        !app.shown("citation-evidence-card"),
-        "expected card to dismiss after leaving claim"
-    );
     assert!(app.error().is_none(), "script error after interaction: {:?}", app.error());
 }
 
@@ -321,7 +403,7 @@ fn record_citations_demo_video() {
     std::fs::create_dir_all(&out_dir).expect("mkdir out_dir");
 
     let ffmpeg = std::env::var("FFMPEG_BIN").unwrap_or_else(|_| "ffmpeg".into());
-    let (w, h, scale) = (780.0f32, 440.0f32, 2.0f32);
+    let (w, h, scale) = (780.0f32, 520.0f32, 2.0f32);
     let (pw, ph) = ((w * scale).round() as u32, (h * scale).round() as u32);
     let (mut app, mut gpu) = mount_fixture(w, h, true);
     assert!(app.error().is_none(), "fixture error: {:?}", app.error());
@@ -333,35 +415,41 @@ fn record_citations_demo_video() {
     let p_msa = find_anchor_center(&app.ui.scene.borrow(), "30-day written notice").expect("30-day written notice");
 
     let start_pos = (48.0f32, 34.0f32);
-    let end_pos = (690.0f32, 224.0f32);
+    let clear_right = (728.0f32, p_queue.1 - 12.0);
+    let clear_mid = (728.0f32, p_bench.1 - 10.0);
+    let end_pos = start_pos;
 
-    // Choreography at 60 fps: (from, to, frames, keyframe_name_at_end)
+    // Choreography at 60 fps showing:
+    // - Card floats directly under hovered quote, OVER lower paragraphs
+    // - Smooth horizontal glide between quotes on the same line
+    // - Leaving closes the card to reveal content below
+    // - Big 12-line PDF quote caps height cleanly inside scrollable container
     let segments: Vec<((f32, f32), (f32, f32), usize, Option<&str>)> = vec![
-        // Brief rest on clean underlined transcript
-        (start_pos, start_pos, 28, Some("frame-01-rest")),
-        // Glide smoothly onto retry.ts
-        (start_pos, (p_retry.0, p_retry.1), 32, None),
-        // Hold to read Edit diff card for retry.ts
-        ((p_retry.0, p_retry.1), (p_retry.0, p_retry.1), 102, Some("frame-02-retry")),
-        // Glide right across sentence 1 onto queue.ts
-        ((p_retry.0, p_retry.1), (p_queue.0, p_queue.1), 34, None),
-        // Hold to read Edit diff card for queue.ts
-        ((p_queue.0, p_queue.1), (p_queue.0, p_queue.1), 84, Some("frame-03-queue")),
-        // Glide diagonally down onto 18ms (sentence wash shifts to line 2!)
-        ((p_queue.0, p_queue.1), (p_bench.0, p_bench.1), 36, None),
-        // Hold to read Exec benchmark card
-        ((p_bench.0, p_bench.1), (p_bench.0, p_bench.1), 105, Some("frame-04-bench")),
-        // Glide down-left onto 100 req/s (Website quote card!)
-        ((p_bench.0, p_bench.1), (p_stripe.0, p_stripe.1), 38, None),
-        // Hold to read Stripe documentation quote
-        ((p_stripe.0, p_stripe.1), (p_stripe.0, p_stripe.1), 114, Some("frame-05-stripe")),
-        // Glide right onto 30-day written notice (PDF document quote card!)
-        ((p_stripe.0, p_stripe.1), (p_msa.0, p_msa.1), 36, None),
-        // Hold to read MSA PDF quote
-        ((p_msa.0, p_msa.1), (p_msa.0, p_msa.1), 114, Some("frame-06-msa")),
-        // Glide off to margin and let card fade out cleanly
-        ((p_msa.0, p_msa.1), end_pos, 32, None),
-        (end_pos, end_pos, 42, Some("frame-07-dismissed")),
+        (start_pos, start_pos, 24, Some("frame-01-rest")),
+        // Hover retry.ts (card pops directly under retry.ts, OVER paragraph 2)
+        (start_pos, (p_retry.0, p_retry.1), 28, None),
+        ((p_retry.0, p_retry.1), (p_retry.0, p_retry.1), 96, Some("frame-02-retry")),
+        // Glide horizontally to queue.ts -> card glides right to sit under queue.ts
+        ((p_retry.0, p_retry.1), (p_queue.0, p_queue.1), 30, None),
+        ((p_queue.0, p_queue.1), (p_queue.0, p_queue.1), 72, Some("frame-03-queue")),
+        // Move off quote -> card closes, revealing paragraphs below
+        ((p_queue.0, p_queue.1), clear_right, 22, None),
+        (clear_right, clear_right, 22, None),
+        // Hover 18ms in paragraph 2 -> card pops right under 18ms, OVER paragraph 3
+        (clear_right, (p_bench.0, p_bench.1), 28, None),
+        ((p_bench.0, p_bench.1), (p_bench.0, p_bench.1), 96, Some("frame-04-bench")),
+        // Move off -> closes cleanly
+        ((p_bench.0, p_bench.1), clear_mid, 22, None),
+        (clear_mid, clear_mid, 22, None),
+        // Hover 100 req/s in paragraph 3 -> Website quote card right under 100 req/s
+        (clear_mid, (p_stripe.0, p_stripe.1), 28, None),
+        ((p_stripe.0, p_stripe.1), (p_stripe.0, p_stripe.1), 96, Some("frame-05-stripe")),
+        // Glide right to 30-day written notice -> large scrollable PDF excerpt directly below
+        ((p_stripe.0, p_stripe.1), (p_msa.0, p_msa.1), 30, None),
+        ((p_msa.0, p_msa.1), (p_msa.0, p_msa.1), 102, Some("frame-06-msa")),
+        // Move off -> fades out cleanly
+        ((p_msa.0, p_msa.1), end_pos, 24, None),
+        (end_pos, end_pos, 32, Some("frame-07-dismissed")),
     ];
 
     let mp4_path = out_dir.join("citations-demo.mp4");

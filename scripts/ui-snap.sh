@@ -165,11 +165,11 @@ add_preset() {
 			;;
 		citations)
 			SPECS+=(
-				'citations@780x440|!hover_clear|~1-rest'
-				'citations@780x440|!hover_retry|~2-edit-diff'
-				'citations@780x440|!hover_bench|~3-exec-bench'
-				'citations@780x440|!hover_stripe|~4-web-quote'
-				'citations@780x440|!hover_msa|~5-doc-quote'
+				'citations@780x520|!hover_clear|~1-rest'
+				'citations@780x520|!hover_retry|~2-edit-diff'
+				'citations@780x520|!hover_bench|~3-exec-bench'
+				'citations@780x520|!hover_stripe|~4-web-quote'
+				'citations@780x520|!hover_msa|~5-doc-quote'
 			)
 			;;
 		all)

@@ -1,7 +1,10 @@
 -- Isolated visual-audit and interaction fixture for claim-to-tool-call citations.
--- Exercises real ds.Activity, ds.Markdown (with citations.hit_test pointer hover +
--- sentence wash), and ds.CitationCard.Host across Edit diff, Exec benchmark,
--- Website quote, and PDF Document quote sources.
+-- Uses a realistic multi-paragraph reply plus a long document excerpt to verify:
+-- 1. Only the hovered quote span highlights (never the whole sentence).
+-- 2. The floating card anchors directly under the hovered quote, floating OVER
+--    the paragraphs below it without pushing or reflowing content.
+-- 3. Large excerpts stay bounded and scrollable inside the card, and the card
+--    closes cleanly once the pointer leaves.
 
 ui.theme.strict("warn")
 local ds = require("@ds")
@@ -11,7 +14,7 @@ ds.setup()
 
 local dark = ui.shared("audit.dark", true)
 
-local CITATIONS = {
+local CITATIONS_P1 = {
 	{
 		id = "c-retry",
 		partId = "p1",
@@ -60,11 +63,14 @@ local CITATIONS = {
 		},
 		target = { kind = "file", path = "src/queue.ts", line = 18, endLine = 21 },
 	},
+}
+
+local CITATIONS_P2 = {
 	{
 		id = "c-tests",
-		partId = "p1",
-		start = 76,
-		["end"] = 81,
+		partId = "p2",
+		start = 4,
+		["end"] = 9,
 		anchor = "1,842",
 		toolId = "tool-exec-tests",
 		status = "supported",
@@ -83,9 +89,9 @@ local CITATIONS = {
 	},
 	{
 		id = "c-bench",
-		partId = "p1",
-		start = 119,
-		["end"] = 123,
+		partId = "p2",
+		start = 47,
+		["end"] = 51,
 		anchor = "18ms",
 		toolId = "tool-exec-bench",
 		status = "supported",
@@ -102,11 +108,14 @@ local CITATIONS = {
 		},
 		target = { kind = "toolOutput" },
 	},
+}
+
+local CITATIONS_P3 = {
 	{
 		id = "c-stripe",
-		partId = "p1",
-		start = 162,
-		["end"] = 171,
+		partId = "p3",
+		start = 30,
+		["end"] = 39,
 		anchor = "100 req/s",
 		toolId = "tool-web-stripe",
 		status = "supported",
@@ -114,7 +123,7 @@ local CITATIONS = {
 		kind = "webPage",
 		label = "docs.stripe.com",
 		meta = "Rate limits",
-		clippedTop = true,
+		clippedTop = false,
 		clippedBottom = true,
 		quote = "For most APIs, Stripe allows up to 100 read operations per second and 100 write operations per second in live mode.",
 		lines = {
@@ -130,9 +139,9 @@ local CITATIONS = {
 	},
 	{
 		id = "c-msa",
-		partId = "p1",
-		start = 191,
-		["end"] = 212,
+		partId = "p3",
+		start = 59,
+		["end"] = 80,
 		anchor = "30-day written notice",
 		toolId = "tool-doc-msa",
 		status = "supported",
@@ -141,12 +150,21 @@ local CITATIONS = {
 		label = "Read msa-2026.pdf",
 		meta = "p. 12",
 		clippedTop = true,
-		clippedBottom = false,
+		clippedBottom = true,
 		quote = "Either party may terminate this Agreement upon thirty (30) days' prior written notice delivered to the designated legal contact.",
 		lines = {
 			{ text = "Section 9.2 Termination for Convenience", kind = "context" },
 			{ text = "Either party may terminate this Agreement upon thirty (30) days' prior", kind = "match", highlightStart = 47, highlightEnd = 70 },
-			{ text = "written notice delivered to the designated legal contact.", kind = "match", highlightStart = 0, highlightEnd = 14 },
+			{ text = "written notice delivered to the designated legal contact, provided all", kind = "match", highlightStart = 0, highlightEnd = 14 },
+			{ text = "accrued usage fees through the effective termination date are settled.", kind = "context" },
+			{ text = "Section 9.3 Post-Termination Data Export", kind = "context" },
+			{ text = "Upon receipt of notice, Provider shall preserve workspace exports for", kind = "context" },
+			{ text = "fourteen (14) calendar days in standard JSON archive format so the", kind = "context" },
+			{ text = "Customer can complete an orderly migration without service disruption.", kind = "context" },
+			{ text = "Section 9.4 Survival of Confidentiality Obligations", kind = "context" },
+			{ text = "Confidentiality, indemnification, and limitation of liability clauses", kind = "context" },
+			{ text = "shall remain in full force for three (3) years following termination.", kind = "context" },
+			{ text = "Any pending work orders automatically wind down at the notice cutoff.", kind = "context" },
 		},
 		target = {
 			kind = "document",
@@ -158,7 +176,13 @@ local CITATIONS = {
 }
 
 local ALL_CITATIONS: { [string]: any } = {}
-for _, c in CITATIONS do
+for _, c in CITATIONS_P1 do
+	ALL_CITATIONS[c.id] = c
+end
+for _, c in CITATIONS_P2 do
+	ALL_CITATIONS[c.id] = c
+end
+for _, c in CITATIONS_P3 do
 	ALL_CITATIONS[c.id] = c
 end
 
@@ -171,7 +195,9 @@ local TOOLS = {
 	{ id = "tool-doc-msa", kind = "read", verb = "Read", target = "docs/contracts/msa-2026.pdf" },
 }
 
-local PROSE = "Fixed the retry storm in retry.ts and capped jitter backoff in queue.ts.\nAll 1,842 tests pass, and p99 latency dropped to 18ms under load.\nTraffic stays within Stripe's 100 req/s limit with 30-day written notice."
+local PROSE_P1 = "Fixed the retry storm in retry.ts and capped jitter backoff in queue.ts so transient upstream 503 responses no longer amplify worker retries across the cluster."
+local PROSE_P2 = "All 1,842 tests pass, and p99 latency dropped to 18ms under sustained load with zero timeouts across the replay harness."
+local PROSE_P3 = "Traffic stays within Stripe's 100 req/s limit and honors the 30-day written notice requirement documented in the master services agreement."
 
 local last_opened = ui.state("citations_fixture_opened", "")
 local reveal_req = ui.state("activity_reveal_request", nil :: { group: string?, tool: string, seq: number }?)
@@ -185,16 +211,16 @@ local function on_open_citation(c: any)
 	end
 end
 
-local function preview_anchor(y: number): any
+local function preview_anchor(x: number, y: number, w: number): any
 	return {
-		x = 120,
+		x = x,
 		y = y,
-		w = 64,
+		w = w,
 		h = 24,
 		node_x = 64,
-		node_y = 88,
-		node_w = 616,
-		node_h = 74,
+		node_y = y,
+		node_w = 620,
+		node_h = 48,
 	}
 end
 
@@ -210,7 +236,7 @@ ui.command {
 	id = "hover_retry",
 	title = "Show retry.ts edit card",
 	run = function()
-		ds.CitationCard.hover(ALL_CITATIONS["c-retry"], preview_anchor(88), on_open_citation)
+		ds.CitationCard.hover(ALL_CITATIONS["c-retry"], preview_anchor(232, 86, 56), on_open_citation)
 	end,
 }
 
@@ -218,7 +244,7 @@ ui.command {
 	id = "hover_bench",
 	title = "Show bench exec card",
 	run = function()
-		ds.CitationCard.hover(ALL_CITATIONS["c-bench"], preview_anchor(112), on_open_citation)
+		ds.CitationCard.hover(ALL_CITATIONS["c-bench"], preview_anchor(408, 150, 38), on_open_citation)
 	end,
 }
 
@@ -226,7 +252,7 @@ ui.command {
 	id = "hover_stripe",
 	title = "Show Stripe web quote card",
 	run = function()
-		ds.CitationCard.hover(ALL_CITATIONS["c-stripe"], preview_anchor(136), on_open_citation)
+		ds.CitationCard.hover(ALL_CITATIONS["c-stripe"], preview_anchor(274, 214, 72), on_open_citation)
 	end,
 }
 
@@ -234,7 +260,7 @@ ui.command {
 	id = "hover_msa",
 	title = "Show MSA PDF quote card",
 	run = function()
-		ds.CitationCard.hover(ALL_CITATIONS["c-msa"], preview_anchor(136), on_open_citation)
+		ds.CitationCard.hover(ALL_CITATIONS["c-msa"], preview_anchor(446, 214, 154), on_open_citation)
 	end,
 }
 
@@ -251,7 +277,7 @@ return ui.overlay {
 		w_full = true,
 		h_full = true,
 		px = ui.raw(64, "centered editorial stage margin"),
-		pt = ui.raw(44, "stage top breathing room"),
+		pt = ui.raw(40, "stage top breathing room"),
 		pb = ui.raw(40, "stage bottom breathing room"),
 		items = "start",
 		ui.column {
@@ -272,12 +298,29 @@ return ui.overlay {
 				end,
 			},
 			ui.column {
-				id = "citations-prose",
+				id = "citations-prose-1",
 				w_full = true,
 				Markdown {
-					text = PROSE,
-					breaks = true,
-					citations = CITATIONS,
+					text = PROSE_P1,
+					citations = CITATIONS_P1,
+					on_open_citation = on_open_citation,
+				},
+			},
+			ui.column {
+				id = "citations-prose-2",
+				w_full = true,
+				Markdown {
+					text = PROSE_P2,
+					citations = CITATIONS_P2,
+					on_open_citation = on_open_citation,
+				},
+			},
+			ui.column {
+				id = "citations-prose-3",
+				w_full = true,
+				Markdown {
+					text = PROSE_P3,
+					citations = CITATIONS_P3,
 					on_open_citation = on_open_citation,
 				},
 			},
