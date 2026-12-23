@@ -214,6 +214,7 @@ fn messages_the_agent_sent_show_as_one_line_naming_the_recipient() {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         })],
         ..Default::default()
     };
@@ -252,6 +253,7 @@ fn work_handed_over_shows_a_line_per_chat() {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         })],
         ..Default::default()
     };
@@ -297,6 +299,7 @@ fn work_handed_over_says_how_each_chat_stands() {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         })],
         workspace: Some(client.workspace()),
         ..Default::default()
@@ -340,6 +343,7 @@ fn question_chip_reads_what_was_answered() {
                 status: Some(MessageStatus::Complete),
                 continuation_of: None,
                 duration_ms: None,
+                citations: Vec::new(),
             })],
             ..Default::default()
         };
@@ -407,6 +411,7 @@ fn thinking_renders_styled_markdown_not_markers() {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         })],
         ..Default::default()
     };
@@ -445,6 +450,7 @@ fn thinking_renders_styled_markdown_not_markers() {
                 status: Some(MessageStatus::Complete),
                 continuation_of: None,
                 duration_ms: None,
+                citations: Vec::new(),
             })],
             ..Default::default()
         };
@@ -476,6 +482,7 @@ fn streaming_thought_markdown_settles_to_the_fresh_parse() {
             status: Some(status),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         })
     };
     let mut live = worker(390.0);
@@ -526,6 +533,7 @@ fn thought_input(text: &str, streaming: bool) -> TranscriptInput {
             status: Some(if streaming { MessageStatus::Streaming } else { MessageStatus::Complete }),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         })],
         ..Default::default()
     }
@@ -657,6 +665,7 @@ fn bench_layout_passes() {
             status: Some(MessageStatus::Streaming),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         }));
         w.input = TranscriptInput { entries: e, pending: vec![], working: true, working_since_ms: None, streaming: true, workspace: None };
         let t = Instant::now();
@@ -685,6 +694,7 @@ fn streaming_entry(id: &str, parts: Vec<MessagePart>, streaming: bool) -> Arc<Se
         status: Some(if streaming { MessageStatus::Streaming } else { MessageStatus::Complete }),
         continuation_of: None,
         duration_ms: None,
+        citations: Vec::new(),
     })
 }
 
@@ -851,6 +861,7 @@ fn bench_streaming_turn_with_tools_and_code() {
             status: Some(MessageStatus::Streaming),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         }));
         w.input = TranscriptInput { entries: e, pending: vec![], working: true, working_since_ms: None, streaming: true, workspace: None };
         let before = w.revision;
@@ -980,6 +991,7 @@ fn running_subagent_shows_a_spinner_after_its_spawn_resolves() {
                 status: Some(MessageStatus::Complete),
                 continuation_of: None,
                 duration_ms: None,
+                citations: Vec::new(),
             })],
             ..Default::default()
         };
@@ -1044,6 +1056,7 @@ fn visual_rows_take_the_height_their_worker_measures() {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         })],
         ..Default::default()
     });
@@ -1617,6 +1630,7 @@ fn errors_render_as_cards_with_a_log_in_button_when_signing_in_fixes_them() {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         })
     };
     let mut w = worker(390.0);
@@ -1699,6 +1713,7 @@ fn truncated_tool_diff_shows_truncation_notice() {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
+            citations: Vec::new(),
         })],
         ..Default::default()
     };
@@ -1773,6 +1788,7 @@ fn settled_tool_group_and_open_diff_stay_cached_while_text_streams() {
                 status: Some(if streaming { MessageStatus::Streaming } else { MessageStatus::Complete }),
                 continuation_of: None,
                 duration_ms: None,
+                citations: Vec::new(),
             })],
             working: streaming,
             streaming,
@@ -1873,4 +1889,70 @@ fn all_placements_and_tail_index_of_match_individual_lookups() {
     let last = all.last().unwrap();
     assert_eq!(frame.index_of(last.key), Some(last.index));
     assert!(frame.index.get().is_none(), "tail index_of must not force HashMap allocation");
+}
+
+#[test]
+fn citations_render_as_underlined_cite_links() {
+    use zeronium_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
+    use zeronium_proto::{CitationKind, CitationLine, CitationLineKind, CitationSource, CitationStatus, ClaimCitation, EvidenceTarget};
+
+    let cite = ClaimCitation {
+        id: "c1".into(),
+        part_id: "p1".into(),
+        start: 16,
+        end: 24,
+        anchor: "retry.ts".into(),
+        tool_id: "t1".into(),
+        status: CitationStatus::Supported,
+        source: CitationSource::Deterministic,
+        kind: CitationKind::Edit,
+        label: "Edited retry.ts".into(),
+        meta: None,
+        added: Some(3),
+        removed: Some(2),
+        command: None,
+        language: Some("ts".into()),
+        lines: vec![CitationLine {
+            text: "for (let i = 0; i < 3; i++) {".into(),
+            kind: CitationLineKind::Add,
+            highlight_start: None,
+            highlight_end: None,
+        }],
+        clipped_top: true,
+        clipped_bottom: false,
+        quote: None,
+        target: EvidenceTarget::File {
+            path: "src/retry.ts".into(),
+            line: Some(42),
+            end_line: Some(47),
+        },
+    };
+    let entry = Arc::new(SessionMessageEntry {
+        id: "m1".into(),
+        role: MessageRole::Assistant,
+        status: Some(MessageStatus::Complete),
+        created_at: 1,
+        parts: vec![MessagePart::Text {
+            id: "p1".into(),
+            text: "Fixed retries in retry.ts now.".into(),
+        }],
+        citations: vec![cite],
+        continuation_of: None,
+        device_id: "local".into(),
+        duration_ms: None,
+    });
+    let mut w = worker(390.0);
+    w.input = TranscriptInput { entries: vec![entry], ..Default::default() };
+    let frame = w.pass();
+    let display = frame.display(0).expect("markdown row display");
+    let cite_link = display
+        .links
+        .iter()
+        .find(|l| l.url.starts_with("zeronium-cite:"))
+        .expect("expected zeronium-cite LinkHit");
+    assert!(cite_link.w > 0.0 && cite_link.h > 0.0);
+    assert!(
+        display.runs.iter().any(|r| r.decoration == display::Decoration::Underline),
+        "cited anchor run should have subtle underline decoration"
+    );
 }

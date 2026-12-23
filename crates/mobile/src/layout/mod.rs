@@ -542,6 +542,7 @@ pub(crate) fn debug_input(entries: Vec<DebugEntry>, working: bool) -> Transcript
                     status: Some(if e.streaming { MessageStatus::Streaming } else { MessageStatus::Complete }),
                     continuation_of: None,
                     duration_ms: None,
+                    citations: Vec::new(),
                 })
             })
             .collect(),
@@ -766,6 +767,7 @@ impl Worker {
                 in_table: false,
                 math_area: 0.0,
                 plain_code: false,
+                citations: Vec::new(),
             };
             self.builder.build(&mut ctx, &self.input)
         };
