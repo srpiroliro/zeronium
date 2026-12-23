@@ -20,6 +20,8 @@ const DIAL_TIMEOUT: Duration = Duration::from_secs(5);
 pub enum DialError {
     Refused,
     Unauthorized,
+    /// Something answers there, but not as an engine does.
+    Foreign(String),
     Other(String),
 }
 
@@ -152,6 +154,9 @@ fn dial_within(port: u16, token: Option<&str>, within: Duration) -> Result<Socke
         {
             Err(DialError::Unauthorized)
         }
+        Err(tungstenite::HandshakeError::Failure(
+            error @ (tungstenite::Error::Http(_) | tungstenite::Error::HttpFormat(_) | tungstenite::Error::Protocol(_)),
+        )) => Err(DialError::Foreign(error.to_string())),
         Err(error) => Err(DialError::Other(error.to_string())),
     }
 }
@@ -167,7 +172,7 @@ pub fn call_blocking(
     let mut socket = dial(port, token.as_deref()).map_err(|error| match error {
         DialError::Refused => "offline".to_string(),
         DialError::Unauthorized => "unauthorized".to_string(),
-        DialError::Other(error) => error,
+        DialError::Foreign(error) | DialError::Other(error) => error,
     })?;
     let _ = socket.get_mut().set_read_timeout(Some(timeout));
     let frame = serde_json::json!({ "id": 1, "method": method, "params": params });

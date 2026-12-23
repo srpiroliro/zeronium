@@ -196,6 +196,10 @@ pub mod methods {
     pub const CANCEL_HARNESS_UPDATE: &str = "CancelHarnessUpdate";
     pub const DISMISS_HARNESS_UPDATE: &str = "DismissHarnessUpdate";
     pub const SET_HARNESS_UPDATE_POLICY: &str = "SetHarnessUpdatePolicy";
+    /// Zeronium's own update from GitHub Releases (`zeronium_proto::AppUpdateStatus`).
+    pub const WATCH_APP_UPDATE: &str = "WatchAppUpdate";
+    pub const CHECK_APP_UPDATE: &str = "CheckAppUpdate";
+    pub const APPLY_APP_UPDATE: &str = "ApplyAppUpdate";
 
     pub const LIST_PLUGINS: &str = "ListPlugins";
     pub const WATCH_PLUGINS: &str = "WatchPlugins";

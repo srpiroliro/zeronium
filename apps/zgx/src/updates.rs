@@ -6,7 +6,10 @@ use std::{
 };
 
 use serde_json::{Value as Json, json};
-use zeronium_proto::{HarnessId, HarnessUpdateFailureKind, HarnessUpdatePhase as Phase, HarnessUpdateStatus};
+use zeronium_proto::{
+    AppInstall, AppUpdatePhase, AppUpdateStatus, HarnessId, HarnessUpdateFailureKind, HarnessUpdatePhase as Phase,
+    HarnessUpdateStatus,
+};
 use zgx_script::{ScriptHost, Shared, Value};
 
 use crate::engine::{self, rpc::{Rpc, Watch}};
@@ -19,9 +22,12 @@ struct Device {
     name: String,
     platform: String,
     reports_agents: bool,
+    /// Answers `WatchAppUpdate`: Zeronium's own releases (`DIV-032`).
+    reports_app: bool,
     online: bool,
     connected: bool,
     statuses: Vec<HarnessUpdateStatus>,
+    app: Option<AppUpdateStatus>,
     wait_reasons: BTreeMap<String, String>,
     retries: u64,
     watches: Vec<Watch>,
@@ -109,22 +115,33 @@ impl Updates {
                     Device::default()
                 });
                 let was = (device.name.clone(), device.platform.clone(), device.reports_agents, device.online, device.connected);
+                let reported = (device.reports_agents, device.reports_app);
                 device.name = d["name"].as_str().unwrap_or("Device").to_owned();
                 device.platform = d["platform"].as_str().unwrap_or_default().to_owned();
-                device.reports_agents = here.as_deref() == Some(id)
-                    || d["capabilities"].as_array().is_some_and(|c| {
-                        c.iter().any(|c| c.as_str() == Some(zeronium_proto::capabilities::HARNESS_UPDATES_V1))
-                    });
+                let can = |capability: &str| {
+                    d["capabilities"].as_array().is_some_and(|c| c.iter().any(|c| c.as_str() == Some(capability)))
+                };
+                device.reports_agents =
+                    here.as_deref() == Some(id) || can(zeronium_proto::capabilities::HARNESS_UPDATES_V1);
+                // Only by its capability, here too: an older engine would end the
+                // watch, and with it this device's agent watch, over and over.
+                device.reports_app = can(zeronium_proto::capabilities::APP_UPDATES_V1);
+                if !device.reports_app {
+                    device.app = None;
+                }
                 let seen = d["lastSeenAt"].as_str().and_then(crate::sessions::unix_seconds);
                 device.online = here.as_deref() == Some(id)
                     || seen.is_some_and(|at| now - at <= crate::sessions::ONLINE_SECS);
                 if !device.online {
                     device.watches.clear();
                     device.connected = false;
-                } else if device.watches.is_empty() {
+                } else if device.watches.is_empty() || reported != (device.reports_agents, device.reports_app) {
+                    // A device that came back as a newer Zeronium may answer more now.
+                    device.watches.clear();
                     start.push(id.to_owned());
                 }
-                changed |= was != (device.name.clone(), device.platform.clone(), device.reports_agents, device.online, device.connected);
+                changed |= was != (device.name.clone(), device.platform.clone(), device.reports_agents, device.online, device.connected)
+                    || reported.1 != device.reports_app;
             }
         }
         for id in start {
@@ -136,7 +153,8 @@ impl Updates {
     }
 
     fn addressed(&self, device: &str, mut params: Json) -> Json {
-        if self.here.borrow().as_deref() != Some(device)
+        if !device.is_empty()
+            && self.here.borrow().as_deref() != Some(device)
             && let Some(object) = params.as_object_mut()
         {
             object.insert("targetDeviceId".into(), json!(device));
@@ -149,6 +167,30 @@ impl Updates {
         let connection = self.connection.get();
         let mut watches = Vec::new();
         let reports_agents = self.devices.borrow().get(id).is_some_and(|d| d.reports_agents);
+        let reports_app = self.devices.borrow().get(id).is_some_and(|d| d.reports_app);
+        if reports_app {
+            let (weak, device) = (Rc::downgrade(self), id.to_owned());
+            let (ended, gone) = (weak.clone(), device.clone());
+            watches.push(rpc.watch_ending(
+                "WatchAppUpdate",
+                self.addressed(id, json!({})),
+                move |item| {
+                    let Some(me) = weak.upgrade() else { return };
+                    let Ok(status) = serde_json::from_value::<AppUpdateStatus>(item) else { return };
+                    if let Some(d) = me.devices.borrow_mut().get_mut(&device) {
+                        d.app = Some(status);
+                        d.connected = true;
+                        d.retries = 0;
+                    }
+                    me.publish();
+                },
+                move |why| {
+                    if let Some(me) = ended.upgrade() {
+                        me.ended(&gone, connection, &why);
+                    }
+                },
+            ));
+        }
         if reports_agents {
             let (weak, device) = (Rc::downgrade(self), id.to_owned());
             let (ended, gone) = (weak.clone(), device.clone());
@@ -204,6 +246,9 @@ impl Updates {
     async fn run(&self, args: Value) -> Result<Value, String> {
         let field = |key: &str| args.field(key).map(text).unwrap_or_default();
         let device = field("device");
+        if field("kind") == "zeronium" {
+            return self.run_zeronium(&device, &field("action")).await;
+        }
         let method = method_of(&field("action")).ok_or("unknown")?;
         let params = self.addressed(&device, json!({ "harness": field("harness") }));
         match engine::get().call(method, params).await {
@@ -214,6 +259,30 @@ impl Updates {
                 Err(error)
             }
         }
+    }
+
+    /// Zeronium's own update on `device` ("" or this device's id: here). Restarting
+    /// here swaps the app's bundle, stops its engine, and answers `{ relaunch = true }`
+    /// for the interface to relaunch the app (`app.relaunch`) into the new version.
+    async fn run_zeronium(&self, device: &str, action: &str) -> Result<Value, String> {
+        let here = device.is_empty() || self.here.borrow().as_deref() == Some(device);
+        let method = match action {
+            "restart" | "update" => "ApplyAppUpdate",
+            "retry" | "check" => "CheckAppUpdate",
+            _ => return Err("unknown".into()),
+        };
+        let reply = engine::get().call(method, self.addressed(device, json!({}))).await.map_err(|error| {
+            eprintln!("zeronium-zgx: updates: {method} on {}: {error}", if here { "this device" } else { device });
+            error
+        })?;
+        if method == "ApplyAppUpdate" && here && reply["restart"].as_str() == Some("app") {
+            eprintln!("zeronium-zgx: updates: Zeronium {} is in place; restarting", reply["version"].as_str().unwrap_or("?"));
+            if let Err(error) = engine::get().stop().await {
+                eprintln!("zeronium-zgx: updates: the engine didn't stop ({error}); the new app starts it once it does");
+            }
+            return Ok(Value::record([("relaunch", Value::Bool(true))]));
+        }
+        Ok(Value::Nil)
     }
 
     fn publish(&self) {
@@ -231,12 +300,138 @@ impl Updates {
         let mut order: Vec<(&String, &Device)> = devices.iter().collect();
         order.sort_by_key(|(id, d)| (Some(id.as_str()) != here.as_deref(), d.name.clone()));
         let mut rows = Vec::new();
+        let mut this_app = None;
         for (id, d) in &order {
             let is_here = Some(id.as_str()) == here.as_deref();
+            if is_here {
+                this_app = d.app.as_ref().map(app_record);
+            }
+            if let Some(status) = d.app.as_ref().filter(|s| s.show_update_notice()) {
+                rows.push(zeronium_row(id, d, is_here, status));
+            }
             rows.extend(d.statuses.iter().filter(|s| s.show_update_notice()).map(|s| agent_row(id, d, is_here, s)));
         }
-        Value::record([("rows", Value::List(rows.into()))])
+        let mut fields = vec![("rows", Value::List(rows.into()))];
+        if let Some(app) = this_app {
+            fields.push(("app", app));
+        }
+        Value::record(fields)
     }
+}
+
+fn app_phase_word(phase: AppUpdatePhase) -> &'static str {
+    match phase {
+        AppUpdatePhase::Off => "off",
+        AppUpdatePhase::Idle => "idle",
+        AppUpdatePhase::UpToDate => "current",
+        AppUpdatePhase::Available => "available",
+        AppUpdatePhase::Downloading => "downloading",
+        AppUpdatePhase::Ready => "ready",
+        AppUpdatePhase::Installing => "installing",
+        AppUpdatePhase::Restarting => "restarting",
+        AppUpdatePhase::Failed => "failed",
+        _ => "checking",
+    }
+}
+
+/// This device's own update, for Settings → About: `{ phase, version, latest?, message?, checked_at? }`.
+fn app_record(status: &AppUpdateStatus) -> Value {
+    let mut fields = vec![
+        ("phase", Value::from(app_phase_word(status.phase))),
+        ("version", Value::from(status.version.as_str())),
+        ("checks", Value::Bool(status.phase != AppUpdatePhase::Off)),
+    ];
+    if let Some(latest) = &status.latest {
+        fields.push(("latest", Value::from(latest.as_str())));
+    }
+    if let Some(message) = &status.message {
+        fields.push(("message", Value::from(message.as_str())));
+    }
+    if let Some(at) = status.checked_at {
+        fields.push(("checked_at", Value::from(at as f64)));
+    }
+    if let Some(progress) = status.progress {
+        fields.push(("progress", Value::from(f64::from(progress))));
+    }
+    Value::record(fields)
+}
+
+/// What the row offers: restart this app, update another device, the command to run there, or a retry.
+fn app_action(status: &AppUpdateStatus, here: bool) -> Option<&'static str> {
+    let app_elsewhere = !here && status.install == AppInstall::App;
+    match status.phase {
+        AppUpdatePhase::Ready if here && status.restart.as_deref() == Some("app") => Some("restart"),
+        AppUpdatePhase::Ready | AppUpdatePhase::Available if status.can_apply && !app_elsewhere => Some("update"),
+        AppUpdatePhase::Available
+            if !status.can_apply && status.install != AppInstall::Nix && status.manual.is_some() =>
+        {
+            Some("copy")
+        }
+        AppUpdatePhase::Failed if status.can_apply && !app_elsewhere => Some("retry"),
+        AppUpdatePhase::Failed => Some("check"),
+        _ => None,
+    }
+}
+
+fn app_message(status: &AppUpdateStatus, here: bool, device: &str) -> Option<String> {
+    let latest = status.latest.as_deref().unwrap_or_default();
+    match status.phase {
+        AppUpdatePhase::Downloading => status
+            .progress
+            .map(|p| format!("Downloading {latest}… {}%", (p.clamp(0.0, 1.0) * 100.0).round() as u32)),
+        AppUpdatePhase::Ready if !here && status.install == AppInstall::App => {
+            Some(format!("{latest} is ready. Restart Zeronium on {device} to finish"))
+        }
+        AppUpdatePhase::Available if status.install == AppInstall::Nix => {
+            Some(format!("{} → {latest} · updated through Nix", status.version))
+        }
+        AppUpdatePhase::Available if status.install == AppInstall::Zinstall => {
+            Some(format!("{} → {latest} · update with zinstall", status.version))
+        }
+        _ => status.message.clone(),
+    }
+}
+
+fn zeronium_row(id: &str, d: &Device, here: bool, status: &AppUpdateStatus) -> Value {
+    // Ready elsewhere is, from here, an update to start: say so, not "restart to finish".
+    let phase = match status.phase {
+        AppUpdatePhase::Ready if !here => "available",
+        phase => app_phase_word(phase),
+    };
+    let mut fields = vec![
+        ("id", Value::from(format!("{id}:zeronium").as_str())),
+        ("device", Value::from(id)),
+        ("device_name", Value::from(d.name.as_str())),
+        ("here", Value::Bool(here)),
+        ("connected", Value::Bool(d.online && d.connected)),
+        ("kind", Value::from("zeronium")),
+        ("harness", Value::from("zeronium")),
+        ("name", Value::from("Zeronium")),
+        ("phase", Value::from(phase)),
+        (
+            "active",
+            Value::Bool(matches!(
+                status.phase,
+                AppUpdatePhase::Downloading | AppUpdatePhase::Installing | AppUpdatePhase::Restarting
+            )),
+        ),
+        ("installed", Value::from(status.version.as_str())),
+    ];
+    if let Some(latest) = &status.latest {
+        fields.push(("latest", Value::from(latest.as_str())));
+    }
+    if let Some(message) = app_message(status, here, &d.name) {
+        fields.push(("message", Value::from(message.as_str())));
+    }
+    if let Some(action) = app_action(status, here) {
+        fields.push(("action", Value::from(action)));
+        if action == "copy"
+            && let Some(command) = &status.manual
+        {
+            fields.push(("manual_command", Value::from(command.as_str())));
+        }
+    }
+    Value::record(fields)
 }
 
 fn wait_reasons_of(item: &Json) -> BTreeMap<String, String> {
@@ -408,6 +603,89 @@ mod tests {
         assert_eq!(action_of(&status("failed", false)), Some("check"));
         assert!(active(&status("verifying", true)));
         assert!(!active(&status("available", true)));
+    }
+
+    fn app(phase: &str, install: &str, can_apply: bool, restart: Option<&str>) -> AppUpdateStatus {
+        serde_json::from_value(json!({
+            "version": "0.3.29", "latest": "0.3.30", "phase": phase, "install": install,
+            "canApply": can_apply, "restart": restart,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn zeronium_rows_offer_what_each_install_can_do() {
+        assert_eq!(app_action(&app("ready", "app", true, Some("app")), true), Some("restart"), "this Mac, downloaded");
+        assert_eq!(app_action(&app("ready", "app", true, Some("app")), false), None, "another Mac restarts itself");
+        assert_eq!(app_action(&app("ready", "managed", true, Some("service")), false), Some("update"), "a Linux server");
+        assert_eq!(app_action(&app("available", "managed", true, None), false), Some("update"));
+        assert_eq!(app_action(&app("downloading", "managed", true, None), false), None);
+        let mut zinstall = app("available", "zinstall", false, None);
+        zinstall.manual = Some("zinstall --pull".into());
+        assert_eq!(app_action(&zinstall, false), Some("copy"));
+        let mut nix = app("available", "nix", false, None);
+        nix.manual = Some("Update Zeronium through this machine's Nix configuration".into());
+        assert_eq!(app_action(&nix, false), None, "nothing to copy on NixOS");
+        assert_eq!(app_action(&app("failed", "managed", true, None), false), Some("retry"));
+        assert_eq!(app_action(&app("failed", "zinstall", false, None), false), Some("check"));
+    }
+
+    #[test]
+    fn a_ready_update_elsewhere_reads_as_one_to_start() {
+        let d = Device { name: "base".into(), online: true, connected: true, ..Device::default() };
+        let row = zeronium_row("b", &d, false, &app("ready", "managed", true, Some("service")));
+        let field = |row: &Value, key: &str| row.field(key).map(text);
+        assert_eq!(field(&row, "id").as_deref(), Some("b:zeronium"));
+        assert_eq!(field(&row, "kind").as_deref(), Some("zeronium"));
+        assert_eq!(field(&row, "phase").as_deref(), Some("available"));
+        assert_eq!(field(&row, "action").as_deref(), Some("update"));
+        let here = zeronium_row("m", &d, true, &app("ready", "app", true, Some("app")));
+        assert_eq!(field(&here, "phase").as_deref(), Some("ready"));
+        assert_eq!(field(&here, "action").as_deref(), Some("restart"));
+        let mac = zeronium_row("m2", &Device { name: "studio".into(), ..Device::default() }, false, &app("ready", "app", true, Some("app")));
+        assert!(field(&mac, "message").unwrap_or_default().contains("on studio"));
+        let mut zinstall = app("available", "zinstall", false, None);
+        zinstall.manual = Some("zinstall --pull".into());
+        let row = zeronium_row("e", &d, false, &zinstall);
+        assert_eq!(field(&row, "manual_command").as_deref(), Some("zinstall --pull"));
+    }
+
+    #[test]
+    fn this_device_s_own_status_rides_along_and_rows_follow_it() {
+        let updates = Rc::new(Updates::default());
+        *updates.here.borrow_mut() = Some("mac".into());
+        updates.devices.borrow_mut().insert(
+            "mac".into(),
+            Device { name: "Mac".into(), online: true, connected: true, reports_app: true, ..Device::default() },
+        );
+        assert!(updates.value().field("app").is_none(), "nothing heard yet");
+        let mut current = app("upToDate", "app", false, None);
+        current.checked_at = Some(10);
+        updates.devices.borrow_mut().get_mut("mac").unwrap().app = Some(current);
+        let value = updates.value();
+        assert_eq!(value.field("app").and_then(|a| a.field("phase")).map(text).as_deref(), Some("current"));
+        assert!(matches!(value.field("rows"), Some(Value::List(rows)) if rows.is_empty()), "up to date: no row");
+        updates.devices.borrow_mut().get_mut("mac").unwrap().app = Some(app("ready", "app", true, Some("app")));
+        let value = updates.value();
+        let Some(Value::List(rows)) = value.field("rows") else { panic!("rows") };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].field("action").map(text).as_deref(), Some("restart"));
+    }
+
+    #[test]
+    fn an_app_update_watch_starts_only_on_a_device_that_says_it_can() {
+        let updates = Rc::new(Updates::default());
+        *updates.here.borrow_mut() = Some("mac".into());
+        let now = crate::sessions::now_seconds();
+        let at = crate::sessions::rfc3339;
+        updates.heard_devices(&json!([
+            { "id": "mac", "name": "Mac", "platform": "macos", "lastSeenAt": at(now),
+              "capabilities": [zeronium_proto::capabilities::APP_UPDATES_V1] },
+            { "id": "old", "name": "Old", "platform": "linux", "lastSeenAt": at(now), "capabilities": [] },
+        ]));
+        let devices = updates.devices.borrow();
+        assert!(devices["mac"].reports_app);
+        assert!(!devices["old"].reports_app, "an older engine is never asked");
     }
 
     #[test]

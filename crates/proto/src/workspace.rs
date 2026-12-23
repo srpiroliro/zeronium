@@ -9,6 +9,8 @@ pub mod capabilities {
         "message-queue-clean-attachment-text-v1";
     pub const MESSAGE_QUEUE_EDIT_LEASE_V1: &str = "message-queue-edit-lease-v1";
     pub const HARNESS_UPDATES_V1: &str = "harness-updates-v1";
+    /// Answers `WatchAppUpdate` / `CheckAppUpdate` / `ApplyAppUpdate` (Zeronium's own releases).
+    pub const APP_UPDATES_V1: &str = "app-updates-v1";
     pub const PROJECTLESS_SCRATCH_V1: &str = "projectless-scratch-v1";
     pub const SIDEBAR_SECTION_ORDER_V1: &str = "sidebar-section-order-v1";
     pub const DESKTOP_NOTIFICATIONS_V1: &str = "desktop-notifications-v1";
@@ -33,6 +35,7 @@ pub mod capabilities {
         MESSAGE_QUEUE_CLEAN_ATTACHMENT_TEXT_V1,
         MESSAGE_QUEUE_EDIT_LEASE_V1,
         HARNESS_UPDATES_V1,
+        APP_UPDATES_V1,
         PROJECTLESS_SCRATCH_V1,
         SIDEBAR_SECTION_ORDER_V1,
         PROVIDER_SWITCH_V1,
@@ -110,6 +113,7 @@ mod tests {
                     "message-queue-clean-attachment-text-v1",
                     "message-queue-edit-lease-v1",
                     "harness-updates-v1",
+                    "app-updates-v1",
                     "projectless-scratch-v1",
                     "sidebar-section-order-v1",
                     "provider-switch-v1",
@@ -117,6 +121,7 @@ mod tests {
                     "zgx-interface-v1",
                     "async-delegation-v1",
                     "direct-peer-v1",
+                    "peer-heartbeat-v1",
                     "voice-client-media-v1"
                 ],
             })

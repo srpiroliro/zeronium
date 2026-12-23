@@ -1,4 +1,5 @@
 -- What there is to update, wherever: on the top bar, beside the panel toggle, a button that only shows when there's something, wearing the marks of what's waiting
+-- Rows are agents (`kind = "agent"`) and Zeronium itself on each device (`kind = "zeronium"`, from its GitHub releases, DIV-032); M.Notice puts Zeronium's own in the sidebar's foot
 
 local ds = require("@ds")
 local sessions = require("@account/sessions")
@@ -27,6 +28,24 @@ local REVIEW_LIST_H = 6 * REVIEW_ROW_H
 local DIALOG_GONE_MS = 150
 
 local agents = ui.shared("updates", { rows = {} })
+local about = ui.shared("about", { app_version = "" })
+
+local ZERONIUM_MARK = "assets/icons/zeronium-mark.svg"
+
+-- The version a restart into an update left from: back on it after the restart, the update didn't take.
+local restarted_from = ui.persist("shell_update_restarted_from", nil :: string?)
+ui.effect(function()
+	local from = restarted_from:get()
+	local a: any = about:get()
+	local have = if a then a.app_version else ""
+	if from == nil or have == nil or have == "" then
+		return
+	end
+	restarted_from:set(nil)
+	if have == from then
+		toast.show { title = locale.s("shell.updates.not_applied"), body = locale.s("shell.updates.not_applied_body"), tone = "danger" }
+	end
+end)
 
 local skipped = ui.persist("shell_updates_skipped", {} :: { [string]: string })
 
@@ -129,6 +148,7 @@ local function mark_of(r: any, size: number, bare: boolean?): Node
 		label = r.name or "",
 		mark = r.mark,
 		icon = r.agent_icon,
+		src = if r.kind == "zeronium" then ZERONIUM_MARK else nil,
 		seed = r.harness,
 		size = size,
 		bare = bare,
@@ -156,8 +176,12 @@ local function line_of(r: any): string
 		return locale.s("shell.updates.installing")
 	elseif p == "verifying" then
 		return locale.s("shell.updates.verifying")
+	elseif p == "restarting" then
+		return r.message or locale.s("shell.updates.restarting")
 	elseif p == "ready" then
-		return locale.s("shell.updates.ready", { version = r.latest or "" })
+		return r.message or locale.s("shell.updates.ready", { version = r.latest or "" })
+	elseif p == "available" and r.message then
+		return r.message
 	elseif p == "updated" then
 		return if r.installed
 			then locale.s("shell.updates.updated_to", { version = r.installed })
@@ -211,7 +235,12 @@ local function act(r: any, close: () -> ())
 		return
 	end
 	local name = name_of(r)
-	ui.call("updates.run", { device = r.device, harness = r.harness, action = a }):after(function() end, function(err: any)
+	ui.call("updates.run", { device = r.device, harness = r.harness, kind = r.kind, action = a }):after(function(answer: any)
+		if type(answer) == "table" and answer.relaunch then
+			restarted_from:set(r.installed)
+			ui.invoke("app.relaunch")
+		end
+	end, function(err: any)
 		failed(name, err)
 	end)
 end
@@ -435,8 +464,19 @@ local function review_list(): Node
 			color = ink or "$text.secondary",
 		})
 	end
-	if #p.agents > 0 then
+	local agent_rows, zeronium_rows = 0, 0
+	for _, r in p.agents do
+		if r.kind == "zeronium" then
+			zeronium_rows += 1
+		else
+			agent_rows += 1
+		end
+	end
+	if agent_rows > 0 then
 		note(locale.s("shell.updates.plan_agents"))
+	end
+	if zeronium_rows > 0 then
+		note(locale.s("shell.updates.plan_zeronium"))
 	end
 	return ui.column {
 		id = "updates-review",
@@ -640,8 +680,11 @@ local function tile(at: number): Node
 	})
 end
 
+-- The panel is open: the top bar's button and the sidebar's notice both open it.
+local panel_open = ui.state("shell_updates_panel_open", false)
+
 M.Button = ui.component(function(): Node
-	local open = ui.use_state(false)
+	local open = panel_open
 	local reviewing = ui.use_state(false)
 	local hovered = ui.use_state(false)
 	ui.effect(function()
@@ -695,5 +738,88 @@ M.Button = ui.component(function(): Node
 end)
 
 M.shown = shown
+
+-- Zeronium's own update, for the sidebar's foot: restarting this app once its update is
+-- downloaded, else the other devices it can update from here (which opens the panel, to see them).
+local function notice_of(list: { any }): any?
+	local elsewhere: { any } = {}
+	for _, r in list do
+		if r.kind == "zeronium" then
+			if r.here and r.action == "restart" then
+				return { kind = "restart", rows = { r }, version = r.latest or "" }
+			elseif not r.here and r.action == "update" and r.connected then
+				table.insert(elsewhere, r)
+			end
+		end
+	end
+	if #elsewhere == 0 then
+		return nil
+	end
+	return { kind = "devices", rows = elsewhere, version = elsewhere[1].latest or "" }
+end
+
+function M.notice_shown(): boolean
+	return notice_of(rows:get()) ~= nil
+end
+
+local function notice_words(n: any): string
+	if n.kind == "restart" then
+		return locale.s("shell.updates.notice_restart", { version = n.version })
+	elseif #n.rows == 1 then
+		return locale.s("shell.updates.notice_device", { device = n.rows[1].device_name or "", version = n.version })
+	end
+	return locale.s("shell.updates.notice_devices", { n = #n.rows, version = n.version })
+end
+
+M.Notice = ui.component(function(): Node
+	local function which(): string
+		local n = notice_of(rows:get())
+		if not n then
+			return ""
+		end
+		return `{n.kind}\0{n.version}\0{#n.rows}\0{if #n.rows == 1 then n.rows[1].device_name or "" else ""}`
+	end
+	return ui.presence(which, function(key: string): Node
+		local n = if key == "" then nil else notice_of(rows:peek())
+		if not n then
+			return ui.div { h = 0, w_full = true }
+		end
+		local restart = n.kind == "restart"
+		local words = notice_words(n)
+		return ui.row {
+			id = "app-update-notice",
+			role = "button",
+			label = words,
+			tooltip = locale.s(if restart then "shell.updates.notice_restart_tip" else "shell.updates.notice_devices_tip"),
+			w_full = true,
+			h = ui.raw(30, "a sidebar row's height (ds/sidebar's SLOT)"),
+			shrink = 0,
+			px = "$space.2",
+			gap = "$zeronium.space.tight",
+			items = "center",
+			rounded = "$radius.lg",
+			bg = "$zeronium.tone.neutral.wash",
+			hover = { bg = "$zeronium.tone.neutral.edge" },
+			color = "$zeronium.tone.neutral.ink",
+			cursor = "pointer",
+			on_click = function()
+				if restart then
+					act(n.rows[1], function() end)
+				else
+					panel_open:set(true)
+				end
+			end,
+			ui.div { shrink = 0, y = 0.5, ds.Icon { name = if restart then "arrow-up" else "download", size = 12 } },
+			ds.FadeText {
+				words,
+				literal = true,
+				grow = 1,
+				min_w = 0,
+				text_size = "$font.size.xs",
+				weight = "$font.weight.medium",
+			},
+		}
+	end, { w_full = true })
+end)
 
 return M

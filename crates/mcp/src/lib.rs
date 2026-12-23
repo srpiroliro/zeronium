@@ -22,6 +22,10 @@ pub use tools::{
 pub use transcript::{RenderOptions, RenderedMessage, render_entries};
 pub use zeronium::{Delegation, Origin, Zeronium};
 
+/// The engine's default port, as `zeronium_cli::DEFAULT_IPC_PORT` (a test in
+/// `apps/zeronium` keeps them the same).
+pub const DEFAULT_IPC_PORT: u16 = 27754;
+
 #[derive(Debug, Clone)]
 pub struct McpConfig {
     pub ipc_port: u16,
@@ -34,7 +38,7 @@ impl McpConfig {
         let ipc_port = std::env::var("ZERONIUM_IPC_PORT")
             .ok()
             .and_then(|p| p.parse().ok())
-            .unwrap_or(27654);
+            .unwrap_or(DEFAULT_IPC_PORT);
         Self {
             ipc_port,
             data_dir: std::env::var_os("ZERONIUM_DATA_DIR")

@@ -17,7 +17,6 @@ not (
     | test(=doc_host::sync_lifecycle_tests::slow_checkpoints_survive_idle_grace_with_all_slots_occupied)
     | test(/^doc_host::sync_lifecycle_tests::forty_eight_/)))
   | (binary_id(zeronium-harness::codex) & test(=an_app_server_that_keeps_dying_reports_what_it_printed))
-  | binary_id(zeronium-preview::leak)
   | (binary_id(zeronium-preview::discovery) & (test(=a_discovered_server_is_probed_once_not_every_cycle)
       | test(=authentication_callbacks_receive_no_discovery_connections)))
 )

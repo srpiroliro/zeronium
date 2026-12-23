@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod agent_messages;
+pub mod app_update;
 pub mod attachment_mentions;
 pub mod chat_context;
 pub mod chat_mentions;
@@ -28,6 +29,7 @@ pub mod voice;
 pub mod workspace;
 
 pub use agent::*;
+pub use app_update::{AppInstall, AppUpdateApplied, AppUpdatePhase, AppUpdateStatus};
 pub use chat_context::*;
 pub use citations::*;
 pub use delegation::{

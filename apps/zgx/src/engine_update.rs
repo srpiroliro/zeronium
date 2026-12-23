@@ -70,6 +70,26 @@ thread_local! {
     static CHECKING: Cell<bool> = const { Cell::new(false) };
     static INTERFACES: RefCell<Vec<Shared>> = const { RefCell::new(Vec::new()) };
     static SUPPORTED: Cell<bool> = const { Cell::new(true) };
+    static PORTS: RefCell<Vec<Shared>> = const { RefCell::new(Vec::new()) };
+    static TAKEN: Cell<Option<u16>> = const { Cell::new(None) };
+}
+
+/// `engine.port`: `taken` while another program keeps the engine's port, and which port.
+fn port_record(taken: Option<u16>) -> Value {
+    let mut fields = vec![("taken", Value::Bool(taken.is_some()))];
+    if let Some(port) = taken {
+        fields.push(("port", Value::from(port.to_string().as_str())));
+    }
+    Value::record(fields)
+}
+
+fn tell_port(taken: Option<u16>) {
+    TAKEN.with(|t| t.set(taken));
+    PORTS.with(|w| {
+        for shared in w.borrow().iter() {
+            shared.set(port_record(taken));
+        }
+    });
 }
 
 fn interface_record(supported: bool) -> Value {
@@ -105,10 +125,13 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     WINDOWS.with(|w| w.borrow_mut().push(host.shared("engine.update", record(stale, ours))));
     let supported = SUPPORTED.with(Cell::get);
     INTERFACES.with(|w| w.borrow_mut().push(host.shared("engine.interface", interface_record(supported))));
+    let taken = TAKEN.with(Cell::get);
+    PORTS.with(|w| w.borrow_mut().push(host.shared("engine.port", port_record(taken))));
     install_restart(host);
     if CHECKING.with(|c| c.replace(true)) {
         return;
     }
+    engine::get().on_port_taken(tell_port);
     let generation = std::rc::Rc::new(std::cell::Cell::new(0u64));
     engine::get().on_connect(move |rpc| {
         let (rpc, generation) = (rpc.clone(), generation.clone());
@@ -124,6 +147,10 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             };
             tell_interface(serves_interface(&info["capabilities"]));
             if config.follows_bundle() {
+                // The app was replaced while its engine ran: the old one goes on until it's
+                // restarted (at once when idle, else when asked), then starts on the new port.
+                let old = engine.on_old_port();
+                tell((old, old));
                 return;
             }
             let running = info["build"].as_str().map(str::to_owned);

@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 const PRODUCTION_DATA: &[&str] = &[".zeronium", ".comet-native"];
 
-const PRODUCTION_PORTS: &[u16] = &[zeronium_cli::DEFAULT_IPC_PORT, 27655];
+const PRODUCTION_PORTS: &[u16] = &[zeronium_cli::DEFAULT_IPC_PORT, zeronium_cli::OLD_IPC_PORT, zeronium_cli::DEFAULT_PEER_PORT];
 
 fn production_dirs(var: &impl Fn(&str) -> Option<String>, home: &Path) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = PRODUCTION_DATA.iter().map(|dir| home.join(dir)).collect();
@@ -24,6 +24,9 @@ const SPAWN_SPACING: Duration = Duration::from_secs(10);
 #[derive(Clone)]
 pub struct Config {
     pub port: u16,
+    /// Where an engine from before the default port changed still answers, when it holds
+    /// `data_dir` (`zeronium_cli::OLD_IPC_PORT`). None once a port is chosen by hand.
+    pub old_port: Option<u16>,
     pub data_dir: PathBuf,
     bin: Option<PathBuf>,
     home: Option<PathBuf>,
@@ -100,6 +103,7 @@ impl Config {
         }
         Ok(Self {
             port,
+            old_port: (port == zeronium_cli::DEFAULT_IPC_PORT).then_some(zeronium_cli::OLD_IPC_PORT),
             data_dir,
             bin: exe.and_then(zeronium_launch::engine_executable),
             home: None,
@@ -139,12 +143,18 @@ impl Config {
         });
         Ok(Self {
             port,
+            old_port: None,
             data_dir,
             bin,
             home: var("ZERONIUM_ZGX_ENGINE_HOME").map(|dir| expand(&dir, home)),
             spawn: var("ZERONIUM_ZGX_ENGINE_SPAWN").as_deref() != Some("0"),
             managed: false,
         })
+    }
+
+    #[cfg(test)]
+    pub fn dialled_at(port: u16, old_port: Option<u16>, data_dir: PathBuf) -> Self {
+        Self { port, old_port, data_dir, bin: None, home: None, spawn: false, managed: true }
     }
 
     pub fn describe(&self) -> String {
@@ -324,6 +334,7 @@ mod tests {
     #[test]
     fn a_development_build_refuses_the_production_engine() {
         let home = Path::new("/Users/someone");
+        assert!(config_of(&[("ZERONIUM_ZGX_ENGINE_PORT", "27754")], home, None).is_err());
         assert!(config_of(&[("ZERONIUM_ZGX_ENGINE_PORT", "27654")], home, None).is_err());
         assert!(config_of(&[("ZERONIUM_ZGX_ENGINE_DATA", "~/.zeronium")], home, None).is_err());
         assert!(config_of(&[("ZERONIUM_ZGX_ENGINE_DATA", "~/.comet-native")], home, None).is_err());
@@ -339,6 +350,7 @@ mod tests {
         let staging = config_of(&[], home, None).unwrap();
         assert_eq!((staging.port, staging.data_dir.clone()), (STAGING_PORT, home.join(STAGING_DATA)));
         assert!(!staging.follows_bundle());
+        assert_eq!(staging.old_port, None);
     }
 
     #[cfg(feature = "beta")]
@@ -352,11 +364,12 @@ mod tests {
         std::fs::write(macos.join("Zeronium Engine"), "").unwrap();
         let home = Path::new("/Users/someone");
         let beta = config_of(&[], home, Some(&exe)).unwrap();
-        assert_eq!((beta.port, beta.data_dir.clone()), (27654, home.join(".zeronium")));
+        assert_eq!((beta.port, beta.data_dir.clone()), (27754, home.join(".zeronium")));
+        assert_eq!(beta.old_port, Some(27654), "an engine from before the port changed is still found");
         assert_eq!(beta.startable(), Some(macos.join("Zeronium Engine").as_path()));
         assert!(beta.follows_bundle());
         let moved = config_of(&[("ZERONIUM_DATA_DIR", "/tmp/z"), ("ZERONIUM_IPC_PORT", "27700"), ("ZERONIUM_ZGX_ENGINE_PORT", "1")], home, Some(&exe)).unwrap();
-        assert_eq!((moved.port, moved.data_dir), (27700, PathBuf::from("/tmp/z")));
+        assert_eq!((moved.port, moved.old_port, moved.data_dir), (27700, None, PathBuf::from("/tmp/z")));
         assert!(config_of(&[("ZERONIUM_IPC_PORT", "27871")], home, Some(&exe)).is_err());
         assert!(config_of(&[("ZERONIUM_DATA_DIR", "/Users/someone/.zeronium-staging")], home, Some(&exe)).is_err());
         let _ = std::fs::remove_dir_all(&dir);
@@ -372,6 +385,7 @@ mod tests {
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         let config = Config {
             port: 1,
+            old_port: None,
             data_dir: dir.path().join("data"),
             bin: Some(bin),
             home: None,
@@ -392,6 +406,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = Config {
             port: 1,
+            old_port: None,
             data_dir: dir.path().join("data"),
             bin: Some(dir.path().join("no-such-engine")),
             home: None,

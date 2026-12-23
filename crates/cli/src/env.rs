@@ -6,7 +6,13 @@ pub fn ipc_port_from(value: Option<&str>) -> u16 {
     value.and_then(|p| p.parse().ok()).unwrap_or(DEFAULT_IPC_PORT)
 }
 
-pub const DEFAULT_IPC_PORT: u16 = 27654;
+/// Zeronium's own port: upstream Zeron's engine listens on [`OLD_IPC_PORT`], and both
+/// apps can be installed on one device.
+pub const DEFAULT_IPC_PORT: u16 = 27754;
+
+/// The default up to Zeronium 0.3.30, and still upstream Zeron's. The desktop app looks
+/// here for an older Zeronium engine that is still running after an update.
+pub const OLD_IPC_PORT: u16 = 27654;
 
 pub const DEFAULT_PEER_PORT: u16 = 27655;
 

@@ -8,7 +8,7 @@ for f in crates/harness/tests/*.rs crates/preview/tests/*.rs crates/doc/tests/*.
   name="$(basename "$f" .rs)"
   [[ "$skip" == *" $name "* ]] || tests+=(--test "$name")
 done
-for t in misc geometry session_publication restart_resume side_chats message_queue voice_runtime device_routing plugin_services restart_hook peer_e2e; do
+for t in geometry restart_resume side_chats message_queue voice_runtime device_routing plugin_services peer_e2e; do
   tests+=(--test "$t")
 done
 

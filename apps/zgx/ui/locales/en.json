@@ -2010,7 +2010,22 @@
         "description": "For a bug report: the versions and builds above.",
         "copied": "Version info copied"
       },
-      "updates_description": "Updates go to the engine on this computer, as the Zeronium app's do. This app isn't packaged yet, so it isn't updated here."
+      "updates_description": "Updates go to the engine on this computer, as the Zeronium app's do. This app isn't packaged yet, so it isn't updated here.",
+      "check": {
+        "label": "Updates",
+        "now": "Check now",
+        "checking": "Checking…",
+        "current": "Zeronium {version} is the newest release",
+        "available": "Zeronium {latest} is available",
+        "downloading": "Downloading Zeronium {latest}…",
+        "ready": "Zeronium {latest} is ready. Restart to update",
+        "restarting": "Restarting into Zeronium {latest}…",
+        "failed": "The last update didn't finish",
+        "off": "This Zeronium doesn't check for releases (it was built from source, or updates are off)",
+        "idle": "Checks GitHub for new releases every hour",
+        "checked": "Checked {when}",
+        "couldnt": "Couldn't check for updates"
+      }
     },
     "archived": {
       "title": "Archived",
@@ -2907,7 +2922,8 @@
         "update_watch": "The update watch",
         "search": "Search",
         "new_project": "New project",
-        "new_bot": "New bot project"
+        "new_bot": "New bot project",
+        "app_update_notice": "The Zeronium update notice"
       }
     },
     "title_bar": {
@@ -3094,7 +3110,14 @@
       "skipped": "{n, plural, one {Skipped # update} other {Skipped # updates}}",
       "skipped_body": "You'll see it again when there's a newer version",
       "undo": "Undo",
-      "skip_hint": "Hide until there's a newer version"
+      "skip_hint": "Hide until there's a newer version",
+      "restarting": "Restarting…",
+      "plan_zeronium": "Each device's Zeronium restarts into the new version. Running chats there pick up again after",
+      "notice_restart": "Restart to update to {version}",
+      "notice_restart_tip": "Zeronium {version} is downloaded. Restarting ends what's running in this app's engine; chats pick up again after.",
+      "notice_device": "Update {device} to {version}",
+      "notice_devices": "{n, plural, one {Update # device} other {Update # devices}} to {version}",
+      "notice_devices_tip": "A new Zeronium release is out. See what updates where."
     },
     "activity": {
       "wake": "Wake",
@@ -3769,6 +3792,10 @@
       "detail": "Keep running in the background until they finish, or stop them now?",
       "keep": "Keep Running",
       "stop": "Stop Them Now"
+    },
+    "port": {
+      "title": "Zeronium can't start its engine",
+      "body": "Another app is using port {port}. Quit it and Zeronium connects on its own."
     }
   },
   "account": {

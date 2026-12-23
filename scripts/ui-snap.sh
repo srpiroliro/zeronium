@@ -25,6 +25,7 @@ Presets:
   question    Chat interactive question composer (single-select, multi-select, paged)
   secret      Chat request_secret card (masked fields, link, forever, narrow)
   bots        Bot projects: the panel's bot page (each section, a new bot), New bot project, Settings → Skills
+  updates     Zeronium updates: the sidebar notice (restart here, other devices) and the updates panel
   context     Composer context panel: the ring, the open panel, on-demand/in-context servers, skills, nearly full, loading, failed
   citations   Claim-to-tool-call citation underlines and hover evidence cards (diff, exec, website quote, PDF document quote)
   all         Every preset above
@@ -53,7 +54,7 @@ EOF
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
-		devices|question|secret|bots|context|citations|all)
+		devices|question|secret|bots|context|updates|citations|all)
 			PRESETS+=("$1")
 			shift
 			;;
@@ -163,6 +164,16 @@ add_preset() {
 				'context_panel@1000x980|=ctx_card:true|=ctx_answer:"failed"|#ctx-card-shot|~8-failed'
 			)
 			;;
+		updates)
+			SPECS+=(
+				'app_updates@900x560|!state_restart|~1-restart-here'
+				'app_updates@900x560|!state_restart|^#updates-button|+300|~2-panel'
+				'app_updates@900x560|!state_devices|~3-other-devices'
+				'app_updates@900x560|!state_devices|^#app-update-notice|+300|~4-notice-opens-panel'
+				'app_updates@900x560|!state_downloading|~5-downloading'
+				'engine_update@280x200|!state_port_taken|+300|~6-port-taken'
+			)
+			;;
 		citations)
 			SPECS+=(
 				'citations@780x520|!hover_clear|~1-rest'
@@ -174,6 +185,7 @@ add_preset() {
 			;;
 		all)
 			add_preset devices
+			add_preset updates
 			add_preset question
 			add_preset secret
 			add_preset bots

@@ -852,18 +852,33 @@ local function connection_line(): Node
 end
 
 local function foot_notes(): Node
+	local app_h = ui.use_state(0)
 	local notice_h = ui.use_state(0)
+	local function measured(height: any): (size: { w: number, h: number }) -> ()
+		return function(size)
+			if math.abs(height:peek() - size.h) >= 0.5 then
+				height:set(size.h)
+			end
+		end
+	end
 	return ui.column {
 		w_full = true,
 		shrink = 0,
 		connection_line(),
+		-- Zeronium's own update (a new GitHub release, DIV-032): restart here, or update other devices.
 		ui.div {
 			w_full = true,
-			on_resize = function(size)
-				if math.abs(notice_h:peek() - size.h) >= 0.5 then
-					notice_h:set(size.h)
-				end
+			on_resize = measured(app_h),
+			boundary.screen(boundary.named("shell.boundary.screen.app_update_notice"), "@app/screens/shell/updates", function(updates): Node
+				return updates.Notice()
+			end, { pass = true }),
+		},
+		ui.div {
+			w_full = true,
+			mt = function(): any
+				return if app_h:get() > 0 and notice_h:get() > 0 then "$zeronium.list.gap" else 0
 			end,
+			on_resize = measured(notice_h),
 			boundary.screen(boundary.named("shell.boundary.screen.update_notice"), "@app/screens/engine/update", function(update): Node
 				return update.Notice()
 			end, { pass = true }),
@@ -871,7 +886,7 @@ local function foot_notes(): Node
 		ui.div {
 			w_full = true,
 			mt = function(): any
-				return if notice_h:get() > 0 then "$zeronium.list.gap" else 0
+				return if app_h:get() + notice_h:get() > 0 then "$zeronium.list.gap" else 0
 			end,
 			star(),
 		},

@@ -15,6 +15,7 @@ M.WEBSITE = "https://github.com/srpiroliro/zeronium"
 
 search.index(M.ID, ui.t("settings.about.title"), ui.t("settings.about.terms"), {
 	{ key = "version", title = ui.t("settings.about.version.label"), terms = ui.t("settings.about.version.terms") },
+	{ key = "updates", title = ui.t("settings.about.updates.label"), terms = ui.t("settings.about.updates.terms") },
 	{
 		key = "release_notes",
 		title = ui.t("settings.about.release_notes.label"),
@@ -33,6 +34,33 @@ export type About = {
 }
 
 M.now = ui.shared("about", { app_version = "" } :: About)
+
+-- This device's own update (src/updates.rs `app`): { phase, version, latest?, message?, checked_at?, checks }.
+local updates = ui.shared("updates", { rows = {} })
+local checking = ui.state("settings_about_checking", false)
+
+function M.update_line(a: any?): string
+	local function t(key: string, args: any?): string
+		return locale.s(`settings.about.check.{key}`, args)
+	end
+	if not a then
+		return t("idle")
+	end
+	local p, latest = a.phase, a.latest or ""
+	local line = if p == "off" then t("off")
+		elseif p == "current" then t("current", { version = a.version or "" })
+		elseif p == "available" then a.message or t("available", { latest = latest })
+		elseif p == "downloading" then t("downloading", { latest = latest })
+		elseif p == "ready" then t("ready", { latest = latest })
+		elseif p == "restarting" then t("restarting", { latest = latest })
+		elseif p == "failed" then a.message or t("failed")
+		elseif p == "checking" then t("checking")
+		else t("idle")
+	if type(a.checked_at) == "number" and p ~= "off" and p ~= "checking" then
+		line ..= ` · {t("checked", { when = locale.ago(os.time() - a.checked_at) })}`
+	end
+	return line
+end
 
 function M.build(b: string?): string?
 	if not b or b == "" then
@@ -105,6 +133,39 @@ function M.view(): Node
 						local v = M.now:get().app_version
 						return if v ~= "" then v else "—"
 					end),
+				}),
+				row("updates", {
+					label = ui.t("settings.about.check.label"),
+					description = function(): string
+						local u: any = updates:get()
+						return M.update_line(u and u.app)
+					end,
+					control = ds.Button {
+						ui.t("settings.about.check.now"),
+						tone = "secondary",
+						size = "sm",
+						busy = checking,
+						disabled = function(): boolean
+							local u: any = updates:get()
+							return u == nil or u.app == nil or u.app.checks ~= true
+						end,
+						on_click = function()
+							if checking:peek() then
+								return
+							end
+							checking:set(true)
+							ui.call("updates.run", { kind = "zeronium", device = "", action = "check" }):after(function()
+								checking:set(false)
+							end, function(err: any)
+								checking:set(false)
+								ds.toast.show {
+									title = ui.t("settings.about.check.couldnt"):get(),
+									body = if type(err) == "string" then err else nil,
+									tone = "danger",
+								}
+							end)
+						end,
+					},
 				}),
 				row("copy_version", {
 					label = ui.t("settings.about.version_info.label"),
