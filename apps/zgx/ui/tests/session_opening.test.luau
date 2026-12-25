@@ -50,3 +50,18 @@ test("a chat switched to that's here shows its rows on the first frame", functio
 	end
 	expect(app:error()).to_be_nil()
 end)
+
+test("an offline remote chat shows its retry state and recovers when retried", function()
+	local app: any = mount("chat_fixture.luau")
+	app:resize(960, 700)
+	app:frames(20)
+	opened(app, "remote_offline")
+	app:frames(10)
+	expect(app:has("#transcript")).to_be(false)
+	expect(string.find(app:tree(), "Can't load this chat right now", 1, true) ~= nil).to_be(true)
+	app:click('role:button "Try again"')
+	app:frames(10)
+	expect(app:has("#transcript")).to_be(true)
+	expect(string.find(app:tree("#transcript"), 'text "', 1, true) ~= nil).to_be(true)
+	expect(app:error()).to_be_nil()
+end)

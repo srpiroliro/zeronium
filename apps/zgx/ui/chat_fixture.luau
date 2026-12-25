@@ -316,6 +316,14 @@ ui.command {
 		NEVER_OPEN:set(true)
 	end,
 }
+local REMOTE_OFFLINE = ui.state("fixture_remote_offline", false)
+ui.command {
+	id = "remote_offline",
+	title = "Chats live on an offline peer until retried",
+	run = function()
+		REMOTE_OFFLINE:set(true)
+	end,
+}
 local pending_history: { any }? = nil
 ui.command {
 	id = "history",
@@ -351,6 +359,14 @@ stub.open = function(id: string?)
 		store.draft:set { id = "", text = "" }
 		publish(id)
 	end
+	if REMOTE_OFFLINE:peek() then
+		ui.batch(function()
+			store.messages:set({})
+			store.draft:set { id = "", text = "" }
+			publish(id, { state = "offline" })
+		end)
+		return
+	end
 	if NEVER_OPEN:peek() then
 		ui.batch(function()
 			store.messages:set({})
@@ -373,6 +389,17 @@ stub.open = function(id: string?)
 		return
 	end
 	arrive()
+end
+stub.resync = function(id: string?)
+	note(`resync:{id or "none"}`)
+	if not id then
+		return
+	end
+	REMOTE_OFFLINE:set(false)
+	local whole = TRANSCRIPTS[id] or {}
+	store.messages:set(whole)
+	store.draft:set { id = "", text = "" }
+	publish(id, { state = "ready" })
 end
 ui.effect(function()
 	if store.session:get() == nil and opened and META[opened] then

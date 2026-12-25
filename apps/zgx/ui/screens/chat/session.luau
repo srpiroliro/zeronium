@@ -202,8 +202,7 @@ local function Session(id: Id?): Node
 					action = {
 						label = ui.t("common.retry") :: any,
 						on_click = function()
-							store.open(nil)
-							store.open(which())
+							store.resync(which())
 						end,
 					},
 					fill = true,

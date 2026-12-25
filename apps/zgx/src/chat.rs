@@ -48,6 +48,8 @@ struct Chats {
     views: RefCell<Vec<Weak<View>>>,
     listening: RefCell<Vec<engine::lists::Listening>>,
     held_watch: RefCell<Option<Watch>>,
+    connectivity_watch: RefCell<Option<Watch>>,
+    chat_sync: RefCell<HashMap<String, String>>,
     made_here: RefCell<Vec<String>>,
     creating: RefCell<HashMap<String, Json>>,
     /// Hosts the engine named when it made a chat, kept until WatchChats
@@ -953,6 +955,13 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         let id = text(&id);
         v.open_chat((!id.is_empty()).then_some(id));
     });
+    let v = view.clone();
+    host.action("chat.resync", move |id| {
+        let id = text(&id);
+        if !id.is_empty() {
+            v.resync_chat(id);
+        }
+    });
     let lanes: Rc<RefCell<HashMap<String, Rc<View>>>> = Rc::default();
     {
         let (lanes, host) = (lanes.clone(), host.clone());
@@ -1256,6 +1265,29 @@ impl Chats {
             me.publish_views();
         }));
         *self.listening.borrow_mut() = listening;
+        self.chat_sync.borrow_mut().clear();
+        let weak = Rc::downgrade(self);
+        *self.connectivity_watch.borrow_mut() = Some(rpc.watch("WatchConnectivity", json!({}), move |item| {
+            let Some(me) = weak.upgrade() else { return };
+            let mut next = HashMap::new();
+            for row in item["chats"].as_array().into_iter().flatten() {
+                if let (Some(id), Some(state)) = (row["chatId"].as_str(), row["syncState"].as_str()) {
+                    next.insert(id.to_owned(), state.to_owned());
+                }
+            }
+            let changed = {
+                let mut cur = me.chat_sync.borrow_mut();
+                if *cur == next {
+                    false
+                } else {
+                    *cur = next;
+                    true
+                }
+            };
+            if changed {
+                me.publish_views();
+            }
+        }));
         *self.rpc.borrow_mut() = Some(rpc.clone());
         let conn_turn = self.advance_connect_turn();
         let turn = self.advance_catalog_turn();
@@ -1271,6 +1303,7 @@ impl Chats {
                     return;
                 }
                 *me.here.borrow_mut() = Some(here);
+                me.publish_views();
             }
             if rpc.is_closed() || me.connect_turn.get() != conn_turn {
                 return;
@@ -3313,11 +3346,12 @@ impl View {
         }
         let generation = self.generation.get();
         let weak = Rc::downgrade(self);
+        let weak_end = Rc::downgrade(self);
         let mut params = json!({ "chatId": id, "openingTail": true, "partPatches": true });
         if let Some(open) = self.open.borrow().as_ref() {
             params = with_known(params, open);
         }
-        let transcript = rpc.watch(
+        let transcript = rpc.watch_ending(
             "WatchDocMessages",
             params,
             move |item| {
@@ -3326,6 +3360,22 @@ impl View {
                 {
                     view.heard_frame(item);
                 }
+            },
+            move |why| {
+                if why == "closed" {
+                    return;
+                }
+                let weak_retry = weak_end.clone();
+                engine::get().spawn(async move {
+                    zgx::timer::sleep(std::time::Duration::from_millis(250)).await;
+                    if let Some(view) = weak_retry.upgrade()
+                        && view.generation.get() == generation
+                        && view.rpc.borrow().as_ref().is_some_and(|r| !r.is_closed())
+                    {
+                        view.hold_rows();
+                        view.resubscribe();
+                    }
+                });
             },
         );
         let weak = Rc::downgrade(self);
@@ -3378,6 +3428,20 @@ impl View {
         }
         self.generation.set(self.generation.get() + 1);
         self.subscribe();
+    }
+
+    fn resync_chat(self: &Rc<Self>, id: String) {
+        if self.open_id().as_deref() != Some(id.as_str()) {
+            self.open_chat(Some(id.clone()));
+        } else {
+            self.hold_rows();
+            self.resubscribe();
+        }
+        engine::get().spawn(async move {
+            let _ = engine::get()
+                .call("FocusChat", json!({ "chatId": id, "forceResync": true }))
+                .await;
+        });
     }
 
     fn heard_frame(self: &Rc<Self>, mut frame: Json) {
@@ -7209,7 +7273,35 @@ fn chat_offline(no_connection: bool, unreachable: bool) -> bool {
 
 fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
     let chat = chats.chat(&open.id);
-    let state = if open.heard && (chat.is_some() || !open.entries.is_empty() || !chats.chats_heard.get()) {
+    let is_remote = chat.as_ref().is_some_and(|c| {
+        let dev = c["deviceId"].as_str().unwrap_or_default();
+        !dev.is_empty() && chats.here.borrow().as_deref().is_some_and(|here| here != dev)
+    });
+    let remote_sync = if is_remote {
+        chats.chat_sync.borrow().get(&open.id).cloned()
+    } else {
+        None
+    };
+    let has_remote_messages = chat.as_ref().is_some_and(|c| {
+        c["lastMessageAt"].as_str().is_some_and(|s| !s.is_empty())
+            || c["lastMessageAt"].as_i64().is_some()
+            || c["lastMessagePreview"].as_str().is_some_and(|s| !s.is_empty())
+    });
+    let creating = chats.creating.borrow().contains_key(&open.id);
+    let remote_loading = is_remote
+        && open.entries.is_empty()
+        && !creating
+        && matches!(remote_sync.as_deref(), None | Some("waiting") | Some("connecting"));
+    let remote_offline = is_remote
+        && open.entries.is_empty()
+        && has_remote_messages
+        && !creating
+        && remote_sync.as_deref() == Some("offline");
+    let state = if remote_offline {
+        "offline"
+    } else if remote_loading {
+        "loading"
+    } else if open.heard && (chat.is_some() || !open.entries.is_empty() || !chats.chats_heard.get()) {
         "ready"
     } else if chats.chats_heard.get() && chat.is_none() {
         "missing"
@@ -9647,6 +9739,67 @@ mod tests {
     }
 
     #[test]
+    fn remote_chat_session_value_reflects_sync_loading_offline_and_ready() {
+        let chats = Chats::default();
+        *chats.here.borrow_mut() = Some("desk-a".into());
+        chats.chats_heard.set(true);
+        chats.chats.borrow_mut().insert(
+            "r1".into(),
+            json!({
+                "id": "r1",
+                "deviceId": "desk-b",
+                "title": "Remote chat",
+                "lastMessageAt": "2026-12-24T10:00:00Z",
+            }),
+        );
+        chats.chats.borrow_mut().insert(
+            "r-empty".into(),
+            json!({
+                "id": "r-empty",
+                "deviceId": "desk-b",
+                "title": "Brand new empty remote chat",
+            }),
+        );
+
+        let state_of = |open: &Open| -> String {
+            match super::session_value(&chats, open, false).field("state") {
+                Some(Value::Str(s)) => s.to_string(),
+                other => panic!("expected state string, got {other:?}"),
+            }
+        };
+
+        let open_empty = Open { id: "r1".into(), heard: true, ..Open::default() };
+
+        // Before initial sync completes (waiting / connecting / untracked), must NOT show fake "ready".
+        assert_eq!(state_of(&open_empty), "loading");
+        chats.chat_sync.borrow_mut().insert("r1".into(), "connecting".into());
+        assert_eq!(state_of(&open_empty), "loading");
+
+        // Host offline while chat has remote messages and zero cached entries -> "offline" with Retry.
+        chats.chat_sync.borrow_mut().insert("r1".into(), "offline".into());
+        assert_eq!(state_of(&open_empty), "offline");
+
+        // Brand-new empty chat with no remote messages on offline host -> "ready" (truly empty).
+        let open_new = Open { id: "r-empty".into(), heard: true, ..Open::default() };
+        chats.chat_sync.borrow_mut().insert("r-empty".into(), "offline".into());
+        assert_eq!(state_of(&open_new), "ready");
+
+        // Once initial sync settles -> "ready".
+        chats.chat_sync.borrow_mut().insert("r1".into(), "synced".into());
+        assert_eq!(state_of(&open_empty), "ready");
+
+        // Cached local entries ALWAYS display immediately ("ready") even if host is offline.
+        chats.chat_sync.borrow_mut().insert("r1".into(), "offline".into());
+        let open_cached = Open {
+            id: "r1".into(),
+            heard: true,
+            entries: vec![Entry::new(json!({ "id": "m1", "role": "user" }))],
+            ..Open::default()
+        };
+        assert_eq!(state_of(&open_cached), "ready");
+    }
+
+    #[test]
     fn attachments_round_trip_through_the_prompt() {
         let prompt = with_attachments("", &["/tmp/a.png".into()], 1);
         let (words, paths) = split_attachments(&prompt);
@@ -10612,5 +10765,25 @@ mod approval_parts_tests {
             "This secret request has already ended."
         );
         assert_eq!(super::secret_error("offline"), "offline");
+    }
+
+    #[test]
+    fn session_opening_luau_tests_pass() {
+        let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
+        for filter in [
+            "a chat that comes in a moment opens with no skeleton on its way",
+            "a chat that doesn't come shows its skeleton once it has been a while",
+            "a chat switched to that's here shows its rows on the first frame",
+            "an offline remote chat shows its retry state and recovers when retried",
+        ] {
+            let report = zgx_script::test_runner::run(&ui, Some(filter), |outcome| {
+                if let Some(failure) = &outcome.failure {
+                    eprintln!("{}: {failure}", outcome.name);
+                }
+            })
+            .expect("luau tests load");
+            assert!(report.outcomes.len() >= 1, "no tests matched {filter}");
+            assert_eq!(report.failed(), 0, "{filter}: {report:?}");
+        }
     }
 }

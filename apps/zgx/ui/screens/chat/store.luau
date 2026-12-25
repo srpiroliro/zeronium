@@ -96,6 +96,11 @@ function M.open(id: string?)
 	watching:set(key)
 	ui.invoke("chat.open", id)
 end
+function M.resync(id: string?)
+	if id and id ~= "" then
+		ui.invoke("chat.resync", id)
+	end
+end
 route.opening = function(id: string)
 	M.open(id)
 end
