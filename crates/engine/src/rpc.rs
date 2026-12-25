@@ -2469,8 +2469,8 @@ fn doc_messages_stream_from(
                     }
                     _ => None,
                 };
+                let usage = current.context_usage.or_else(|| doc.context_usage());
                 prev = Some(current);
-                let usage = doc.context_usage();
                 if frame.is_empty_delta() && usage == previous_usage && replay_baseline.is_none() {
                     continue;
                 }
@@ -3404,10 +3404,17 @@ impl RpcService for EngineRpc {
                 RpcReply::value(&serde_json::json!({}))
             }
             methods::FOCUS_CHAT => {
+                let force_resync = params
+                    .get("forceResync")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let p: ChatParams = parse_params(params)?;
-                self.doc_host
-                    .focus_chat(&p.chat_id)
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let res = if force_resync {
+                    self.doc_host.resync_chat(&p.chat_id)
+                } else {
+                    self.doc_host.focus_chat(&p.chat_id)
+                };
+                res.map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({}))
             }
             methods::WATCH_DOC_MESSAGES => {

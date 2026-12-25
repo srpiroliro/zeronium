@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
@@ -70,7 +70,16 @@ pub struct DocHostConfig {
     pub default_harness: HarnessId,
 }
 
-pub type PeerSyncHook = Arc<dyn Fn(&str, &str) + Send + Sync>;
+pub trait PeerDocSync: Send + Sync {
+    /// Ensure the remote chat has a supervised doc sync stream toward `host_device`.
+    /// When `force` is true, wake/probe the peer and restart any stalled stream immediately.
+    fn ensure_chat_sync(&self, host_device: &str, chat_id: &str, force: bool);
+    /// Current sync state of this remote chat on its doc stream.
+    fn chat_sync_state(&self, host_device: &str, chat_id: &str) -> zeronium_proto::ChatSyncState;
+    /// Whether a live doc stream is currently connected for this remote chat.
+    fn chat_connected(&self, host_device: &str, chat_id: &str) -> bool;
+}
+
 pub type PeerBlobFetcher = Arc<
     dyn Fn(String, String) -> futures::future::BoxFuture<'static, Result<Vec<u8>, String>>
         + Send
@@ -98,13 +107,21 @@ struct DocHostInner {
     transfers: watch::Sender<Vec<zeronium_proto::TransferProgress>>,
     executing: Mutex<HashSet<String>>,
     links: OnceLock<Arc<zeronium_rpc::LinkCache>>,
-    peer_sync_hook: Mutex<Option<PeerSyncHook>>,
+    peer_doc_sync: Mutex<Option<Arc<dyn PeerDocSync>>>,
     peer_blob_fetcher: Mutex<Option<PeerBlobFetcher>>,
     peer_reconnect_wake: Arc<tokio::sync::Notify>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn read_lock<T>(rw: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    rw.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn write_lock<T>(rw: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    rw.write().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn sent_message_id(entry: &SessionCommandEntry) -> Option<&str> {
@@ -271,6 +288,7 @@ pub enum FinishQueueEditOutcome {
 pub struct TranscriptSnapshot {
     pub entries: Arc<Vec<Arc<SessionMessageEntry>>>,
     pub replay_baseline: Arc<zeronium_doc::TranscriptBaseline>,
+    pub context_usage: Option<zeronium_proto::ContextUsage>,
 }
 
 const DIRTY_MESSAGES: u8 = 1 << 0;
@@ -280,11 +298,13 @@ const DIRTY_COMMANDS: u8 = 1 << 2;
 pub struct ChatDocHandle {
     chat_id: String,
     device_id: String,
-    doc: Arc<SessionDoc>,
+    doc: RwLock<Arc<SessionDoc>>,
     messages_tx: watch::Sender<TranscriptSnapshot>,
     transcript_import: Mutex<()>,
     transcript_history: Arc<Mutex<crate::transcript_history::TranscriptHistory>>,
     queue_tx: watch::Sender<Vec<QueuedMessage>>,
+    changed_tx: watch::Sender<u64>,
+    commands_tx: watch::Sender<u64>,
     changes: watch::Receiver<u64>,
     dirty_roots: Arc<AtomicU8>,
     drain_lock: tokio::sync::Mutex<()>,
@@ -298,7 +318,7 @@ pub struct ChatDocHandle {
     snapshot_bytes: AtomicUsize,
     writers: Arc<AtomicUsize>,
     pub(crate) persistence: Option<Arc<crate::chat_persistence::ChatPersistence>>,
-    _sub: loro::Subscription,
+    sub: Mutex<loro::Subscription>,
     #[cfg(test)]
     queue_publishes: AtomicUsize,
     #[cfg(test)]
@@ -341,8 +361,8 @@ pub(crate) fn latest_switch(
 }
 
 impl ChatDocHandle {
-    pub fn doc_ref(&self) -> &Arc<SessionDoc> {
-        &self.doc
+    pub fn doc_ref(&self) -> Arc<SessionDoc> {
+        self.doc()
     }
 
     pub fn subscribe_changes(&self) -> watch::Receiver<u64> {
@@ -353,8 +373,34 @@ impl ChatDocHandle {
         self.last_access.store(now_ms(), Ordering::Relaxed);
     }
 
+    pub fn has_viewers(&self) -> bool {
+        self.messages_tx.receiver_count() > 0 || self.queue_tx.receiver_count() > 0
+    }
+
+    pub fn has_external_doc_refs(&self) -> bool {
+        Arc::strong_count(&*read_lock(&self.doc)) > 1
+    }
+
+    pub fn has_pending_remote_work(&self) -> bool {
+        if self.writers.load(Ordering::Acquire) > 0 {
+            return true;
+        }
+        let doc = self.doc();
+        if doc.read_commands().is_ok_and(|cmds| {
+            cmds.iter().any(|c| {
+                c.status == SessionCommandStatus::Pending && c.issued_by == self.device_id
+            })
+        }) {
+            return true;
+        }
+        doc.read_queue().is_ok_and(|q| {
+            q.iter().any(|item| item.issued_by == self.device_id)
+        })
+    }
+
     pub(crate) fn continues_with_sent_message(&self) -> bool {
-        let in_flight = self.doc.read_commands().is_ok_and(|commands| {
+        let doc = self.doc();
+        let in_flight = doc.read_commands().is_ok_and(|commands| {
             let pending: Vec<&str> = commands
                 .iter()
                 .filter(|c| c.status == SessionCommandStatus::Pending)
@@ -367,7 +413,7 @@ impl ChatDocHandle {
                 })
                 .collect();
             !pending.is_empty()
-                && self.doc.read_entries_shared().is_ok_and(|entries| {
+                && doc.read_entries_shared().is_ok_and(|entries| {
                     pending
                         .iter()
                         .any(|id| !entries.iter().any(|e| e.id == *id))
@@ -379,7 +425,7 @@ impl ChatDocHandle {
         if self.queue_paused.load(Ordering::Acquire) {
             return false;
         }
-        let Ok(Some(head)) = self.doc.read_queue().map(|q| q.into_iter().next()) else {
+        let Ok(Some(head)) = doc.read_queue().map(|q| q.into_iter().next()) else {
             return false;
         };
         head.delivery_gate.is_none()
@@ -396,8 +442,9 @@ impl ChatDocHandle {
         transcript: &zeronium_proto::voice::VoiceTranscript,
     ) -> Result<Option<String>, EngineError> {
         let _owner = lock(&self.transcript_import);
+        let doc = self.doc();
         zeronium_doc::voice::commit_voice_transcript(
-            &self.doc,
+            &doc,
             transcript,
             &self.device_id,
             chrono::Utc::now().timestamp_millis(),
@@ -405,20 +452,20 @@ impl ChatDocHandle {
         .map_err(EngineError::from)
     }
 
-    pub fn doc(&self) -> &SessionDoc {
-        &self.doc
+    pub fn doc(&self) -> Arc<SessionDoc> {
+        read_lock(&self.doc).clone()
     }
 
     pub fn writer(&self) -> DocWriter {
         self.writers.fetch_add(1, Ordering::AcqRel);
         DocWriter {
-            doc: self.doc.clone(),
+            doc: self.doc(),
             writers: self.writers.clone(),
         }
     }
 
     pub fn doc_arc(&self) -> Arc<SessionDoc> {
-        self.doc.clone()
+        self.doc()
     }
 
     pub fn watch_messages(&self) -> watch::Receiver<TranscriptSnapshot> {
@@ -430,7 +477,7 @@ impl ChatDocHandle {
             }
             self.messages_tx.subscribe()
         };
-        self.doc.set_keep_read_cache(true);
+        self.doc().set_keep_read_cache(true);
         if self.mirror_dirty.load(Ordering::Acquire) {
             self.publish_messages_locked();
         }
@@ -446,7 +493,7 @@ impl ChatDocHandle {
 
     fn steer_slot(&self, id: &str) -> Result<usize, DocError> {
         let mut steered = lock(&self.steered_rows);
-        let queue = self.doc.read_queue()?;
+        let queue = self.doc().read_queue()?;
         steered.retain(|row| queue.iter().any(|q| &q.id == row));
         let slot = queue
             .iter()
@@ -463,7 +510,7 @@ impl ChatDocHandle {
     fn publish_queue(&self) {
         #[cfg(test)]
         self.queue_publishes.fetch_add(1, Ordering::Relaxed);
-        match self.doc.read_queue() {
+        match self.doc().read_queue() {
             Ok(items) => {
                 self.queue_tx.send_if_modified(|slot| {
                     if *slot == items {
@@ -490,10 +537,11 @@ impl ChatDocHandle {
         text: &str,
         created_at: i64,
     ) -> Result<(), DocError> {
-        if self.doc.read_entries_shared()?.iter().any(|e| e.id == message_id) {
+        let doc = self.doc();
+        if doc.read_entries_shared()?.iter().any(|e| e.id == message_id) {
             return Ok(());
         }
-        self.doc.push_message(&SessionMessageEntry {
+        doc.push_message(&SessionMessageEntry {
             id: message_id.to_string(),
             role: MessageRole::User,
             parts: vec![MessagePart::Text {
@@ -517,7 +565,8 @@ impl ChatDocHandle {
         before_message_id: Option<&str>,
     ) -> Result<bool, DocError> {
         let ((from_id, from), (to_id, to)) = (from, to);
-        let entries = self.doc.read_entries_shared()?;
+        let doc = self.doc();
+        let entries = doc.read_entries_shared()?;
         if entries.is_empty() {
             return Ok(false);
         }
@@ -536,7 +585,7 @@ impl ChatDocHandle {
                 .take_while(|entry| entry.role == MessageRole::User)
                 .count(),
         };
-        self.doc.insert_message_before_last(before, &SessionMessageEntry {
+        doc.insert_message_before_last(before, &SessionMessageEntry {
             id: id.clone(),
             role: MessageRole::System,
             parts: vec![MessagePart::Switch {
@@ -553,7 +602,7 @@ impl ChatDocHandle {
             duration_ms: None,
             citations: Vec::new(),
         })?;
-        self.doc.mark_provider_switched()?;
+        doc.mark_provider_switched()?;
         Ok(true)
     }
 
@@ -562,7 +611,7 @@ impl ChatDocHandle {
         message_id: &str,
         citations: &[zeronium_proto::ClaimCitation],
     ) -> Result<bool, DocError> {
-        let changed = self.doc.set_message_citations(message_id, citations)?;
+        let changed = self.doc().set_message_citations(message_id, citations)?;
         if changed {
             self.publish_messages();
         }
@@ -572,7 +621,8 @@ impl ChatDocHandle {
     pub fn mark_abandoned_streams(&self, note: &str) -> Result<Vec<(String, i64)>, DocError> {
         let mut stamped = Vec::new();
         let mut chips_changed = false;
-        for entry in self.doc.read_entries_shared()? {
+        let doc = self.doc();
+        for entry in doc.read_entries_shared()? {
             if entry.role != MessageRole::Assistant || entry.device_id != self.device_id {
                 continue;
             }
@@ -584,17 +634,14 @@ impl ChatDocHandle {
                 } = part
                 {
                     chips_changed |=
-                        self.doc
-                            .update_subagent_chip(id, None, Some("failed"), None)?;
+                        doc.update_subagent_chip(id, None, Some("failed"), None)?;
                 }
             }
             if entry.status == Some(MessageStatus::Streaming)
-                && self
-                    .doc
-                    .set_message_status(&entry.id, MessageStatus::Aborted)?
+                && doc.set_message_status(&entry.id, MessageStatus::Aborted)?
             {
                 let part_id = format!("{}-recovery", entry.id);
-                if let Err(err) = self.doc.append_error_part(&entry.id, &part_id, note) {
+                if let Err(err) = doc.append_error_part(&entry.id, &part_id, note) {
                     tracing::warn!(chat = %self.chat_id, error = %err, "recovery note append failed");
                 }
                 stamped.push((entry.id.clone(), entry.created_at));
@@ -608,10 +655,11 @@ impl ChatDocHandle {
 
     pub fn note_turn_failure(&self, key: &str, note: &str) -> Result<(), DocError> {
         let id = format!("{key}-interrupted");
-        if self.doc.read_entries_shared()?.iter().any(|entry| entry.id == id) {
+        let doc = self.doc();
+        if doc.read_entries_shared()?.iter().any(|entry| entry.id == id) {
             return Ok(());
         }
-        self.doc.push_message(&SessionMessageEntry {
+        doc.push_message(&SessionMessageEntry {
             id: id.clone(),
             role: MessageRole::Assistant,
             parts: Vec::new(),
@@ -622,8 +670,7 @@ impl ChatDocHandle {
             duration_ms: None,
             citations: Vec::new(),
         })?;
-        self.doc
-            .append_error_part(&id, &format!("{id}-note"), note)?;
+        doc.append_error_part(&id, &format!("{id}-note"), note)?;
         self.publish_messages();
         Ok(())
     }
@@ -631,7 +678,8 @@ impl ChatDocHandle {
     /// Answers a message that reached the transcript but whose turn never started, so it doesn't
     /// sit there unanswered with no sign of what went wrong.
     pub fn note_refused_send(&self, message_id: &str, reason: &str) -> Result<bool, DocError> {
-        let entries = self.doc.read_entries_shared()?;
+        let doc = self.doc();
+        let entries = doc.read_entries_shared()?;
         let Some(at) = entries.iter().position(|entry| entry.id == message_id) else {
             return Ok(false);
         };
@@ -642,7 +690,7 @@ impl ChatDocHandle {
             return Ok(false);
         }
         let id = format!("{message_id}-refused");
-        self.doc.push_message(&SessionMessageEntry {
+        doc.push_message(&SessionMessageEntry {
             id: id.clone(),
             role: MessageRole::Assistant,
             parts: Vec::new(),
@@ -653,7 +701,7 @@ impl ChatDocHandle {
             duration_ms: None,
             citations: Vec::new(),
         })?;
-        self.doc.append_error_part(
+        doc.append_error_part(
             &id,
             &format!("{id}-note"),
             &format!("This message couldn't start a turn: {reason}"),
@@ -669,14 +717,17 @@ impl ChatDocHandle {
 
     fn publish_messages_locked(&self) {
         self.mirror_dirty.store(false, Ordering::Release);
-        match self.doc.read_entries_shared() {
+        let doc = self.doc();
+        match doc.read_entries_shared() {
             Ok(entries) => {
                 let replay_baseline =
-                    lock(&self.transcript_history).snapshot(self.doc.doc(), &entries);
+                    lock(&self.transcript_history).snapshot(doc.doc(), &entries);
                 let joined = zeronium_doc::join_continuation_shared(entries);
+                let context_usage = doc.context_usage();
                 self.messages_tx.send_replace(TranscriptSnapshot {
                     entries: Arc::new(joined),
                     replay_baseline: replay_baseline.clone(),
+                    context_usage,
                 });
             }
             Err(err) => {
@@ -695,7 +746,7 @@ impl ChatDocHandle {
         if self.messages_tx.receiver_count() == 0 {
             self.mirror_dirty.store(true, Ordering::Release);
             self.messages_tx.send_replace(TranscriptSnapshot::default());
-            self.doc.set_keep_read_cache(false);
+            self.doc().set_keep_read_cache(false);
             *lock(&self.transcript_history) = Default::default();
         } else {
             self.publish_messages_locked();
@@ -716,7 +767,7 @@ impl ChatDocHandle {
             .load(Ordering::Relaxed)
             .max(self.persistence.as_ref().map_or(0, |p| p.snapshot_bytes()));
         (bytes * RESIDENT_BYTES_PER_SNAPSHOT_BYTE).max(DOC_RESIDENT_FLOOR_BYTES)
-            + self.doc.cached_bytes()
+            + self.doc().cached_bytes()
     }
 }
 
@@ -742,7 +793,7 @@ impl DocHost {
                 transfers: watch::channel(Vec::new()).0,
                 executing: Mutex::new(HashSet::new()),
                 links: OnceLock::new(),
-                peer_sync_hook: Mutex::new(None),
+                peer_doc_sync: Mutex::new(None),
                 peer_blob_fetcher: Mutex::new(None),
                 peer_reconnect_wake: Arc::new(tokio::sync::Notify::new()),
             }),
@@ -860,8 +911,13 @@ impl DocHost {
         let _ = self.inner.links.set(links);
     }
 
-    pub fn set_peer_sync_hook(&self, hook: PeerSyncHook) {
-        *lock(&self.inner.peer_sync_hook) = Some(hook);
+    pub fn set_peer_doc_sync(&self, sync: Arc<dyn PeerDocSync>) {
+        *lock(&self.inner.peer_doc_sync) = Some(sync);
+        self.refresh_connectivity();
+    }
+
+    pub fn notify_doc_sync_changed(&self) {
+        self.refresh_connectivity();
     }
 
     pub fn set_peer_blob_fetcher(&self, fetcher: PeerBlobFetcher) {
@@ -871,7 +927,7 @@ impl DocHost {
     pub fn notify_peer_online(&self, device_id: &str) {
         self.inner.peer_reconnect_wake.notify_waiters();
         self.refresh_connectivity();
-        // Also retry pending attachments for any open chats hosted by `device_id`.
+        // Re-sync currently open/active remote chats hosted by `device_id`.
         let chats = self.chats_for_remote_host(device_id);
         for chat_id in chats {
             self.trigger_peer_sync(&chat_id);
@@ -882,35 +938,64 @@ impl DocHost {
         self.open_local(chat_id)
     }
 
+    pub fn is_chat_active(&self, chat_id: &str) -> bool {
+        let Some(handle) = lock(&self.inner.handles).get(chat_id).cloned() else {
+            return false;
+        };
+        handle.has_viewers() || handle.has_pending_remote_work()
+    }
+
+    /// Returns remote chats hosted by `target_device_id` to sync on reconnect:
+    /// actively viewed or pending-work handles first, then warm resident handles,
+    /// then the most recent non-archived chats with a local snapshot in SQLite
+    /// (checked via `has_snapshot` without merging deltas), bounded to `WARM_DOC_CAP`
+    /// so reconnecting never exhausts QUIC's 256-stream cap.
     pub fn chats_for_remote_host(&self, target_device_id: &str) -> Vec<String> {
-        let mut out: HashSet<String> = HashSet::new();
-        let open_ids: Vec<String> = lock(&self.inner.handles).keys().cloned().collect();
-        for chat_id in open_ids {
-            if self.remote_host_for(&chat_id).as_deref() == Some(target_device_id) {
-                out.insert(chat_id);
+        let handles: Vec<Arc<ChatDocHandle>> = {
+            let map = lock(&self.inner.handles);
+            map.values().cloned().collect()
+        };
+        let mut active: Vec<String> = Vec::new();
+        let mut warm: Vec<(i64, String)> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for handle in handles {
+            if self.remote_host_for(&handle.chat_id).as_deref() != Some(target_device_id) {
+                continue;
+            }
+            seen.insert(handle.chat_id.clone());
+            if handle.has_viewers() || handle.has_pending_remote_work() {
+                active.push(handle.chat_id.clone());
+            } else {
+                warm.push((
+                    handle.last_access.load(Ordering::Relaxed),
+                    handle.chat_id.clone(),
+                ));
             }
         }
-        if let Some(workspace) = self.workspace()
-            && let Ok(chats) = workspace.read_chats()
+        active.sort();
+        warm.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let warm_budget = WARM_DOC_CAP.saturating_sub(active.len());
+        active.extend(warm.into_iter().take(warm_budget).map(|(_, id)| id));
+
+        let stored_budget = WARM_DOC_CAP.saturating_sub(active.len());
+        if stored_budget > 0
+            && let Some(ws) = self.workspace()
+            && let Ok(mut chats) = ws.read_chats()
         {
-            for chat in chats {
-                if chat.device_id == target_device_id && !chat.archived {
-                    // Sync chats that already have local state or are open.
-                    if out.contains(&chat.id)
-                        || self
-                            .inner
-                            .store
-                            .has_snapshot(&chat.id)
-                            .unwrap_or(false)
-                    {
-                        out.insert(chat.id);
-                    }
-                }
-            }
+            chats.retain(|c| {
+                !c.archived
+                    && c.device_id == target_device_id
+                    && !seen.contains(&c.id)
+                    && self.inner.store.has_snapshot(&c.id).unwrap_or(false)
+            });
+            chats.sort_unstable_by(|a, b| {
+                let ka = a.last_message_at.unwrap_or(a.created_at);
+                let kb = b.last_message_at.unwrap_or(b.created_at);
+                kb.cmp(&ka).then_with(|| a.id.cmp(&b.id))
+            });
+            active.extend(chats.into_iter().take(stored_budget).map(|c| c.id));
         }
-        let mut list: Vec<String> = out.into_iter().collect();
-        list.sort();
-        list
+        active
     }
 
     pub fn store_local_sidecar(&self, blob_ref: &str, bytes: Vec<u8>) {
@@ -922,12 +1007,16 @@ impl DocHost {
     }
 
     fn trigger_peer_sync(&self, chat_id: &str) {
+        self.trigger_peer_sync_with(chat_id, false);
+    }
+
+    fn trigger_peer_sync_with(&self, chat_id: &str, force: bool) {
         let Some(host_device) = self.remote_host_for(chat_id) else {
             return;
         };
-        let hook = lock(&self.inner.peer_sync_hook).clone();
-        if let Some(hook) = hook {
-            hook(&host_device, chat_id);
+        let sync = lock(&self.inner.peer_doc_sync).clone();
+        if let Some(sync) = sync {
+            sync.ensure_chat_sync(&host_device, chat_id, force);
         }
     }
 
@@ -962,83 +1051,40 @@ impl DocHost {
     }
 
     pub fn open(&self, chat_id: &str) -> Result<Arc<ChatDocHandle>, EngineError> {
-        self.open_local(chat_id)
+        let handle = self.open_local(chat_id)?;
+        self.trigger_peer_sync(chat_id);
+        Ok(handle)
     }
 
     pub fn focus_chat(&self, chat_id: &str) -> Result<(), EngineError> {
         let _ = self.open_local(chat_id)?;
+        self.trigger_peer_sync(chat_id);
         Ok(())
     }
 
-    pub fn open_local(&self, chat_id: &str) -> Result<Arc<ChatDocHandle>, EngineError> {
-        if chat_id.is_empty() {
-            return Err(EngineError::Other("a chat needs an id".into()));
-        }
-        {
-            let handles = lock(&self.inner.handles);
-            if let Some(handle) = handles.get(chat_id) {
-                handle.touch();
-                return Ok(handle.clone());
-            }
-        }
-        let opening = lock(&self.inner.opening);
-        if let Some(handle) = lock(&self.inner.handles).get(chat_id) {
-            handle.touch();
-            return Ok(handle.clone());
-        }
-        self.inner.document_loads.fetch_add(1, Ordering::Relaxed);
-        let stored = self
-            .inner
-            .store
-            .load_loro_doc_with_cursor(chat_id)
-            .map_err(|err| match err {
-                zeronium_sync::StoreError::Loro(e) => {
-                    EngineError::Other(format!("snapshot import failed: {e}"))
-                }
-                other => EngineError::Store(other),
-            })?;
-        let mut snapshot_len = 0usize;
-        let mut chat2_cursor = 0u64;
-        let doc = match stored {
-            Some((raw, cursor, _epoch, bytes_len)) => {
-                snapshot_len = bytes_len;
-                chat2_cursor = cursor;
-                SessionDoc::from_doc(raw)
-            }
-            None => {
-                let doc = SessionDoc::init(chat_id)?;
-                if let Ok(snapshot) = doc.export_snapshot() {
-                    let _ = self.inner.store.save_snapshot_with_cursor(
-                        chat_id,
-                        &snapshot,
-                        0,
-                        crate::chat_persistence::CHAT2_DOC_EPOCH,
-                    );
-                }
-                doc
-            }
-        };
-        let doc = Arc::new(doc);
-        let persistence = Some(crate::chat_persistence::ChatPersistence::new(
-            &doc,
-            self.inner.store.clone(),
-            chat_id.to_string(),
-            chat2_cursor,
-        ));
-        let changed_persistence = persistence.clone();
+    pub fn resync_chat(&self, chat_id: &str) -> Result<(), EngineError> {
+        let _ = self.open_local(chat_id)?;
+        self.trigger_peer_sync_with(chat_id, true);
+        Ok(())
+    }
 
-        let (changed_tx, changed_rx) = watch::channel(0u64);
-        let (commands_tx, commands_rx) = watch::channel(0u64);
-        let dirty_roots = Arc::new(AtomicU8::new(0));
+    fn attach_doc_subscription(
+        doc: &Arc<SessionDoc>,
+        dirty_roots: &Arc<AtomicU8>,
+        transcript_history: &Arc<Mutex<crate::transcript_history::TranscriptHistory>>,
+        messages_tx: &watch::Sender<TranscriptSnapshot>,
+        persistence: &Option<Arc<crate::chat_persistence::ChatPersistence>>,
+        commands_tx: &watch::Sender<u64>,
+        changed_tx: &watch::Sender<u64>,
+    ) -> loro::Subscription {
         let dirty_roots_cb = dirty_roots.clone();
-        let (messages_tx, _) = watch::channel(TranscriptSnapshot::default());
-        let transcript_history = Arc::new(Mutex::new(
-            crate::transcript_history::TranscriptHistory::default(),
-        ));
         let history = transcript_history.clone();
         let watched = messages_tx.clone();
-        let weak_doc = Arc::downgrade(&doc);
-        let sub = doc.doc().subscribe_root(Arc::new(move |diff| {
+        let changed_persistence = persistence.clone();
+        let commands_tx = commands_tx.clone();
+        let changed_tx = changed_tx.clone();
+        let weak_doc = Arc::downgrade(doc);
+        doc.doc().subscribe_root(Arc::new(move |diff| {
             let mut mask = 0u8;
             for change in &diff.events {
                 match change.path.first() {
@@ -1072,7 +1118,89 @@ impl DocHost {
                 commands_tx.send_modify(|v| *v = v.wrapping_add(1));
             }
             changed_tx.send_modify(|v| *v = v.wrapping_add(1));
-        }));
+        }))
+    }
+
+    pub fn open_local(&self, chat_id: &str) -> Result<Arc<ChatDocHandle>, EngineError> {
+        if chat_id.is_empty() {
+            return Err(EngineError::Other("a chat needs an id".into()));
+        }
+        {
+            let handles = lock(&self.inner.handles);
+            if let Some(handle) = handles.get(chat_id) {
+                handle.touch();
+                return Ok(handle.clone());
+            }
+        }
+        let opening = lock(&self.inner.opening);
+        if let Some(handle) = lock(&self.inner.handles).get(chat_id) {
+            handle.touch();
+            return Ok(handle.clone());
+        }
+        self.inner.document_loads.fetch_add(1, Ordering::Relaxed);
+        let stored = self
+            .inner
+            .store
+            .load_loro_doc_with_cursor(chat_id)
+            .map_err(|err| match err {
+                zeronium_sync::StoreError::Loro(e) => {
+                    EngineError::Other(format!("snapshot import failed: {e}"))
+                }
+                other => EngineError::Store(other),
+            })?;
+        let mut snapshot_len = 0usize;
+        let mut chat2_cursor = 0u64;
+        let is_remote = self.remote_host_for(chat_id).is_some();
+        let doc = match stored {
+            Some((raw, cursor, _epoch, bytes_len)) => {
+                snapshot_len = bytes_len;
+                chat2_cursor = cursor;
+                SessionDoc::from_doc(raw)
+            }
+            None if is_remote => {
+                // Unsynced remote chats start with a pure empty LoroDoc (zero local ops,
+                // empty oplog_vv) so importing a compacted shallow snapshot from the host
+                // applies directly without triggering a spurious rebase or writing an empty
+                // placeholder row to SQLite.
+                SessionDoc::from_doc(loro::LoroDoc::new())
+            }
+            None => {
+                let doc = SessionDoc::init(chat_id)?;
+                if let Ok(snapshot) = doc.export_snapshot() {
+                    let _ = self.inner.store.save_snapshot_with_cursor(
+                        chat_id,
+                        &snapshot,
+                        0,
+                        crate::chat_persistence::CHAT2_DOC_EPOCH,
+                    );
+                }
+                doc
+            }
+        };
+        let doc = Arc::new(doc);
+        let persistence = Some(crate::chat_persistence::ChatPersistence::new(
+            &doc,
+            self.inner.store.clone(),
+            chat_id.to_string(),
+            chat2_cursor,
+        ));
+
+        let (changed_tx, changed_rx) = watch::channel(0u64);
+        let (commands_tx, commands_rx) = watch::channel(0u64);
+        let dirty_roots = Arc::new(AtomicU8::new(0));
+        let (messages_tx, _) = watch::channel(TranscriptSnapshot::default());
+        let transcript_history = Arc::new(Mutex::new(
+            crate::transcript_history::TranscriptHistory::default(),
+        ));
+        let sub = Self::attach_doc_subscription(
+            &doc,
+            &dirty_roots,
+            &transcript_history,
+            &messages_tx,
+            &persistence,
+            &commands_tx,
+            &changed_tx,
+        );
         let initial_queue = doc.read_queue().unwrap_or_default();
         let recovered_queue_pending = !initial_queue.is_empty();
         let (queue_tx, _) = watch::channel(initial_queue);
@@ -1081,11 +1209,13 @@ impl DocHost {
         let handle = Arc::new(ChatDocHandle {
             chat_id: chat_id.to_string(),
             device_id: self.inner.config.device_id.clone(),
-            doc: doc.clone(),
+            doc: RwLock::new(doc),
             messages_tx,
             transcript_import: Mutex::default(),
             transcript_history,
             queue_tx,
+            changed_tx,
+            commands_tx,
             changes: changed_rx.clone(),
             dirty_roots,
             drain_lock: tokio::sync::Mutex::new(()),
@@ -1099,7 +1229,7 @@ impl DocHost {
             snapshot_bytes: AtomicUsize::new(snapshot_len),
             writers: Arc::new(AtomicUsize::new(0)),
             persistence,
-            _sub: sub,
+            sub: Mutex::new(sub),
             #[cfg(test)]
             queue_publishes: AtomicUsize::new(0),
             #[cfg(test)]
@@ -1128,8 +1258,8 @@ impl DocHost {
         rebased: SessionDoc,
     ) -> Result<Arc<ChatDocHandle>, EngineError> {
         let bytes = rebased.export_snapshot()?;
-        let old = lock(&self.inner.handles).remove(chat_id);
-        let cursor = old
+        let existing = lock(&self.inner.handles).get(chat_id).cloned();
+        let cursor = existing
             .as_ref()
             .and_then(|h| h.persistence.as_ref().map(|p| p.cursor()))
             .unwrap_or(0);
@@ -1139,24 +1269,46 @@ impl DocHost {
             cursor,
             crate::chat_persistence::CHAT2_DOC_EPOCH,
         )?;
-        let fresh = self.open_local(chat_id)?;
-        if let Some(old) = old {
-            if old.messages_tx.receiver_count() > 0
-                && let Ok(entries) = fresh.doc.read_entries_shared()
-            {
-                let joined = zeronium_doc::join_continuation_shared(entries);
-                old.messages_tx.send_replace(TranscriptSnapshot {
-                    entries: Arc::new(joined),
-                    replay_baseline: Arc::default(),
-                });
+        let Some(handle) = existing else {
+            return self.open_local(chat_id);
+        };
+
+        // Swap the SessionDoc inside the existing ChatDocHandle so active WatchDocMessages,
+        // WatchQueue, WatchWaitingMessages, and chat_task subscriptions keep flowing seamlessly.
+        let next_doc = Arc::new(rebased);
+        let watched = handle.messages_tx.receiver_count() > 0;
+        next_doc.set_keep_read_cache(watched);
+        let next_sub = Self::attach_doc_subscription(
+            &next_doc,
+            &handle.dirty_roots,
+            &handle.transcript_history,
+            &handle.messages_tx,
+            &handle.persistence,
+            &handle.commands_tx,
+            &handle.changed_tx,
+        );
+        {
+            let _import = lock(&handle.transcript_import);
+            *write_lock(&handle.doc) = next_doc.clone();
+            *lock(&handle.sub) = next_sub;
+            *lock(&handle.transcript_history) = Default::default();
+            handle.snapshot_bytes.store(bytes.len(), Ordering::Relaxed);
+            if let Some(persistence) = &handle.persistence {
+                persistence.replace_doc(&next_doc);
             }
-            if old.queue_tx.receiver_count() > 0
-                && let Ok(queue) = fresh.doc.read_queue()
-            {
-                old.queue_tx.send_replace(queue);
+            if handle.messages_tx.receiver_count() > 0 {
+                handle.publish_messages_locked();
+            } else {
+                handle.mirror_dirty.store(true, Ordering::Release);
             }
         }
-        Ok(fresh)
+        handle.publish_queue();
+        handle
+            .dirty_roots
+            .fetch_or(DIRTY_MESSAGES | DIRTY_QUEUE | DIRTY_COMMANDS, Ordering::AcqRel);
+        handle.commands_tx.send_modify(|v| *v = v.wrapping_add(1));
+        handle.changed_tx.send_modify(|v| *v = v.wrapping_add(1));
+        Ok(handle)
     }
 
     pub fn spawn_transcript_salvage(&self, journals_dir: std::path::PathBuf) {
@@ -1269,7 +1421,7 @@ impl DocHost {
         }
         let _drain = handle.drain_lock.lock().await;
         let _import = lock(&handle.transcript_import);
-        if Arc::strong_count(&handle.doc) > 1
+        if handle.has_external_doc_refs()
             || !handle
                 .doc()
                 .read_entries()
@@ -1337,12 +1489,12 @@ impl DocHost {
         if handle.messages_tx.receiver_count() > 0 || handle.queue_tx.receiver_count() > 0 {
             return true;
         }
-        if Arc::strong_count(&handle.doc) > 1 {
+        if handle.has_external_doc_refs() {
             return true;
         }
         if self.is_host(&handle.chat_id) {
             let is_processed = |id: &str| self.inner.store.is_processed(id).unwrap_or(false);
-            match handle.doc.read_commands() {
+            match handle.doc().read_commands() {
                 Ok(commands) => commands
                     .iter()
                     .any(|c| c.status == SessionCommandStatus::Pending && !is_processed(&c.id)),
@@ -1403,8 +1555,9 @@ impl DocHost {
     }
 
     fn compute_connectivity(&self) -> zeronium_proto::Connectivity {
-        use zeronium_proto::{ChatConnectivity, Connectivity, ConnectivityState};
+        use zeronium_proto::{ChatConnectivity, ChatSyncState, Connectivity, ConnectivityState};
         let workspace = self.workspace();
+        let peer_sync = lock(&self.inner.peer_doc_sync).clone();
         let mut handles: Vec<Arc<ChatDocHandle>> =
             lock(&self.inner.handles).values().cloned().collect();
         handles.sort_by(|a, b| a.chat_id.cmp(&b.chat_id));
@@ -1412,18 +1565,28 @@ impl DocHost {
             .into_iter()
             .map(|handle| {
                 let host = self.remote_host_for(&handle.chat_id);
-                let connected = match host.as_deref() {
-                    None => true,
-                    Some(target) => workspace
-                        .as_ref()
-                        .is_some_and(|w| w.peer_liveness(target) == zeronium_rpc::PeerLiveness::Live),
+                let (sync_state, connected) = match host.as_deref() {
+                    None => (ChatSyncState::Local, true),
+                    Some(target) => match &peer_sync {
+                        Some(sync) => (
+                            sync.chat_sync_state(target, &handle.chat_id),
+                            sync.chat_connected(target, &handle.chat_id),
+                        ),
+                        None => {
+                            let live = workspace.as_ref().is_some_and(|w| {
+                                w.peer_liveness(target) == zeronium_rpc::PeerLiveness::Live
+                            });
+                            let state = if live {
+                                ChatSyncState::Synced
+                            } else {
+                                ChatSyncState::Offline
+                            };
+                            (state, live)
+                        }
+                    },
                 };
                 ChatConnectivity {
-                    sync_state: if connected {
-                        zeronium_proto::ChatSyncState::Synced
-                    } else {
-                        zeronium_proto::ChatSyncState::Local
-                    },
+                    sync_state,
                     chat_id: handle.chat_id.clone(),
                     connected,
                     delivery_live: connected,
@@ -1455,12 +1618,15 @@ impl DocHost {
         match self.remote_host_for(chat_id) {
             None => S::Local,
             Some(target) => {
+                if let Some(sync) = lock(&self.inner.peer_doc_sync).clone() {
+                    return sync.chat_sync_state(&target, chat_id);
+                }
                 if self.workspace().is_some_and(|w| {
                     w.peer_liveness(&target) == zeronium_rpc::PeerLiveness::Live
                 }) {
                     S::Synced
                 } else {
-                    S::Local
+                    S::Offline
                 }
             }
         }
@@ -1518,7 +1684,7 @@ impl DocHost {
 
     pub(crate) fn pending_input(&self, chat_id: &str) -> Result<Option<String>, EngineError> {
         let handle = self.open(chat_id)?;
-        let entries = handle.doc.read_entries_shared()?;
+        let entries = handle.doc().read_entries_shared()?;
         Ok(entries.iter().rev().flat_map(|e| e.parts.iter().rev()).find_map(|part| match part {
             zeronium_doc::MessagePart::Input { request_id, resolved: false, .. } => Some(request_id.clone()),
             _ => None,
@@ -1526,7 +1692,7 @@ impl DocHost {
     }
 
     pub(crate) fn mark_sent_by(&self, chat_id: &str, id: &str, by: serde_json::Value) -> Result<(), EngineError> {
-        self.open(chat_id)?.doc.mark_sent_by(id, by)?;
+        self.open(chat_id)?.doc().mark_sent_by(id, by)?;
         Ok(())
     }
 
@@ -1540,7 +1706,7 @@ impl DocHost {
         let handle = self.open(chat_id)?;
         let id = new_id();
         let now = now_ms();
-        let based_on = handle.doc.read_entries_shared()?.last().map(|m| CommandBasedOn {
+        let based_on = handle.doc().read_entries_shared()?.last().map(|m| CommandBasedOn {
             turn_id: Some(m.id.clone()),
             frontier: None,
         });
@@ -1558,7 +1724,7 @@ impl DocHost {
             status: SessionCommandStatus::Pending,
             resolution: None,
         };
-        handle.doc.queue_command(&entry)?;
+        handle.doc().queue_command(&entry)?;
         if is_message {
             self.unarchive_on_send(chat_id);
         }
@@ -1576,7 +1742,7 @@ impl DocHost {
         chat_id: &str,
     ) -> Result<Vec<zeronium_proto::WaitingMessage>, EngineError> {
         let handle = self.open(chat_id)?;
-        let commands = handle.doc.read_commands()?;
+        let commands = handle.doc().read_commands()?;
         // A send that every attempt failed to deliver (rejected, or expired before the host took
         // it) never reaches the transcript, so it is reported here with its reason; otherwise the
         // sender would keep showing it as "sending" forever. Any pending or applied attempt for the
@@ -1622,7 +1788,7 @@ impl DocHost {
         let (landed, newest): (HashSet<String>, i64) = if candidates.is_empty() {
             Default::default()
         } else {
-            let entries = handle.doc.read_entries_shared().unwrap_or_default();
+            let entries = handle.doc().read_entries_shared().unwrap_or_default();
             let newest = entries.iter().map(|entry| entry.created_at).max().unwrap_or(0);
             (entries.iter().map(|entry| entry.id.clone()).collect(), newest)
         };
@@ -1763,7 +1929,7 @@ impl DocHost {
             delivery_gate: None,
             config,
         };
-        handle.doc.push_queued(&item)?;
+        handle.doc().push_queued(&item)?;
         handle.publish_queue();
         self.spawn_row_transfers(chat_id, transfers);
         self.unarchive_on_send(chat_id);
@@ -1778,7 +1944,7 @@ impl DocHost {
         text: &str,
     ) -> Result<bool, EngineError> {
         let handle = self.open(chat_id)?;
-        let changed = handle.doc.set_queued_text(id, text, now_ms())?;
+        let changed = handle.doc().set_queued_text(id, text, now_ms())?;
         if changed {
             handle.publish_queue();
         }
@@ -1792,7 +1958,7 @@ impl DocHost {
         to_index: usize,
     ) -> Result<bool, EngineError> {
         let handle = self.open(chat_id)?;
-        let changed = handle.doc.move_queued(id, to_index)?;
+        let changed = handle.doc().move_queued(id, to_index)?;
         if changed {
             handle.publish_queue();
         }
@@ -1812,7 +1978,7 @@ impl DocHost {
         }
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
-        let removed = handle.doc.remove_queued(id)?;
+        let removed = handle.doc().remove_queued(id)?;
         if removed {
             handle.publish_queue();
         }
@@ -1836,7 +2002,7 @@ impl DocHost {
         let _drain = handle.drain_lock.lock().await;
         let now = now_ms();
         let Some(item) = handle
-            .doc
+            .doc()
             .read_queue()?
             .into_iter()
             .find(|item| item.id == id)
@@ -1869,7 +2035,7 @@ impl DocHost {
             base_text_hash: queue_text_hash(&item.text),
         };
         let base_text_hash = queue_text_hash(&item.text);
-        if !handle.doc.set_queued_delivery_gate(id, Some(&gate))? {
+        if !handle.doc().set_queued_delivery_gate(id, Some(&gate))? {
             return Ok(BeginQueueEditOutcome::Missing);
         }
         handle.publish_queue();
@@ -1900,7 +2066,7 @@ impl DocHost {
         let _drain = handle.drain_lock.lock().await;
         let now = now_ms();
         let Some(item) = handle
-            .doc
+            .doc()
             .read_queue()?
             .into_iter()
             .find(|item| item.id == id)
@@ -1933,7 +2099,7 @@ impl DocHost {
                     since_ms: now,
                     base_text_hash,
                 };
-                let _ = handle.doc.set_queued_delivery_gate(id, Some(&review));
+                let _ = handle.doc().set_queued_delivery_gate(id, Some(&review));
                 handle.publish_queue();
                 self.save_snapshot(&handle);
             }
@@ -1948,7 +2114,7 @@ impl DocHost {
             expires_at_ms,
             base_text_hash,
         };
-        if !handle.doc.set_queued_delivery_gate(id, Some(&renewed))? {
+        if !handle.doc().set_queued_delivery_gate(id, Some(&renewed))? {
             return Ok(RenewQueueEditOutcome::Missing);
         }
         handle.publish_queue();
@@ -2004,7 +2170,7 @@ impl DocHost {
         let outcome = {
             let _drain = handle.drain_lock.lock().await;
             let Some(item) = handle
-                .doc
+                .doc()
                 .read_queue()?
                 .into_iter()
                 .find(|item| item.id == id)
@@ -2044,7 +2210,7 @@ impl DocHost {
                 FinishQueueEditAction::Cancel | FinishQueueEditAction::ReleaseUnchanged => None,
                 FinishQueueEditAction::Discard => Some(""),
             };
-            if !handle.doc.finish_queued_edit_with_attachments(
+            if !handle.doc().finish_queued_edit_with_attachments(
                 id,
                 replacement,
                 if action == FinishQueueEditAction::Commit {
@@ -2070,7 +2236,7 @@ impl DocHost {
     }
 
     fn arm_existing_queue_edit_expiries(&self, handle: &Arc<ChatDocHandle>) {
-        let Ok(queue) = handle.doc.read_queue() else {
+        let Ok(queue) = handle.doc().read_queue() else {
             return;
         };
         for item in queue {
@@ -2113,7 +2279,7 @@ impl DocHost {
     ) {
         let changed = {
             let _drain = handle.drain_lock.lock().await;
-            let Ok(queue) = handle.doc.read_queue() else {
+            let Ok(queue) = handle.doc().read_queue() else {
                 return;
             };
             let Some(item) = queue.into_iter().find(|item| item.id == id) else {
@@ -2141,7 +2307,7 @@ impl DocHost {
                 since_ms: now_ms(),
                 base_text_hash,
             };
-            let Ok(changed) = handle.doc.set_queued_delivery_gate(id, Some(&review)) else {
+            let Ok(changed) = handle.doc().set_queued_delivery_gate(id, Some(&review)) else {
                 return;
             };
             if changed {
@@ -2165,7 +2331,7 @@ impl DocHost {
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
         let Some(candidate) = handle
-            .doc
+            .doc()
             .read_queue()?
             .into_iter()
             .find(|item| item.id == id)
@@ -2177,7 +2343,7 @@ impl DocHost {
                 "queued message is blocked for editing or review".into(),
             ));
         }
-        let Some(item) = handle.doc.take_queued(id)? else {
+        let Some(item) = handle.doc().take_queued(id)? else {
             return Ok(false);
         };
         let was_paused = handle.queue_paused.swap(false, Ordering::AcqRel);
@@ -2189,7 +2355,7 @@ impl DocHost {
             if was_paused {
                 handle.queue_paused.store(true, Ordering::Release);
             }
-            let _ = handle.doc.insert_queued(0, &item);
+            let _ = handle.doc().insert_queued(0, &item);
             handle.publish_queue();
             return Err(err);
         }
@@ -2206,7 +2372,7 @@ impl DocHost {
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
         let Some(candidate) = handle
-            .doc
+            .doc()
             .read_queue()?
             .into_iter()
             .find(|item| item.id == id)
@@ -2230,17 +2396,17 @@ impl DocHost {
                     .as_ref()
                     .is_some_and(|cfg| !sessions.live_run_matches_config(chat_id, cfg))
         }) {
-            let Some(item) = handle.doc.take_queued(id)? else {
+            let Some(item) = handle.doc().take_queued(id)? else {
                 return Ok(false);
             };
             handle
-                .doc
+                .doc()
                 .insert_queued(handle.steer_slot(&item.id)?, &item)?;
             handle.queue_paused.store(false, Ordering::Release);
             handle.publish_queue();
             return Ok(true);
         }
-        let Some(item) = handle.doc.take_queued(id)? else {
+        let Some(item) = handle.doc().take_queued(id)? else {
             return Ok(false);
         };
         let was_paused = handle.queue_paused.swap(false, Ordering::AcqRel);
@@ -2249,7 +2415,7 @@ impl DocHost {
             if was_paused {
                 handle.queue_paused.store(true, Ordering::Release);
             }
-            let _ = handle.doc.insert_queued(0, &item);
+            let _ = handle.doc().insert_queued(0, &item);
             handle.publish_queue();
             return Err(err);
         }
@@ -2270,7 +2436,7 @@ impl DocHost {
             return;
         }
         loop {
-            let Ok(Some(head)) = handle.doc.read_queue().map(|q| q.into_iter().next()) else {
+            let Ok(Some(head)) = handle.doc().read_queue().map(|q| q.into_iter().next()) else {
                 return;
             };
             match &head.delivery_gate {
@@ -2287,7 +2453,7 @@ impl DocHost {
                         since_ms: now_ms(),
                         base_text_hash: base_text_hash.clone(),
                     };
-                    let _ = handle.doc.set_queued_delivery_gate(&head.id, Some(&review));
+                    let _ = handle.doc().set_queued_delivery_gate(&head.id, Some(&review));
                     handle.publish_queue();
                     self.save_snapshot(handle);
                     return;
@@ -2325,7 +2491,7 @@ impl DocHost {
                 return;
             }
             let send = QueueSend::NextTurn;
-            let Ok(Some(item)) = handle.doc.take_queued(&head.id) else {
+            let Ok(Some(item)) = handle.doc().take_queued(&head.id) else {
                 return;
             };
             lock(&handle.steered_rows).retain(|row| row != &item.id);
@@ -2333,7 +2499,7 @@ impl DocHost {
             if let Err(err) = self.dispatch_queued(handle, &item, send).await {
                 tracing::warn!(chat = %handle.chat_id, error = %err, "queued send failed");
                 handle.queue_paused.store(true, Ordering::Release);
-                let _ = handle.doc.insert_queued(0, &item);
+                let _ = handle.doc().insert_queued(0, &item);
                 handle.publish_queue();
                 return;
             }
@@ -2378,7 +2544,7 @@ impl DocHost {
             if started.elapsed() >= bound {
                 return;
             }
-            let Ok(commands) = handle.doc.read_commands() else {
+            let Ok(commands) = handle.doc().read_commands() else {
                 return;
             };
             let Some(at) = commands.iter().position(|c| c.id == stop_id) else {
@@ -2401,7 +2567,7 @@ impl DocHost {
     async fn await_earlier_controls(&self, handle: &Arc<ChatDocHandle>, prompt_id: &str) {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
         while tokio::time::Instant::now() < deadline {
-            let Ok(commands) = handle.doc.read_commands() else {
+            let Ok(commands) = handle.doc().read_commands() else {
                 return;
             };
             let Some(at) = commands.iter().position(|c| c.id == prompt_id) else {
@@ -2691,7 +2857,7 @@ impl DocHost {
             return false;
         };
         handle
-            .doc
+            .doc()
             .read_commands()
             .ok()
             .and_then(|cmds| cmds.into_iter().find(|c| c.id == command_id))
@@ -2764,7 +2930,7 @@ impl DocHost {
     fn retry_delivery_within(&self, chat_id: &str, ending_within: i64) -> Result<(), EngineError> {
         let handle = self.open(chat_id)?;
         self.nudge_remote_host(chat_id);
-        let commands = handle.doc.read_commands()?;
+        let commands = handle.doc().read_commands()?;
         let ends_by = now_ms() + ending_within;
         let ending = |c: &SessionCommandEntry| {
             c.status == SessionCommandStatus::Pending && c.effective_expiry() <= ends_by
@@ -2782,7 +2948,7 @@ impl DocHost {
             let transfers = command_transfers(&entry);
             self.spawn_command_delivery(chat_id, entry, transfers);
         }
-        let messages = handle.doc.read_entries_shared().unwrap_or_default();
+        let messages = handle.doc().read_entries_shared().unwrap_or_default();
         let message_landed = |mid: &str| messages.iter().any(|m| m.id == mid);
         let mut latest_dead: HashMap<String, &SessionCommandEntry> = HashMap::new();
         for c in &commands {
@@ -2867,7 +3033,7 @@ impl DocHost {
             tracing::info!(chat = %chat_id, old = %old.id, new = %reissue.id,
                 "retry re-issues a dead send attempt");
             let transfers = command_transfers(&reissue);
-            handle.doc.queue_command(&reissue)?;
+            handle.doc().queue_command(&reissue)?;
             self.spawn_command_delivery(chat_id, reissue, transfers);
         }
         if tokio::runtime::Handle::try_current().is_ok() {
@@ -2899,8 +3065,8 @@ impl DocHost {
         } else {
             None
         };
-        let commands = handle.doc.read_commands()?;
-        let messages = handle.doc.read_entries_shared().unwrap_or_default();
+        let commands = handle.doc().read_commands()?;
+        let messages = handle.doc().read_entries_shared().unwrap_or_default();
         let current_turn_id = messages.last().map(|m| m.id.clone());
         let turn_is_past = |turn_id: &str| messages.iter().any(|m| m.id == turn_id);
         let is_processed = |id: &str| self.inner.store.is_processed(id).unwrap_or(false);
@@ -3068,7 +3234,7 @@ impl DocHost {
             .map_err(|e| EngineError::Other(format!("peer blob utf-8 decode: {e}")))
     }
 
-    fn is_host(&self, chat_id: &str) -> bool {
+    pub(crate) fn is_host(&self, chat_id: &str) -> bool {
         self.workspace().is_none_or(|ws| ws.is_host(chat_id))
     }
 
@@ -3107,7 +3273,7 @@ impl DocHost {
         };
         let mut skipped: HashSet<String> = HashSet::new();
         loop {
-            let commands = match handle.doc.read_commands() {
+            let commands = match handle.doc().read_commands() {
                 Ok(commands) => commands,
                 Err(err) => {
                     tracing::warn!(chat = %handle.chat_id, error = %err, "command read failed");
@@ -3116,7 +3282,7 @@ impl DocHost {
             };
             let is_processed = |id: &str| self.inner.store.is_processed(id).unwrap_or(false);
             let still_pending = |id: &str| {
-                handle.doc.read_commands().is_ok_and(|now| {
+                handle.doc().read_commands().is_ok_and(|now| {
                     now.iter()
                         .any(|c| c.id == id && c.status == SessionCommandStatus::Pending)
                 })
@@ -3160,7 +3326,7 @@ impl DocHost {
                 }
                 return;
             };
-            let messages = handle.doc.read_entries_shared().unwrap_or_default();
+            let messages = handle.doc().read_entries_shared().unwrap_or_default();
             let current_turn_id = messages.last().map(|m| m.id.clone());
             let turn_is_past = |turn_id: &str| messages.iter().any(|m| m.id == turn_id);
             let disposition = evaluate_command(
@@ -3303,7 +3469,7 @@ impl DocHost {
     }
 
     fn awaiting_attachments(&self, handle: &Arc<ChatDocHandle>) -> bool {
-        let commands = handle.doc.read_commands().unwrap_or_default();
+        let commands = handle.doc().read_commands().unwrap_or_default();
         let command_waiting = commands.iter().any(|c| {
             c.status == SessionCommandStatus::Pending
                 && !self.inner.store.is_processed(&c.id).unwrap_or(false)
@@ -3311,7 +3477,7 @@ impl DocHost {
         });
         command_waiting
             || handle
-                .doc
+                .doc()
                 .read_queue()
                 .ok()
                 .and_then(|q| q.into_iter().next())
@@ -3386,7 +3552,7 @@ impl DocHost {
         resolution: Option<&str>,
     ) {
         if let Err(err) = handle
-            .doc
+            .doc()
             .set_command_status(command_id, status, resolution)
         {
             tracing::warn!(
@@ -3411,7 +3577,7 @@ impl DocHost {
             _ => return None,
         };
         let stop = lock(&handle.stopped_by).clone()?;
-        let commands = handle.doc.read_commands().ok()?;
+        let commands = handle.doc().read_commands().ok()?;
         let at = commands.iter().position(|c| c.id == entry.id)?;
         let stop_at = commands.iter().position(|c| c.id == stop)?;
         (at < stop_at).then_some(message_id)
@@ -3443,8 +3609,8 @@ impl DocHost {
                 delivery_gate: None,
                 config: None,
             };
-            let queued = handle.doc.read_queue().is_ok_and(|q| q.iter().any(|r| r.id == row.id));
-            if !queued && let Err(err) = handle.doc.insert_queued(0, &row) {
+            let queued = handle.doc().read_queue().is_ok_and(|q| q.iter().any(|r| r.id == row.id));
+            if !queued && let Err(err) = handle.doc().insert_queued(0, &row) {
                 tracing::warn!(chat = %chat_id, error = %err, "message cancelled by a Stop not kept in the queue");
             }
             handle.queue_paused.store(true, Ordering::Release);
@@ -3580,7 +3746,7 @@ impl DocHost {
                 self.await_earlier_prompts(sessions, handle, &entry.id)
                     .await;
                 *lock(&handle.stopped_by) = Some(entry.id.clone());
-                if let Ok(commands) = handle.doc.read_commands()
+                if let Ok(commands) = handle.doc().read_commands()
                     && let Some(at) = commands.iter().position(|c| c.id == entry.id)
                 {
                     let earlier = commands[..at]
@@ -3608,7 +3774,7 @@ impl DocHost {
                 if sessions.respond_input(chat_id, request_id, answers.clone())? {
                     return Ok((SessionCommandStatus::Applied, None));
                 }
-                let questions = handle.doc.read_entries_shared().ok().and_then(|entries| {
+                let questions = handle.doc().read_entries_shared().ok().and_then(|entries| {
                     entries
                         .iter()
                         .rev()
@@ -3633,14 +3799,14 @@ impl DocHost {
                 };
                 if zeronium_proto::secret_request(&questions).is_some() {
                     // Its agent has stopped, and a secret is never sent as a message.
-                    handle.doc.resolve_input(request_id, &[])?;
+                    handle.doc().resolve_input(request_id, &[])?;
                     return Ok((
                         SessionCommandStatus::Applied,
                         Some("closed unanswered".into()),
                     ));
                 }
                 if answers.is_empty() {
-                    handle.doc.resolve_input(request_id, answers)?;
+                    handle.doc().resolve_input(request_id, answers)?;
                     return Ok((
                         SessionCommandStatus::Applied,
                         Some("closed unanswered".into()),
@@ -3658,7 +3824,7 @@ impl DocHost {
                 request.prompt = respond_input_prompt(&questions, answers);
                 request.resume = None;
                 request.attachments = Vec::new();
-                if let Err(err) = handle.doc.resolve_input(request_id, answers) {
+                if let Err(err) = handle.doc().resolve_input(request_id, answers) {
                     tracing::warn!(chat = %chat_id, request = %request_id, error = %err,
                         "orphaned input resolve failed");
                 }
@@ -3679,7 +3845,7 @@ impl DocHost {
         entry: &SessionCommandEntry,
         message_id: &str,
     ) -> bool {
-        let Some(live) = handle.doc.read_entries_shared().ok().and_then(|entries| {
+        let Some(live) = handle.doc().read_entries_shared().ok().and_then(|entries| {
             entries
                 .iter()
                 .rev()
@@ -3691,7 +3857,7 @@ impl DocHost {
         if live == message_id {
             return false;
         }
-        handle.doc.read_commands().is_ok_and(|commands| {
+        handle.doc().read_commands().is_ok_and(|commands| {
             commands.iter().any(|c| {
                 c.id != entry.id
                     && c.issued_at <= entry.issued_at
@@ -3720,7 +3886,7 @@ impl DocHost {
             delivery_gate: None,
             config: None,
         };
-        if handle.doc.read_queue()?.iter().any(|row| row.id == item.id) {
+        if handle.doc().read_queue()?.iter().any(|row| row.id == item.id) {
             return Ok(());
         }
         if let Some(request) = request {
@@ -3728,10 +3894,10 @@ impl DocHost {
         }
         if steer {
             handle
-                .doc
+                .doc()
                 .insert_queued(handle.steer_slot(&item.id)?, &item)?;
         } else {
-            handle.doc.push_queued(&item)?;
+            handle.doc().push_queued(&item)?;
         }
         handle.queue_paused.store(false, Ordering::Release);
         handle.publish_queue();
@@ -4032,7 +4198,7 @@ impl DocHost {
             }
             return;
         }
-        match handle.doc.export_snapshot() {
+        match handle.doc().export_snapshot() {
             Ok(bytes) => {
                 handle.snapshot_bytes.store(bytes.len(), Ordering::Relaxed);
                 if let Err(err) = self.inner.store.save_snapshot(&handle.chat_id, &bytes) {
@@ -4046,7 +4212,7 @@ impl DocHost {
     }
 
     pub(crate) fn persist_fork(&self, handle: &ChatDocHandle) -> Result<(), EngineError> {
-        let bytes = handle.doc.export_snapshot()?;
+        let bytes = handle.doc().export_snapshot()?;
         self.inner.store.save_snapshot(&handle.chat_id, &bytes)?;
         handle.snapshot_bytes.store(bytes.len(), Ordering::Relaxed);
         Ok(())
@@ -4145,7 +4311,8 @@ mod transfer_progress_tests {
         let attach = start.elapsed();
         assert_eq!(rx.borrow().entries.len(), 3000);
 
-        let mut writer = zeronium_doc::SegmentWriter::begin(handle.doc(), "reply", "dev-test", 1).unwrap();
+        let doc = handle.doc();
+        let mut writer = zeronium_doc::SegmentWriter::begin(&doc, "reply", "dev-test", 1).unwrap();
         let mut commits = std::time::Duration::ZERO;
         for n in 1..=5 {
             let words = "streamed ".repeat(n);
@@ -4523,9 +4690,9 @@ mod publication_eviction_tests {
         let handles: Vec<_> = ids.iter().map(|id| host.open_local(id).unwrap()).collect();
         let edit = |round: usize| {
             for handle in &handles {
-                let text = handle.doc.doc().get_text("body");
+                let text = handle.doc().doc().get_text("body");
                 text.insert(text.len_unicode(), &format!("round {round} ")).unwrap();
-                handle.doc.doc().commit();
+                handle.doc().doc().commit();
                 handle.persistence.as_ref().unwrap().flush_sync();
             }
         };
@@ -4540,7 +4707,7 @@ mod publication_eviction_tests {
             let (bytes, _, _) = store.load_snapshot_with_cursor(&handle.chat_id).unwrap().unwrap();
             let loaded = loro::LoroDoc::new();
             loaded.import(&bytes).unwrap();
-            assert_eq!(loaded.get_deep_value(), handle.doc.doc().get_deep_value());
+            assert_eq!(loaded.get_deep_value(), handle.doc().doc().get_deep_value());
         }
         edit(3);
         assert!(deltas() > 0, "deltas resume after a clean stop that didn't end the process");
@@ -4849,7 +5016,8 @@ mod publication_eviction_tests {
         let q_drain_before = handle.queue_drains.load(Ordering::Relaxed);
         let c_drain_before = handle.command_drains.load(Ordering::Relaxed);
 
-        let mut writer = zeronium_doc::SegmentWriter::begin(handle.doc(), "a1", "host", 1).unwrap();
+        let doc = handle.doc();
+        let mut writer = zeronium_doc::SegmentWriter::begin(&doc, "a1", "host", 1).unwrap();
         let mut text = String::new();
         for i in 0..8 {
             text.push_str(&format!("chunk-{i} "));

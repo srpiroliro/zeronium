@@ -1662,7 +1662,7 @@ impl SessionsEngine {
                 .resume_for(chat_id, &request.cwd, harness_id)
                 .filter(live)
                 .or_else(|| {
-                    Inner::own_provider_session(handle.doc(), harness_id, &request.cwd).filter(live)
+                    Inner::own_provider_session(&handle.doc(), harness_id, &request.cwd).filter(live)
                 });
             resume_injected = request.resume.is_some();
         }
@@ -2051,7 +2051,7 @@ impl SessionsEngine {
         let handle = self.doc_handle(chat_id).ok()?;
         self.inner.fork_history_prompt(
             chat_id,
-            handle.doc(),
+            &handle.doc(),
             harness_id,
             prompt,
             None,

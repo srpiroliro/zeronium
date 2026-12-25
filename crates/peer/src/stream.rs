@@ -184,8 +184,41 @@ impl FrameReader {
     }
 
     pub async fn read_frame<R: AsyncRead + Unpin>(&mut self, reader: &mut R) -> io::Result<Vec<u8>> {
+        self.read_frame_with_idle_timeout(reader, None).await
+    }
+
+    /// Reads one length-prefixed frame while enforcing a per-read idle timeout.
+    ///
+    /// Any forward byte progress resets the timer, so large snapshots over slow links
+    /// complete cleanly while black-holed or half-open streams fail promptly with
+    /// `io::ErrorKind::TimedOut`.
+    pub async fn read_frame_idle_timeout<R: AsyncRead + Unpin>(
+        &mut self,
+        reader: &mut R,
+        idle: std::time::Duration,
+    ) -> io::Result<Vec<u8>> {
+        self.read_frame_with_idle_timeout(reader, Some(idle)).await
+    }
+
+    async fn read_frame_with_idle_timeout<R: AsyncRead + Unpin>(
+        &mut self,
+        reader: &mut R,
+        idle: Option<std::time::Duration>,
+    ) -> io::Result<Vec<u8>> {
+        async fn read_some<R: AsyncRead + Unpin>(
+            reader: &mut R,
+            buf: &mut [u8],
+            idle: Option<std::time::Duration>,
+        ) -> io::Result<usize> {
+            match idle {
+                Some(limit) => tokio::time::timeout(limit, reader.read(buf))
+                    .await
+                    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "frame read idle timeout"))?,
+                None => reader.read(buf).await,
+            }
+        }
         while !self.has_len {
-            let n = reader.read(&mut self.len_buf[self.len_read..]).await?;
+            let n = read_some(reader, &mut self.len_buf[self.len_read..], idle).await?;
             if n == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
@@ -205,7 +238,7 @@ impl FrameReader {
             }
         }
         while self.payload_read < self.payload.len() {
-            let n = reader.read(&mut self.payload[self.payload_read..]).await?;
+            let n = read_some(reader, &mut self.payload[self.payload_read..], idle).await?;
             if n == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
@@ -375,5 +408,40 @@ mod tests {
         assert!(cancellations >= 1, "expected select! to interrupt read_frame");
         assert_eq!(got[0], b"cancel-safe-frame-one");
         assert_eq!(got[1], b"frame-two");
+    }
+
+    #[tokio::test]
+    async fn frame_reader_idle_timeout_fails_on_stall_and_succeeds_with_progress() {
+        // 1) A stalled stream with zero bytes must time out cleanly.
+        let (_tx_stall, mut rx_stall) = tokio::io::duplex(64);
+        let mut reader = FrameReader::new();
+        let err = reader
+            .read_frame_idle_timeout(&mut rx_stall, std::time::Duration::from_millis(60))
+            .await
+            .expect_err("stalled stream must time out");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+
+        // 2) A large/slow frame whose total time exceeds the idle timeout MUST still succeed
+        //    as long as chunks keep making forward progress faster than the idle limit.
+        let (mut tx, mut rx) = tokio::io::duplex(64);
+        let payload = b"trickled-snapshot-payload-data".to_vec();
+        let expected = payload.clone();
+        let writer = tokio::spawn(async move {
+            let len = (payload.len() as u32).to_be_bytes();
+            tx.write_all(&len).await.unwrap();
+            tx.flush().await.unwrap();
+            for chunk in payload.chunks(5) {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                tx.write_all(chunk).await.unwrap();
+                tx.flush().await.unwrap();
+            }
+        });
+        let mut reader = FrameReader::new();
+        let got = reader
+            .read_frame_idle_timeout(&mut rx, std::time::Duration::from_millis(80))
+            .await
+            .expect("trickled progress must reset idle timeout");
+        writer.await.unwrap();
+        assert_eq!(got, expected);
     }
 }

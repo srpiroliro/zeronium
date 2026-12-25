@@ -10,19 +10,22 @@
 //! - `StreamKind::Blob`     -> direct large tool-output sidecar fetches (`DocHost`)
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use zeronium_peer::stream::{FrameReader, read_frame, write_frame};
 use zeronium_peer::{PeerEvent, PeerNode, PeerStream, StreamKind};
+use zeronium_proto::ChatSyncState;
 use zeronium_rpc::RpcService;
 
-use crate::doc_host::DocHost;
+use crate::doc_host::{DocHost, PeerDocSync};
+use crate::now_ms;
 use crate::terminals::Terminals;
 use crate::workspace_host::WorkspaceHost;
 
@@ -33,11 +36,59 @@ const PRESENCE_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 const MOBILE_DOC_PUSH_GAP: Duration = Duration::from_millis(90);
 const REGISTRY_FALLBACK_DELAY: Duration = Duration::from_millis(350);
 
+const DOC_OPEN_STREAM_TIMEOUT: Duration = Duration::from_secs(5);
+const DOC_HANDSHAKE_VV_TIMEOUT: Duration = Duration::from_secs(5);
+const DOC_CATCHUP_IDLE_TIMEOUT: Duration = Duration::from_secs(12);
+const DOC_RETRY_MIN: Duration = Duration::from_millis(250);
+const DOC_RETRY_MAX: Duration = Duration::from_secs(5);
+const DOC_IDLE_STREAM_GRACE: Duration = Duration::from_secs(30);
+const DOC_IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+const MAX_DOC_STREAMS_PER_PEER: usize = 48;
+const TIE_BREAK_PROTECT_WINDOW: Duration = Duration::from_secs(2);
+
 const DOC_FRAME_VV: u8 = 0x01;
 const DOC_FRAME_DELTA: u8 = 0x02;
 
 const BLOB_STATUS_OK: u8 = 0x00;
 const BLOB_STATUS_ERR: u8 = 0x01;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamDir {
+    Outbound,
+    Inbound,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DocSyncPhase {
+    Connecting,
+    Synced,
+    Offline,
+}
+
+struct ActiveDocStream {
+    gen_id: u64,
+    dir: StreamDir,
+    token: CancellationToken,
+    handshake_done: Arc<AtomicBool>,
+    replaced_by_inbound: Arc<AtomicBool>,
+    started_at: Instant,
+    last_activity_ms: Arc<AtomicI64>,
+}
+
+struct DocSupervisor {
+    host_device: String,
+    wake: Arc<Notify>,
+    force_resync: Arc<AtomicBool>,
+    stop: CancellationToken,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DocStreamOutcome {
+    ReplacedByInbound,
+    HandshakeStalled,
+    IdleClosed,
+    Ended { settled: bool },
+}
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -92,12 +143,49 @@ struct PeerMeshInner {
     stop: CancellationToken,
     stream_gen: AtomicU64,
     registry_streams: Mutex<HashMap<String, (u64, CancellationToken)>>,
-    doc_streams: Mutex<HashMap<(String, String), (u64, CancellationToken)>>,
+    doc_streams: Mutex<HashMap<(String, String), ActiveDocStream>>,
+    doc_supervisors: Mutex<HashMap<String, DocSupervisor>>,
+    doc_phases: Mutex<HashMap<(String, String), DocSyncPhase>>,
 }
 
 #[derive(Clone)]
 pub struct PeerMesh {
     inner: Arc<PeerMeshInner>,
+}
+
+impl PeerDocSync for PeerMesh {
+    fn ensure_chat_sync(&self, host_device: &str, chat_id: &str, force: bool) {
+        self.ensure_doc_sync_with(host_device, chat_id, force);
+    }
+
+    fn chat_sync_state(&self, host_device: &str, chat_id: &str) -> ChatSyncState {
+        let phase = lock(&self.inner.doc_phases)
+            .get(&(host_device.to_owned(), chat_id.to_owned()))
+            .copied();
+        match phase {
+            Some(DocSyncPhase::Synced) => ChatSyncState::Synced,
+            Some(DocSyncPhase::Connecting) => ChatSyncState::Connecting,
+            Some(DocSyncPhase::Offline) => ChatSyncState::Offline,
+            None => {
+                if self.inner.node.is_online(host_device) {
+                    ChatSyncState::Waiting
+                } else {
+                    ChatSyncState::Offline
+                }
+            }
+        }
+    }
+
+    fn chat_connected(&self, host_device: &str, chat_id: &str) -> bool {
+        if !self.inner.node.is_online(host_device) {
+            return false;
+        }
+        lock(&self.inner.doc_streams)
+            .get(&(host_device.to_owned(), chat_id.to_owned()))
+            .is_some_and(|slot| {
+                !slot.token.is_cancelled() && slot.handshake_done.load(Ordering::Acquire)
+            })
+    }
 }
 
 impl PeerMesh {
@@ -121,19 +209,16 @@ impl PeerMesh {
                 stream_gen: AtomicU64::new(1),
                 registry_streams: Mutex::new(HashMap::new()),
                 doc_streams: Mutex::new(HashMap::new()),
+                doc_supervisors: Mutex::new(HashMap::new()),
+                doc_phases: Mutex::new(HashMap::new()),
             }),
         };
 
         // Attach PeerNode to PreviewService so preview catalogs & direct tunnels flow over P2P.
         previews.attach_peer_node(node.clone());
 
-        // Wire DocHost's peer sync trigger and direct blob fetcher.
-        {
-            let mesh_sync = mesh.clone();
-            doc_host.set_peer_sync_hook(Arc::new(move |host_device: &str, chat_id: &str| {
-                mesh_sync.ensure_doc_sync(host_device, chat_id);
-            }));
-        }
+        // Wire DocHost's supervised peer doc sync and direct blob fetcher.
+        doc_host.set_peer_doc_sync(Arc::new(mesh.clone()));
         {
             let mesh_blob = mesh.clone();
             doc_host.set_peer_blob_fetcher(Arc::new(move |device_id: String, blob_ref: String| {
@@ -223,68 +308,348 @@ impl PeerMesh {
 
     pub fn shutdown(&self) {
         self.inner.stop.cancel();
+        for (_, sup) in lock(&self.inner.doc_supervisors).drain() {
+            sup.stop.cancel();
+        }
         for (_, (_, tok)) in lock(&self.inner.registry_streams).drain() {
             tok.cancel();
         }
-        for (_, (_, tok)) in lock(&self.inner.doc_streams).drain() {
-            tok.cancel();
+        for (_, slot) in lock(&self.inner.doc_streams).drain() {
+            slot.token.cancel();
         }
         self.inner.node.shutdown();
     }
 
     pub fn ensure_doc_sync(&self, target_device_id: &str, chat_id: &str) {
-        if target_device_id == self.inner.node.device_id() {
+        self.ensure_doc_sync_with(target_device_id, chat_id, false);
+    }
+
+    pub fn ensure_doc_sync_with(&self, target_device_id: &str, chat_id: &str, force: bool) {
+        if target_device_id == self.inner.node.device_id() || chat_id.is_empty() {
             return;
         }
-        if !self.inner.node.is_online(target_device_id) {
-            return;
-        }
-        let key = (target_device_id.to_owned(), chat_id.to_owned());
-        let (my_gen, token) = {
-            let mut map = lock(&self.inner.doc_streams);
-            if map.get(&key).is_some_and(|(_, t)| !t.is_cancelled()) {
-                return;
+        if force {
+            if self.inner.node.is_online(target_device_id) {
+                self.inner.node.check_links();
+            } else {
+                self.inner.node.retry_peer(target_device_id);
             }
-            let stream_id = self.inner.stream_gen.fetch_add(1, Ordering::Relaxed);
-            let tok = self.inner.stop.child_token();
-            map.insert(key.clone(), (stream_id, tok.clone()));
-            (stream_id, tok)
-        };
+            let key = (target_device_id.to_owned(), chat_id.to_owned());
+            if let Some(prev) = lock(&self.inner.doc_streams).remove(&key) {
+                prev.token.cancel();
+            }
+            self.set_doc_phase(
+                target_device_id,
+                chat_id,
+                if self.inner.node.is_online(target_device_id) {
+                    DocSyncPhase::Connecting
+                } else {
+                    DocSyncPhase::Offline
+                },
+            );
+        } else if !self.inner.node.is_online(target_device_id) {
+            self.inner.node.retry_peer(target_device_id);
+            self.set_doc_phase(target_device_id, chat_id, DocSyncPhase::Offline);
+        }
+
+        let mut sups = lock(&self.inner.doc_supervisors);
+        if let Some(existing) = sups.get(chat_id)
+            && existing.host_device == target_device_id
+            && !existing.stop.is_cancelled()
+        {
+            if force {
+                existing.force_resync.store(true, Ordering::Release);
+            }
+            existing.wake.notify_one();
+            return;
+        }
+        if let Some(old) = sups.remove(chat_id) {
+            old.stop.cancel();
+        }
+        let wake = Arc::new(Notify::new());
+        let force_resync = Arc::new(AtomicBool::new(force));
+        let stop = self.inner.stop.child_token();
+        sups.insert(
+            chat_id.to_owned(),
+            DocSupervisor {
+                host_device: target_device_id.to_owned(),
+                wake: wake.clone(),
+                force_resync: force_resync.clone(),
+                stop: stop.clone(),
+            },
+        );
+        drop(sups);
 
         let mesh = self.clone();
         let peer_id = target_device_id.to_owned();
         let chat = chat_id.to_owned();
         tokio::spawn(async move {
-            let stream = tokio::select! {
-                _ = token.cancelled() => None,
-                res = mesh.inner.node.open_stream(&peer_id, StreamKind::Doc, &chat) => match res {
-                    Ok(s) => Some(s),
-                    Err(err) => {
-                        tracing::debug!(peer = %peer_id, chat = %chat, error = %err, "doc sync stream open failed");
-                        None
+            mesh.run_doc_supervisor(peer_id, chat, wake, force_resync, stop)
+                .await;
+        });
+    }
+
+    fn set_doc_phase(&self, peer_id: &str, chat_id: &str, phase: DocSyncPhase) {
+        let key = (peer_id.to_owned(), chat_id.to_owned());
+        let changed = {
+            let mut map = lock(&self.inner.doc_phases);
+            let prev = map.insert(key, phase);
+            prev != Some(phase)
+        };
+        if changed {
+            self.inner.doc_host.notify_doc_sync_changed();
+        }
+    }
+
+    fn wake_supervisor(&self, chat_id: &str) {
+        if let Some(sup) = lock(&self.inner.doc_supervisors).get(chat_id) {
+            sup.wake.notify_one();
+        }
+    }
+
+    fn wake_supervisors_for_peer(&self, peer_id: &str) {
+        let wakes: Vec<Arc<Notify>> = lock(&self.inner.doc_supervisors)
+            .values()
+            .filter(|s| s.host_device == peer_id)
+            .map(|s| s.wake.clone())
+            .collect();
+        for w in wakes {
+            w.notify_one();
+        }
+    }
+
+    fn has_live_doc_stream(&self, peer_id: &str, chat_id: &str) -> bool {
+        lock(&self.inner.doc_streams)
+            .get(&(peer_id.to_owned(), chat_id.to_owned()))
+            .is_some_and(|slot| !slot.token.is_cancelled())
+    }
+
+    /// Keep per-peer concurrent doc streams bounded below QUIC's 256-stream cap by
+    /// evicting the oldest idle non-active stream when the budget is reached.
+    fn evict_idle_doc_stream_if_over_cap(&self, peer_id: &str, protect_chat: &str) {
+        let mut streams = lock(&self.inner.doc_streams);
+        let peer_count = streams.keys().filter(|(p, _)| p == peer_id).count();
+        if peer_count < MAX_DOC_STREAMS_PER_PEER {
+            return;
+        }
+        let victim = streams
+            .iter()
+            .filter(|((p, c), _)| {
+                p == peer_id
+                    && c != protect_chat
+                    && !self.inner.doc_host.is_chat_active(c)
+            })
+            .min_by_key(|(_, slot)| slot.last_activity_ms.load(Ordering::Relaxed))
+            .map(|(k, _)| k.clone());
+        if let Some(key) = victim
+            && let Some(slot) = streams.remove(&key)
+        {
+            tracing::debug!(peer = %key.0, chat = %key.1, "evicting idle doc stream to preserve stream budget");
+            slot.token.cancel();
+        }
+    }
+
+    async fn run_doc_supervisor(
+        self,
+        peer_id: String,
+        chat_id: String,
+        wake: Arc<Notify>,
+        force_resync: Arc<AtomicBool>,
+        stop: CancellationToken,
+    ) {
+        let mut backoff = DOC_RETRY_MIN;
+        let mut idle_since: Option<Instant> = None;
+        let key = (peer_id.clone(), chat_id.clone());
+
+        loop {
+            if stop.is_cancelled() {
+                break;
+            }
+            let active = self.inner.doc_host.is_chat_active(&chat_id);
+            let forced = force_resync.swap(false, Ordering::AcqRel);
+            if active || forced {
+                idle_since = None;
+            }
+            if !forced && self.has_live_doc_stream(&peer_id, &chat_id) {
+                tokio::select! {
+                    _ = stop.cancelled() => break,
+                    _ = wake.notified() => {
+                        backoff = DOC_RETRY_MIN;
+                        continue;
+                    }
+                    _ = tokio::time::sleep(DOC_IDLE_CHECK_INTERVAL) => continue,
+                }
+            }
+            if !active && !forced {
+                let since = *idle_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= DOC_IDLE_STREAM_GRACE {
+                    break;
+                }
+            }
+            if !self.inner.node.is_online(&peer_id) {
+                self.set_doc_phase(&peer_id, &chat_id, DocSyncPhase::Offline);
+                if active || forced {
+                    self.inner.node.retry_peer(&peer_id);
+                }
+                tokio::select! {
+                    _ = stop.cancelled() => break,
+                    _ = wake.notified() => {
+                        backoff = DOC_RETRY_MIN;
+                        continue;
+                    }
+                    _ = tokio::time::sleep(DOC_RETRY_MAX) => continue,
+                }
+            }
+
+            self.evict_idle_doc_stream_if_over_cap(&peer_id, &chat_id);
+            self.set_doc_phase(&peer_id, &chat_id, DocSyncPhase::Connecting);
+
+            let open_res = tokio::select! {
+                _ = stop.cancelled() => break,
+                res = tokio::time::timeout(
+                    DOC_OPEN_STREAM_TIMEOUT,
+                    self.inner.node.open_stream(&peer_id, StreamKind::Doc, &chat_id),
+                ) => res,
+            };
+            match open_res {
+                Ok(Ok(stream)) => {
+                    let my_gen = self.inner.stream_gen.fetch_add(1, Ordering::Relaxed);
+                    let stream_tok = stop.child_token();
+                    let handshake_done = Arc::new(AtomicBool::new(false));
+                    let replaced_by_inbound = Arc::new(AtomicBool::new(false));
+                    let last_activity_ms = Arc::new(AtomicI64::new(now_ms()));
+
+                    let mut keep_inbound = false;
+                    {
+                        let mut map = lock(&self.inner.doc_streams);
+                        if let Some(existing) = map.get(&key)
+                            && !existing.token.is_cancelled()
+                            && existing.dir == StreamDir::Inbound
+                            && (existing.handshake_done.load(Ordering::Acquire)
+                                || self.inner.node.device_id() > peer_id.as_str())
+                        {
+                            keep_inbound = true;
+                        } else if let Some(prev) = map.insert(
+                            key.clone(),
+                            ActiveDocStream {
+                                gen_id: my_gen,
+                                dir: StreamDir::Outbound,
+                                token: stream_tok.clone(),
+                                handshake_done: handshake_done.clone(),
+                                replaced_by_inbound: replaced_by_inbound.clone(),
+                                started_at: Instant::now(),
+                                last_activity_ms: last_activity_ms.clone(),
+                            },
+                        ) {
+                            prev.token.cancel();
+                        }
+                    }
+                    if keep_inbound {
+                        drop(stream);
+                        backoff = DOC_RETRY_MIN;
+                        continue;
+                    }
+
+                    let gap = self.doc_push_gap(&peer_id);
+                    let outcome = run_doc_sync_stream(
+                        self.clone(),
+                        self.inner.doc_host.clone(),
+                        peer_id.clone(),
+                        chat_id.clone(),
+                        stream,
+                        stream_tok,
+                        handshake_done,
+                        replaced_by_inbound,
+                        last_activity_ms,
+                        gap,
+                    )
+                    .await;
+
+                    {
+                        let mut map = lock(&self.inner.doc_streams);
+                        if map.get(&key).is_some_and(|s| s.gen_id == my_gen) {
+                            map.remove(&key);
+                        }
+                    }
+
+                    match outcome {
+                        DocStreamOutcome::ReplacedByInbound => {
+                            backoff = DOC_RETRY_MIN;
+                            continue;
+                        }
+                        DocStreamOutcome::IdleClosed => {
+                            if !self.inner.doc_host.is_chat_active(&chat_id) {
+                                break;
+                            }
+                            backoff = DOC_RETRY_MIN;
+                            continue;
+                        }
+                        DocStreamOutcome::HandshakeStalled => {
+                            tracing::warn!(
+                                peer = %peer_id,
+                                chat = %chat_id,
+                                "doc sync handshake stalled; probing link and retrying"
+                            );
+                            self.inner.node.check_links();
+                            if self.inner.node.is_online(&peer_id) {
+                                self.set_doc_phase(&peer_id, &chat_id, DocSyncPhase::Connecting);
+                            } else {
+                                self.set_doc_phase(&peer_id, &chat_id, DocSyncPhase::Offline);
+                            }
+                        }
+                        DocStreamOutcome::Ended { settled } => {
+                            if settled {
+                                backoff = DOC_RETRY_MIN;
+                                if !self.inner.doc_host.is_chat_active(&chat_id) {
+                                    break;
+                                }
+                            }
+                            if !self.inner.node.is_online(&peer_id) {
+                                self.set_doc_phase(&peer_id, &chat_id, DocSyncPhase::Offline);
+                            } else {
+                                self.set_doc_phase(&peer_id, &chat_id, DocSyncPhase::Connecting);
+                            }
+                        }
                     }
                 }
-            };
-            if let Some(stream) = stream {
-                let gap = mesh.doc_push_gap(&peer_id);
-                run_doc_sync_stream(
-                    mesh.inner.doc_host.clone(),
-                    peer_id.clone(),
-                    chat.clone(),
-                    stream,
-                    token.clone(),
-                    gap,
-                )
-                .await;
+                Ok(Err(err)) => {
+                    tracing::debug!(
+                        peer = %peer_id,
+                        chat = %chat_id,
+                        error = %err,
+                        "doc sync stream open failed; retrying"
+                    );
+                    if self.inner.node.is_online(&peer_id) {
+                        self.inner.node.check_links();
+                    } else {
+                        self.set_doc_phase(&peer_id, &chat_id, DocSyncPhase::Offline);
+                    }
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        peer = %peer_id,
+                        chat = %chat_id,
+                        "doc sync stream open timed out; probing link"
+                    );
+                    self.inner.node.check_links();
+                }
             }
-            let mut map = lock(&mesh.inner.doc_streams);
-            if map
-                .get(&(peer_id.clone(), chat.clone()))
-                .is_some_and(|(g, _)| *g == my_gen)
-            {
-                map.remove(&(peer_id, chat));
+
+            tokio::select! {
+                _ = stop.cancelled() => break,
+                _ = wake.notified() => {
+                    backoff = DOC_RETRY_MIN;
+                }
+                _ = tokio::time::sleep(backoff) => {
+                    backoff = (backoff * 2).min(DOC_RETRY_MAX);
+                }
             }
-        });
+        }
+
+        let mut sups = lock(&self.inner.doc_supervisors);
+        if sups.get(&chat_id).is_some_and(|s| Arc::ptr_eq(&s.wake, &wake)) {
+            sups.remove(&chat_id);
+        }
     }
 
     pub async fn fetch_blob(&self, device_id: &str, blob_ref: &str) -> Result<Vec<u8>, String> {
@@ -419,28 +784,65 @@ impl PeerMesh {
         let key = (peer_id.clone(), chat_id.clone());
         let my_gen = self.inner.stream_gen.fetch_add(1, Ordering::Relaxed);
         let token = self.inner.stop.child_token();
+        let handshake_done = Arc::new(AtomicBool::new(false));
+        let replaced_by_inbound = Arc::new(AtomicBool::new(false));
+        let last_activity_ms = Arc::new(AtomicI64::new(now_ms()));
+        let local_wins_tie = self.inner.node.device_id() < peer_id.as_str();
+
+        self.evict_idle_doc_stream_if_over_cap(&peer_id, &chat_id);
         {
             let mut map = lock(&self.inner.doc_streams);
-            if let Some((_, prev)) = map.insert(key.clone(), (my_gen, token.clone())) {
-                prev.cancel();
+            if let Some(existing) = map.get(&key)
+                && !existing.token.is_cancelled()
+                && existing.dir == StreamDir::Outbound
+                && local_wins_tie
+                && (!existing.handshake_done.load(Ordering::Acquire)
+                    || existing.started_at.elapsed() < TIE_BREAK_PROTECT_WINDOW)
+            {
+                // Simultaneous dual-open collision where our outbound stream wins the tie-break.
+                drop(stream);
+                return;
+            }
+            if let Some(prev) = map.insert(
+                key.clone(),
+                ActiveDocStream {
+                    gen_id: my_gen,
+                    dir: StreamDir::Inbound,
+                    token: token.clone(),
+                    handshake_done: handshake_done.clone(),
+                    replaced_by_inbound: replaced_by_inbound.clone(),
+                    started_at: Instant::now(),
+                    last_activity_ms: last_activity_ms.clone(),
+                },
+            ) {
+                if prev.dir == StreamDir::Outbound {
+                    prev.replaced_by_inbound.store(true, Ordering::Release);
+                }
+                prev.token.cancel();
             }
         }
         let mesh = self.clone();
         let gap = self.doc_push_gap(&peer_id);
         tokio::spawn(async move {
-            run_doc_sync_stream(
+            let _ = run_doc_sync_stream(
+                mesh.clone(),
                 mesh.inner.doc_host.clone(),
-                peer_id,
-                chat_id,
+                peer_id.clone(),
+                chat_id.clone(),
                 stream,
                 token,
+                handshake_done,
+                replaced_by_inbound,
+                last_activity_ms,
                 gap,
             )
             .await;
             let mut map = lock(&mesh.inner.doc_streams);
-            if map.get(&key).is_some_and(|(g, _)| *g == my_gen) {
+            if map.get(&key).is_some_and(|s| s.gen_id == my_gen) {
                 map.remove(&key);
             }
+            drop(map);
+            mesh.wake_supervisor(&chat_id);
         });
     }
 
@@ -455,10 +857,25 @@ impl PeerMesh {
             .cloned()
             .collect();
         for key in keys {
-            if let Some((_, tok)) = docs.remove(&key) {
-                tok.cancel();
+            if let Some(slot) = docs.remove(&key) {
+                slot.token.cancel();
             }
         }
+        drop(docs);
+        let mut changed = false;
+        {
+            let mut phases = lock(&self.inner.doc_phases);
+            for ((p, _), phase) in phases.iter_mut() {
+                if p == peer_id && *phase != DocSyncPhase::Offline {
+                    *phase = DocSyncPhase::Offline;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.inner.doc_host.notify_doc_sync_changed();
+        }
+        self.wake_supervisors_for_peer(peer_id);
     }
 
     fn on_peer_connected(&self, device_id: &str) {
@@ -484,7 +901,8 @@ impl PeerMesh {
                 }
             });
         }
-        // Wake pending remote attachments and re-open doc streams for remote chats hosted on this peer.
+        // Wake existing per-chat supervisors and re-sync active remote chats hosted on this peer.
+        self.wake_supervisors_for_peer(device_id);
         self.inner.doc_host.notify_peer_online(device_id);
     }
 
@@ -670,47 +1088,59 @@ async fn run_registry_sync_stream(
     let _ = tx.shutdown().await;
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_doc_sync_stream(
+    mesh: PeerMesh,
     doc_host: DocHost,
     peer_id: String,
     chat_id: String,
     stream: PeerStream,
     stop: CancellationToken,
+    handshake_done: Arc<AtomicBool>,
+    replaced_by_inbound: Arc<AtomicBool>,
+    last_activity_ms: Arc<AtomicI64>,
     min_push_gap: Option<Duration>,
-) {
+) -> DocStreamOutcome {
     let doc_host_open = doc_host.clone();
     let chat_open = chat_id.clone();
-    let mut handle = match tokio::task::spawn_blocking(move || doc_host_open.open_for_peer_sync(&chat_open)).await {
+    let handle = match tokio::task::spawn_blocking(move || doc_host_open.open_for_peer_sync(&chat_open)).await {
         Ok(Ok(h)) => h,
         Ok(Err(err)) => {
             tracing::warn!(peer = %peer_id, chat = %chat_id, error = %err, "doc sync: open failed");
-            return;
+            return DocStreamOutcome::Ended { settled: false };
         }
         Err(err) => {
             tracing::warn!(peer = %peer_id, chat = %chat_id, error = %err, "doc sync: open task panicked");
-            return;
+            return DocStreamOutcome::Ended { settled: false };
         }
     };
     let (mut rx, mut tx) = tokio::io::split(stream);
     let mut changes = handle.subscribe_changes();
     let _ = *changes.borrow_and_update();
 
+    async fn send_vv<W: tokio::io::AsyncWrite + Unpin>(
+        handle: &crate::doc_host::ChatDocHandle,
+        tx: &mut W,
+    ) -> std::io::Result<()> {
+        let doc_for_vv = handle.doc();
+        let vv_bytes = tokio::task::spawn_blocking(move || doc_for_vv.doc().oplog_vv().encode())
+            .await
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        let mut vv_frame = Vec::with_capacity(1 + vv_bytes.len());
+        vv_frame.push(DOC_FRAME_VV);
+        vv_frame.extend_from_slice(&vv_bytes);
+        write_frame(tx, &vv_frame).await
+    }
+
     // Send initial Loro VersionVector immediately.
-    let doc_for_vv = handle.doc_ref().clone();
-    let Ok(initial_vv) =
-        tokio::task::spawn_blocking(move || doc_for_vv.doc().oplog_vv().encode()).await
-    else {
-        return;
-    };
-    let mut vv_frame = Vec::with_capacity(1 + initial_vv.len());
-    vv_frame.push(DOC_FRAME_VV);
-    vv_frame.extend_from_slice(&initial_vv);
-    if let Err(err) = write_frame(&mut tx, &vv_frame).await {
+    if let Err(err) = send_vv(&handle, &mut tx).await {
         tracing::debug!(peer = %peer_id, chat = %chat_id, error = %err, "doc sync: initial VV send failed");
-        return;
+        return DocStreamOutcome::Ended { settled: false };
     }
 
     let mut peer_vv: Option<loro::VersionVector> = None;
+    let mut settled = false;
+    let is_remote_viewer = !doc_host.is_host(&chat_id);
     // Toward phones, local changes (an agent streaming tokens) go out at most once per
     // `min_push_gap`: the first change after a quiet spell is sent at once, the rest of a
     // burst rides along in one merged update when the gap ends. Replies to the phone's own
@@ -726,7 +1156,7 @@ async fn run_doc_sync_stream(
         let Some(pvv) = peer_vv.as_mut() else {
             return Ok(false);
         };
-        let doc = handle.doc_ref().clone();
+        let doc = handle.doc();
         let pvv_snapshot = pvv.clone();
         let exported = tokio::task::spawn_blocking(move || {
             let current = doc.doc().oplog_vv();
@@ -748,11 +1178,11 @@ async fn run_doc_sync_stream(
             Ok(Ok(None)) => return Ok(false),
             Ok(Err(err)) => {
                 tracing::warn!(error = ?err, "doc sync: loro export failed");
-                return Ok(false);
+                return Err(std::io::Error::other(format!("loro export failed: {err:?}")));
             }
             Err(err) => {
                 tracing::warn!(error = %err, "doc sync: loro export task failed");
-                return Ok(false);
+                return Err(std::io::Error::other(format!("loro export task failed: {err}")));
             }
         };
         write_frame(tx, &frame).await?;
@@ -761,20 +1191,60 @@ async fn run_doc_sync_stream(
     }
 
     let mut frames = FrameReader::new();
+    let outcome;
+    let mut idle_tick = tokio::time::interval(DOC_IDLE_CHECK_INTERVAL);
+    idle_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Consume the immediate first tick so idle checks wait a full interval.
+    idle_tick.tick().await;
 
     loop {
+        let read_fut = async {
+            if peer_vv.is_none() {
+                frames
+                    .read_frame_idle_timeout(&mut rx, DOC_HANDSHAKE_VV_TIMEOUT)
+                    .await
+            } else if !settled {
+                frames
+                    .read_frame_idle_timeout(&mut rx, DOC_CATCHUP_IDLE_TIMEOUT)
+                    .await
+            } else {
+                frames.read_frame(&mut rx).await
+            }
+        };
+
         tokio::select! {
-            _ = stop.cancelled() => break,
-            frame = frames.read_frame(&mut rx) => {
+            _ = stop.cancelled() => {
+                if replaced_by_inbound.load(Ordering::Acquire) {
+                    outcome = DocStreamOutcome::ReplacedByInbound;
+                } else {
+                    outcome = DocStreamOutcome::Ended { settled };
+                }
+                break;
+            }
+            frame = read_fut => {
                 match frame {
                     Ok(bytes) if !bytes.is_empty() => {
+                        last_activity_ms.store(now_ms(), Ordering::Relaxed);
                         match bytes[0] {
                             DOC_FRAME_VV => {
                                 match loro::VersionVector::decode(&bytes[1..]) {
                                     Ok(vv) => {
+                                        handshake_done.store(true, Ordering::Release);
                                         match peer_vv.as_mut() {
                                             Some(existing) => existing.merge(&vv),
                                             None => peer_vv = Some(vv),
+                                        }
+                                        let doc_check = handle.doc();
+                                        let local_vv = tokio::task::spawn_blocking(move || doc_check.doc().oplog_vv())
+                                            .await
+                                            .unwrap_or_default();
+                                        if !settled
+                                            && peer_vv.as_ref().is_some_and(|pvv| local_vv.includes_vv(pvv))
+                                        {
+                                            settled = true;
+                                            mesh.set_doc_phase(&peer_id, &chat_id, DocSyncPhase::Synced);
+                                        } else if !settled {
+                                            mesh.set_doc_phase(&peer_id, &chat_id, DocSyncPhase::Connecting);
                                         }
                                         match push_if_ahead(&handle, &mut peer_vv, &mut tx).await {
                                             Ok(true) => {
@@ -782,37 +1252,42 @@ async fn run_doc_sync_stream(
                                                 deferred_push = None;
                                             }
                                             Ok(false) => {}
-                                            Err(_) => break,
+                                            Err(_) => {
+                                                outcome = DocStreamOutcome::Ended { settled };
+                                                break;
+                                            }
                                         }
                                     }
                                     Err(err) => {
                                         tracing::warn!(peer = %peer_id, chat = %chat_id, error = ?err, "doc sync: invalid VV");
+                                        outcome = DocStreamOutcome::Ended { settled };
                                         break;
                                     }
                                 }
                             }
                             DOC_FRAME_DELTA => {
                                 if bytes.len() < 5 {
+                                    outcome = DocStreamOutcome::Ended { settled };
                                     break;
                                 }
                                 let vv_len = u32::from_be_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]) as usize;
                                 if bytes.len() < 5 + vv_len {
+                                    outcome = DocStreamOutcome::Ended { settled };
                                     break;
                                 }
                                 let sender_vv = match loro::VersionVector::decode(&bytes[5..5 + vv_len]) {
                                     Ok(vv) => vv,
                                     Err(err) => {
                                         tracing::warn!(peer = %peer_id, chat = %chat_id, error = ?err, "doc sync: invalid delta VV");
+                                        outcome = DocStreamOutcome::Ended { settled };
                                         break;
                                     }
                                 };
-                                match peer_vv.as_mut() {
-                                    Some(existing) => existing.merge(&sender_vv),
-                                    None => peer_vv = Some(sender_vv),
-                                }
+                                handshake_done.store(true, Ordering::Release);
                                 let delta_start = 5 + vv_len;
+                                let mut imported_ok = true;
                                 if delta_start < bytes.len() {
-                                    let doc = handle.doc_ref().clone();
+                                    let doc = handle.doc();
                                     let import_res = tokio::task::spawn_blocking(move || {
                                         doc.import_peer_bytes(&bytes[delta_start..])
                                     })
@@ -829,57 +1304,96 @@ async fn run_doc_sync_stream(
                                             })
                                             .await
                                             {
-                                                Ok(Ok(next)) => {
-                                                    handle = next;
-                                                    changes = handle.subscribe_changes();
+                                                Ok(Ok(_same_handle)) => {
                                                     let _ = *changes.borrow_and_update();
                                                     handle.touch_access();
                                                 }
                                                 Ok(Err(err)) => {
                                                     tracing::warn!(peer = %peer_id, chat = %chat_id, error = %err, "doc sync: rebased doc swap failed");
-                                                    break;
+                                                    imported_ok = false;
                                                 }
                                                 Err(err) => {
                                                     tracing::warn!(peer = %peer_id, chat = %chat_id, error = %err, "doc sync: rebased doc swap task failed");
-                                                    break;
+                                                    imported_ok = false;
                                                 }
                                             }
                                         }
                                         Ok(Err(err)) => {
                                             tracing::warn!(peer = %peer_id, chat = %chat_id, error = ?err, "doc sync: loro import failed");
+                                            imported_ok = false;
                                         }
                                         Err(err) => {
                                             tracing::warn!(peer = %peer_id, chat = %chat_id, error = %err, "doc sync: loro import task failed");
+                                            imported_ok = false;
                                         }
                                     }
+                                }
+                                if !imported_ok {
+                                    outcome = DocStreamOutcome::Ended { settled };
+                                    break;
+                                }
+                                // Only advance peer_vv AFTER import succeeds so failed deltas
+                                // are never falsely marked applied.
+                                match peer_vv.as_mut() {
+                                    Some(existing) => existing.merge(&sender_vv),
+                                    None => peer_vv = Some(sender_vv.clone()),
+                                }
+                                let doc_check = handle.doc();
+                                let local_vv = tokio::task::spawn_blocking(move || doc_check.doc().oplog_vv())
+                                    .await
+                                    .unwrap_or_default();
+                                if !settled
+                                    && peer_vv.as_ref().is_some_and(|pvv| local_vv.includes_vv(pvv))
+                                {
+                                    settled = true;
+                                    mesh.set_doc_phase(&peer_id, &chat_id, DocSyncPhase::Synced);
                                 }
                                 match push_if_ahead(&handle, &mut peer_vv, &mut tx).await {
                                     Ok(true) => {
                                         last_push = Some(tokio::time::Instant::now());
                                         deferred_push = None;
                                     }
-                                    Ok(false) => {}
-                                    Err(_) => break,
+                                    Ok(false) => {
+                                        // Acknowledge the imported delta with our updated VV so
+                                        // the sender knows it landed (and never triggers a loop,
+                                        // since DOC_FRAME_VV does not elicit another VV).
+                                        if send_vv(&handle, &mut tx).await.is_err() {
+                                            outcome = DocStreamOutcome::Ended { settled };
+                                            break;
+                                        }
+                                    }
+                                    Err(_) => {
+                                        outcome = DocStreamOutcome::Ended { settled };
+                                        break;
+                                    }
                                 }
                             }
                             other => {
                                 tracing::warn!(peer = %peer_id, chat = %chat_id, tag = other, "doc sync: unknown frame tag");
+                                outcome = DocStreamOutcome::Ended { settled };
                                 break;
                             }
                         }
                     }
                     Ok(_) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::TimedOut => {
+                        outcome = DocStreamOutcome::HandshakeStalled;
+                        break;
+                    }
                     Err(err) => {
                         tracing::debug!(peer = %peer_id, chat = %chat_id, error = %err, "doc sync read ended");
+                        outcome = DocStreamOutcome::Ended { settled };
                         break;
                     }
                 }
             }
             changed = changes.changed(), if peer_vv.is_some() => {
                 if changed.is_err() {
+                    outcome = DocStreamOutcome::Ended { settled };
                     break;
                 }
                 let _ = *changes.borrow_and_update();
+                last_activity_ms.store(now_ms(), Ordering::Relaxed);
                 let now = tokio::time::Instant::now();
                 if let (Some(gap), Some(at)) = (min_push_gap, last_push)
                     && now < at + gap
@@ -893,20 +1407,39 @@ async fn run_doc_sync_stream(
                         deferred_push = None;
                     }
                     Ok(false) => {}
-                    Err(_) => break,
+                    Err(_) => {
+                        outcome = DocStreamOutcome::Ended { settled };
+                        break;
+                    }
                 }
             }
             _ = sleep_until_or_never(deferred_push), if deferred_push.is_some() => {
                 deferred_push = None;
                 match push_if_ahead(&handle, &mut peer_vv, &mut tx).await {
-                    Ok(true) => last_push = Some(tokio::time::Instant::now()),
+                    Ok(true) => {
+                        last_activity_ms.store(now_ms(), Ordering::Relaxed);
+                        last_push = Some(tokio::time::Instant::now());
+                    }
                     Ok(false) => {}
-                    Err(_) => break,
+                    Err(_) => {
+                        outcome = DocStreamOutcome::Ended { settled };
+                        break;
+                    }
+                }
+            }
+            _ = idle_tick.tick(), if settled && is_remote_viewer => {
+                let idle_ms = now_ms().saturating_sub(last_activity_ms.load(Ordering::Relaxed));
+                if !doc_host.is_chat_active(&chat_id)
+                    && idle_ms >= DOC_IDLE_STREAM_GRACE.as_millis() as i64
+                {
+                    outcome = DocStreamOutcome::IdleClosed;
+                    break;
                 }
             }
         }
     }
     let _ = tx.shutdown().await;
+    outcome
 }
 
 async fn sleep_until_or_never(at: Option<tokio::time::Instant>) {

@@ -1525,3 +1525,843 @@ async fn e2e_lan_code_pairing_and_route_suppression_rpcs() {
     rt_a.shutdown().await;
     rt_b.shutdown().await;
 }
+
+fn make_text_entry(
+    id: &str,
+    role: zeronium_doc::MessageRole,
+    text: &str,
+    created_at: i64,
+) -> zeronium_doc::SessionMessageEntry {
+    zeronium_doc::SessionMessageEntry {
+        id: id.into(),
+        role,
+        created_at,
+        device_id: "host-device".into(),
+        status: Some(zeronium_doc::MessageStatus::Complete),
+        continuation_of: None,
+        duration_ms: None,
+        citations: Vec::new(),
+        parts: vec![zeronium_doc::MessagePart::Text {
+            id: format!("{id}-p0"),
+            text: text.into(),
+        }],
+    }
+}
+
+fn build_compacted_shallow_doc(
+    chat_id: &str,
+    messages: &[(&str, zeronium_doc::MessageRole, &str)],
+) -> Vec<u8> {
+    let doc = zeronium_doc::SessionDoc::init(chat_id).expect("init doc");
+    doc.doc().set_peer_id(1001).unwrap();
+    for (idx, (id, role, text)) in messages.iter().enumerate() {
+        doc.push_message(&make_text_entry(
+            id,
+            *role,
+            text,
+            1_700_000_000_000 + idx as i64,
+        ))
+        .expect("push initial message");
+    }
+    // Add enough streaming mutations so shallow compaction drops old history cleanly.
+    let mut writer = zeronium_doc::SegmentWriter::begin(
+        &doc,
+        "m-stream-compact",
+        "host-device",
+        1_700_000_010_000,
+    )
+    .expect("begin writer");
+    let mut buf = String::new();
+    for i in 0..25 {
+        buf.push_str(&format!("step-{i} "));
+        writer
+            .sync(&[zeronium_doc::MessagePart::Text {
+                id: "p-stream".into(),
+                text: buf.clone(),
+            }])
+            .expect("sync stream step");
+    }
+    writer
+        .finish(
+            &[zeronium_doc::MessagePart::Text {
+                id: "p-stream".into(),
+                text: format!("{buf}compacted-final"),
+            }],
+            zeronium_doc::MessageStatus::Complete,
+        )
+        .expect("finish writer");
+    let compacted = doc
+        .export_compacted_snapshot()
+        .expect("export compacted snapshot");
+    let check = zeronium_doc::SessionDoc::from_doc(loro::LoroDoc::new());
+    check
+        .import(&compacted)
+        .expect("re-import compacted snapshot");
+    assert!(
+        check.doc().is_shallow(),
+        "expected compacted snapshot to be shallow"
+    );
+    compacted
+}
+
+/// 8. Cold-opening a remote chat on Desktop via WatchDocMessages (without sending any command)
+///    triggers peer sync, loads the full remote conversation, reports Synced, and streams live updates.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_cold_open_remote_chat_loads_without_sending() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let work_b = tempfile::tempdir().unwrap();
+
+    let (rt_a, rpc_a) = start_peer_engine(dir_a.path(), "Viewer-A", 0, false, "A").await;
+    let (rt_b, rpc_b) = start_peer_engine(dir_b.path(), "Host-B", 0, false, "HOST-B").await;
+    let (_id_a, id_b) = pair_engines(&rpc_a, &rpc_b).await;
+
+    let space_id = "space-cold-open";
+    rpc_b
+        .call(
+            methods::MUTATE,
+            json!({
+                "op": "createSpace",
+                "spaceId": space_id,
+                "deviceId": id_b,
+                "path": work_b.path().to_string_lossy(),
+                "name": "Cold Open Workspace",
+                "gitDetected": false,
+            }),
+        )
+        .await
+        .expect("createSpace on B");
+
+    let chat_id = "chat-cold-open-e2e";
+    rpc_b
+        .call(
+            methods::MUTATE,
+            json!({
+                "op": "createChat",
+                "chatId": chat_id,
+                "spaceId": space_id,
+                "config": { "harness": "mock", "sandbox": "workspace-write" },
+            }),
+        )
+        .await
+        .expect("createChat on B");
+
+    // Populate a conversation strictly on Host B before Viewer A ever opens the chat.
+    let host_handle = rt_b.core().doc_host.open(chat_id).expect("open chat on B");
+    host_handle
+        .doc_ref()
+        .push_message(&make_text_entry(
+            "m-u1",
+            zeronium_doc::MessageRole::User,
+            "cold-open user prompt",
+            1_700_000_000_001,
+        ))
+        .unwrap();
+    host_handle
+        .doc_ref()
+        .push_message(&make_text_entry(
+            "m-a1",
+            zeronium_doc::MessageRole::Assistant,
+            "cold-open assistant reply from host B",
+            1_700_000_000_002,
+        ))
+        .unwrap();
+
+    // Wait for Registry sync to deliver the space and chat metadata to Viewer A.
+    wait_for("Viewer A receives chat row from Registry", || async {
+        rt_a.core().workspace.chat(chat_id).ok().flatten().is_some()
+    })
+    .await;
+
+    // Viewer A subscribes to WatchDocMessages directly without sending any command!
+    let mut sub = rpc_a
+        .subscribe(methods::WATCH_DOC_MESSAGES, json!({ "chatId": chat_id }))
+        .await
+        .expect("WatchDocMessages on A");
+
+    let received = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let received_bg = received.clone();
+    let reader = tokio::spawn(async move {
+        while let Some(frame) = sub.recv().await {
+            received_bg.lock().unwrap().push(frame.to_string());
+        }
+    });
+
+    wait_for("Viewer A cold-open WatchDocMessages receives remote transcript", || async {
+        let frames = received.lock().unwrap();
+        frames
+            .iter()
+            .any(|f| f.contains("cold-open assistant reply from host B"))
+    })
+    .await;
+
+    wait_for("Viewer A reports ChatSyncState::Synced", || async {
+        rt_a.core().doc_host.chat_sync_state(chat_id) == zeronium_proto::ChatSyncState::Synced
+    })
+    .await;
+
+    // Verify the same WatchDocMessages stream stays live for subsequent updates from Host B.
+    host_handle
+        .doc_ref()
+        .push_message(&make_text_entry(
+            "m-a2",
+            zeronium_doc::MessageRole::Assistant,
+            "second live message after cold open",
+            1_700_000_000_003,
+        ))
+        .unwrap();
+
+    wait_for("Viewer A receives live follow-up message on same watch stream", || async {
+        let frames = received.lock().unwrap();
+        frames
+            .iter()
+            .any(|f| f.contains("second live message after cold open"))
+    })
+    .await;
+
+    reader.abort();
+    rt_a.shutdown().await;
+    rt_b.shutdown().await;
+}
+
+/// 9. Shallow-compacted remote chats load cleanly on cold open AND when forcing an in-place
+///    shallow rebase on a viewer with pre-existing local state, keeping WatchDocMessages alive!
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_shallow_compacted_remote_chat_loads_and_keeps_watch_stream_alive() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let work_b = tempfile::tempdir().unwrap();
+
+    let (rt_a, rpc_a) = start_peer_engine(dir_a.path(), "Viewer-A", 0, false, "A").await;
+    let (rt_b, rpc_b) = start_peer_engine(dir_b.path(), "ShallowHost-B", 0, false, "HOST-B").await;
+    let (_id_a, id_b) = pair_engines(&rpc_a, &rpc_b).await;
+
+    let space_id = "space-shallow-e2e";
+    rpc_b
+        .call(
+            methods::MUTATE,
+            json!({
+                "op": "createSpace",
+                "spaceId": space_id,
+                "deviceId": id_b,
+                "path": work_b.path().to_string_lossy(),
+                "name": "Shallow Workspace",
+                "gitDetected": false,
+            }),
+        )
+        .await
+        .expect("createSpace on B");
+
+    // Case A: cold-open against a shallow-compacted host doc.
+    let cold_chat_id = "chat-shallow-cold-e2e";
+    let compacted_cold = build_compacted_shallow_doc(
+        cold_chat_id,
+        &[
+            ("u1", zeronium_doc::MessageRole::User, "shallow cold question"),
+            ("a1", zeronium_doc::MessageRole::Assistant, "shallow cold answer"),
+        ],
+    );
+    rt_b.core()
+        .doc_host
+        .store()
+        .save_snapshot(cold_chat_id, &compacted_cold)
+        .expect("save compacted cold snapshot on B");
+    rpc_b
+        .call(
+            methods::MUTATE,
+            json!({
+                "op": "createChat",
+                "chatId": cold_chat_id,
+                "spaceId": space_id,
+                "config": { "harness": "mock", "sandbox": "workspace-write" },
+            }),
+        )
+        .await
+        .expect("createChat cold on B");
+    assert!(
+        rt_b.core()
+            .doc_host
+            .open(cold_chat_id)
+            .unwrap()
+            .doc_ref()
+            .doc()
+            .is_shallow(),
+        "Host B cold doc must be shallow"
+    );
+
+    wait_for("Viewer A sees shallow cold chat row", || async {
+        rt_a.core().workspace.chat(cold_chat_id).ok().flatten().is_some()
+    })
+    .await;
+
+    let mut cold_sub = rpc_a
+        .subscribe(methods::WATCH_DOC_MESSAGES, json!({ "chatId": cold_chat_id }))
+        .await
+        .expect("WatchDocMessages shallow cold on A");
+    let cold_frames = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let cold_frames_bg = cold_frames.clone();
+    let cold_reader = tokio::spawn(async move {
+        while let Some(frame) = cold_sub.recv().await {
+            cold_frames_bg.lock().unwrap().push(frame.to_string());
+        }
+    });
+
+    wait_for("Viewer A receives shallow compacted transcript on cold open", || async {
+        let frames = cold_frames.lock().unwrap();
+        frames
+            .iter()
+            .any(|f| f.contains("shallow cold answer") && f.contains("compacted-final"))
+    })
+    .await;
+    cold_reader.abort();
+
+    // Case B: Viewer A already has a divergent local snapshot (simulating legacy SessionDoc::init),
+    // forcing ImportPeerOutcome::Rebased and in-place replace_rebased_doc while WatchDocMessages is active!
+    let rebase_chat_id = "chat-shallow-rebase-e2e";
+    let compacted_rebase = build_compacted_shallow_doc(
+        rebase_chat_id,
+        &[
+            ("u2", zeronium_doc::MessageRole::User, "rebase question"),
+            ("a2", zeronium_doc::MessageRole::Assistant, "rebase compacted answer"),
+        ],
+    );
+    rt_b.core()
+        .doc_host
+        .store()
+        .save_snapshot(rebase_chat_id, &compacted_rebase)
+        .expect("save compacted rebase snapshot on B");
+
+    // Seed Viewer A's SQLite store with a non-empty legacy placeholder doc (distinct peer id)
+    // before the chat syncs, so needs_shallow_rebase() returns true.
+    let stale_a = zeronium_doc::SessionDoc::init(rebase_chat_id).expect("init stale doc");
+    stale_a.doc().set_peer_id(2002).unwrap();
+    rt_a.core()
+        .doc_host
+        .store()
+        .save_snapshot(rebase_chat_id, &stale_a.export_snapshot().unwrap())
+        .expect("save stale placeholder on A");
+
+    rpc_b
+        .call(
+            methods::MUTATE,
+            json!({
+                "op": "createChat",
+                "chatId": rebase_chat_id,
+                "spaceId": space_id,
+                "config": { "harness": "mock", "sandbox": "workspace-write" },
+            }),
+        )
+        .await
+        .expect("createChat rebase on B");
+
+    wait_for("Viewer A sees rebase chat row", || async {
+        rt_a.core().workspace.chat(rebase_chat_id).ok().flatten().is_some()
+    })
+    .await;
+
+    let mut rebase_sub = rpc_a
+        .subscribe(methods::WATCH_DOC_MESSAGES, json!({ "chatId": rebase_chat_id }))
+        .await
+        .expect("WatchDocMessages rebase on A");
+    let rebase_frames = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let rebase_frames_bg = rebase_frames.clone();
+    let rebase_reader = tokio::spawn(async move {
+        while let Some(frame) = rebase_sub.recv().await {
+            rebase_frames_bg.lock().unwrap().push(frame.to_string());
+        }
+    });
+
+    wait_for("Viewer A receives rebased transcript on active WatchDocMessages", || async {
+        let frames = rebase_frames.lock().unwrap();
+        frames
+            .iter()
+            .any(|f| f.contains("rebase compacted answer") && f.contains("compacted-final"))
+    })
+    .await;
+
+    // Now Host B appends a new message AFTER the rebase. The exact same WatchDocMessages stream
+    // on Viewer A must stay alive and deliver it!
+    rt_b.core()
+        .doc_host
+        .open(rebase_chat_id)
+        .unwrap()
+        .doc_ref()
+        .push_message(&make_text_entry(
+            "a2-post-rebase",
+            zeronium_doc::MessageRole::Assistant,
+            "post-rebase live delta survives",
+            1_700_000_020_000,
+        ))
+        .unwrap();
+
+    wait_for("Same WatchDocMessages stream delivers post-rebase live delta", || async {
+        let frames = rebase_frames.lock().unwrap();
+        frames
+            .iter()
+            .any(|f| f.contains("post-rebase live delta survives"))
+    })
+    .await;
+
+    rebase_reader.abort();
+    rt_a.shutdown().await;
+    rt_b.shutdown().await;
+}
+
+/// 10. Simultaneous dual-open of the same chat doc from both peers converges cleanly without
+///     self-cancelling both streams.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_simultaneous_dual_open_doc_sync_converges_without_self_cancel() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let work_b = tempfile::tempdir().unwrap();
+
+    let (rt_a, rpc_a) = start_peer_engine(dir_a.path(), "Peer-A", 0, false, "A").await;
+    let (rt_b, rpc_b) = start_peer_engine(dir_b.path(), "Peer-B", 0, false, "B").await;
+    let (id_a, id_b) = pair_engines(&rpc_a, &rpc_b).await;
+
+    let space_id = "space-dual-open";
+    rpc_b
+        .call(
+            methods::MUTATE,
+            json!({
+                "op": "createSpace",
+                "spaceId": space_id,
+                "deviceId": id_b,
+                "path": work_b.path().to_string_lossy(),
+                "name": "Dual Open Workspace",
+                "gitDetected": false,
+            }),
+        )
+        .await
+        .expect("createSpace on B");
+
+    let chat_id = "chat-dual-open-e2e";
+    rpc_b
+        .call(
+            methods::MUTATE,
+            json!({
+                "op": "createChat",
+                "chatId": chat_id,
+                "spaceId": space_id,
+                "config": { "harness": "mock", "sandbox": "workspace-write" },
+            }),
+        )
+        .await
+        .expect("createChat on B");
+
+    let host_handle = rt_b.core().doc_host.open(chat_id).unwrap();
+    host_handle
+        .doc_ref()
+        .push_message(&make_text_entry(
+            "m-dual-1",
+            zeronium_doc::MessageRole::Assistant,
+            "dual-open-initial-payload",
+            1_700_000_000_010,
+        ))
+        .unwrap();
+
+    wait_for("Peer A sees chat row", || async {
+        rt_a.core().workspace.chat(chat_id).ok().flatten().is_some()
+    })
+    .await;
+
+    let mesh_a = rt_a.core().peer_mesh().expect("mesh A");
+    let mesh_b = rt_b.core().peer_mesh().expect("mesh B");
+
+    // Fire repeated simultaneous outbound opens from both peers to exercise deterministic tie-breaking.
+    for _ in 0..5 {
+        mesh_a.ensure_doc_sync_with(&id_b, chat_id, true);
+        mesh_b.ensure_doc_sync_with(&id_a, chat_id, true);
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+
+    wait_for("Peer A converges after simultaneous dual-open", || async {
+        let Ok(h) = rt_a.core().doc_host.open_local(chat_id) else {
+            return false;
+        };
+        let entries = h.doc_ref().read_entries_shared().unwrap_or_default();
+        entries.iter().any(|e| {
+            e.parts.iter().any(|p| match p {
+                zeronium_doc::MessagePart::Text { text, .. } => {
+                    text.contains("dual-open-initial-payload")
+                }
+                _ => false,
+            })
+        })
+    })
+    .await;
+
+    // Follow-up live update continues flowing cleanly.
+    host_handle
+        .doc_ref()
+        .push_message(&make_text_entry(
+            "m-dual-2",
+            zeronium_doc::MessageRole::Assistant,
+            "dual-open-followup-ok",
+            1_700_000_000_011,
+        ))
+        .unwrap();
+
+    wait_for("Peer A receives follow-up after dual-open tie-break", || async {
+        let Ok(h) = rt_a.core().doc_host.open_local(chat_id) else {
+            return false;
+        };
+        let entries = h.doc_ref().read_entries_shared().unwrap_or_default();
+        entries.iter().any(|e| {
+            e.parts.iter().any(|p| match p {
+                zeronium_doc::MessagePart::Text { text, .. } => {
+                    text.contains("dual-open-followup-ok")
+                }
+                _ => false,
+            })
+        })
+    })
+    .await;
+
+    rt_a.shutdown().await;
+    rt_b.shutdown().await;
+}
+
+/// 11. Reconnecting with >256 historical remote chats in SQLite never fans out unbounded QUIC
+///     doc streams, so opening a new remote chat succeeds immediately.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_high_chat_count_reconnect_never_exhausts_quic_stream_cap() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let work_b = tempfile::tempdir().unwrap();
+
+    let (rt_a, rpc_a) = start_peer_engine(dir_a.path(), "Client-A", 0, false, "A").await;
+    let (rt_b, rpc_b) = start_peer_engine(dir_b.path(), "Host-B", 0, false, "B").await;
+    let (_id_a, id_b) = pair_engines(&rpc_a, &rpc_b).await;
+
+    let space_id = "space-many-chats";
+    rpc_b
+        .call(
+            methods::MUTATE,
+            json!({
+                "op": "createSpace",
+                "spaceId": space_id,
+                "deviceId": id_b,
+                "path": work_b.path().to_string_lossy(),
+                "name": "Large History Workspace",
+                "gitDetected": false,
+            }),
+        )
+        .await
+        .expect("createSpace on B");
+
+    wait_for("Client A sees space", || async {
+        rt_a.core().workspace.space(space_id).ok().flatten().is_some()
+    })
+    .await;
+
+    // Seed 270 historical remote chats in A's workspace & SQLite doc_snapshots without opening them.
+    let dummy_snapshot = zeronium_doc::SessionDoc::init("dummy")
+        .unwrap()
+        .export_snapshot()
+        .unwrap();
+    for i in 0..270 {
+        let cid = format!("chat-hist-{i:03}");
+        rpc_a
+            .call(
+                methods::MUTATE,
+                json!({
+                    "op": "createChat",
+                    "chatId": cid,
+                    "spaceId": space_id,
+                    "title": format!("Historical {i}"),
+                    "config": { "harness": "mock", "sandbox": "workspace-write" },
+                }),
+            )
+            .await
+            .expect("seed historical chat row");
+        rt_a.core()
+            .doc_host
+            .store()
+            .save_snapshot(&cid, &dummy_snapshot)
+            .expect("seed historical snapshot");
+    }
+
+    // Create target chat #271 on Host B with real transcript content.
+    let target_chat_id = "chat-after-270-e2e";
+    rpc_b
+        .call(
+            methods::MUTATE,
+            json!({
+                "op": "createChat",
+                "chatId": target_chat_id,
+                "spaceId": space_id,
+                "config": { "harness": "mock", "sandbox": "workspace-write" },
+            }),
+        )
+        .await
+        .expect("createChat target on B");
+    rt_b.core()
+        .doc_host
+        .open(target_chat_id)
+        .unwrap()
+        .doc_ref()
+        .push_message(&make_text_entry(
+            "m-271",
+            zeronium_doc::MessageRole::Assistant,
+            "chat-271-loaded-without-stream-exhaustion",
+            1_700_000_000_271,
+        ))
+        .unwrap();
+
+    wait_for("Client A sees target chat #271", || async {
+        rt_a.core()
+            .workspace
+            .chat(target_chat_id)
+            .ok()
+            .flatten()
+            .is_some()
+    })
+    .await;
+
+    // Trigger peer disconnect + reconnect; chats_for_remote_host must stay strictly bounded.
+    rt_a.core()
+        .peer_node()
+        .unwrap()
+        .drop_active_connection(&id_b);
+
+    wait_for("Client A reconnects to Host B", || async {
+        let peers = rpc_a.call(methods::LIST_PEERS, json!({})).await.unwrap();
+        peers.as_array().is_some_and(|arr| {
+            arr.iter()
+                .any(|p| p["deviceId"] == id_b && p["status"]["state"] == "online")
+        })
+    })
+    .await;
+
+    let synced_candidates = rt_a.core().doc_host.chats_for_remote_host(&id_b);
+    assert!(
+        synced_candidates.len() <= 48,
+        "reconnect doc fan-out must stay bounded, got {} chats",
+        synced_candidates.len()
+    );
+
+    // Cold-opening chat #271 must immediately load over QUIC without hitting the 256-stream cap.
+    let mut sub = rpc_a
+        .subscribe(
+            methods::WATCH_DOC_MESSAGES,
+            json!({ "chatId": target_chat_id }),
+        )
+        .await
+        .expect("WatchDocMessages chat #271");
+    let loaded = Arc::new(std::sync::Mutex::new(false));
+    let loaded_bg = loaded.clone();
+    let reader = tokio::spawn(async move {
+        while let Some(frame) = sub.recv().await {
+            if frame
+                .to_string()
+                .contains("chat-271-loaded-without-stream-exhaustion")
+            {
+                *loaded_bg.lock().unwrap() = true;
+                break;
+            }
+        }
+    });
+
+    wait_for("Chat #271 loads cleanly after reconnect with 270 stored chats", || {
+        std::future::ready(*loaded.lock().unwrap())
+    })
+    .await;
+
+    reader.abort();
+    rt_a.shutdown().await;
+    rt_b.shutdown().await;
+}
+
+/// 12. Mobile client cold-opens a shallow-compacted desktop-hosted chat (without sending),
+///     loads the transcript, reports real chat room connectivity, and stays live across
+///     detach/re-enter within grace and background/foreground resume.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_mobile_cold_open_remote_chat_and_shallow_host_loads_reliably() {
+    struct NoopListener;
+    impl zeronium_client::ClientListener for NoopListener {
+        fn on_event(&self, _event: zeronium_client::ClientEvent) {}
+    }
+
+    let dir_host = tempfile::tempdir().unwrap();
+    let dir_mobile = tempfile::tempdir().unwrap();
+    let work_host = tempfile::tempdir().unwrap();
+
+    let (rt_host, rpc_host) =
+        start_peer_engine(dir_host.path(), "Desktop-Host", 0, false, "DESKTOP").await;
+    let host_id = rt_host.core().device_id.clone();
+
+    let space_id = "space-mobile-cold";
+    rpc_host
+        .call(
+            methods::MUTATE,
+            json!({
+                "op": "createSpace",
+                "spaceId": space_id,
+                "deviceId": host_id,
+                "path": work_host.path().to_string_lossy(),
+                "name": "Mobile Cold Project",
+                "gitDetected": false,
+            }),
+        )
+        .await
+        .unwrap();
+
+    let chat_id = "chat-mobile-cold-shallow";
+    let compacted = build_compacted_shallow_doc(
+        chat_id,
+        &[
+            ("mu1", zeronium_doc::MessageRole::User, "desktop authored question"),
+            (
+                "ma1",
+                zeronium_doc::MessageRole::Assistant,
+                "desktop compacted reply for mobile",
+            ),
+        ],
+    );
+    rt_host
+        .core()
+        .doc_host
+        .store()
+        .save_snapshot(chat_id, &compacted)
+        .expect("save compacted snapshot on desktop host");
+    rpc_host
+        .call(
+            methods::MUTATE,
+            json!({
+                "op": "createChat",
+                "chatId": chat_id,
+                "spaceId": space_id,
+                "config": { "harness": "mock", "sandbox": "workspace-write" },
+            }),
+        )
+        .await
+        .unwrap();
+    let host_handle = rt_host.core().doc_host.open(chat_id).unwrap();
+    assert!(host_handle.doc_ref().doc().is_shallow());
+
+    let mut mobile_cfg = zeronium_client::ClientConfig::peer(dir_mobile.path());
+    mobile_cfg.device_name = "iPhone-Cold-E2E".into();
+    let mobile = zeronium_client::Client::new(
+        mobile_cfg,
+        zeronium_client::Credentials::Peer,
+        Arc::new(NoopListener),
+    )
+    .expect("boot mobile client");
+
+    let bundle = rpc_host
+        .call(methods::CREATE_PAIRING, json!({ "ttlSecs": 120 }))
+        .await
+        .unwrap();
+    mobile
+        .redeem_pairing(bundle["uri"].as_str().unwrap())
+        .await
+        .expect("mobile redeem pairing");
+
+    wait_for("Mobile sees desktop-authored chat in workspace", || {
+        let snap = mobile.workspace();
+        std::future::ready(snap.session(chat_id).is_some())
+    })
+    .await;
+
+    // Cold-open on mobile WITHOUT sending any message (mirroring iOS view attach).
+    let handle = mobile.open_session(chat_id).expect("mobile open_session");
+    handle.set_view_attached(true);
+
+    wait_for("Mobile loads shallow-compacted remote transcript on cold open", || {
+        let snap = handle.snapshot();
+        let has_reply = snap.hydrated
+            && snap.entries.iter().any(|e| {
+                e.parts().iter().any(|p| match p {
+                    zeronium_doc::MessagePart::Text { text, .. } => {
+                        text.contains("desktop compacted reply for mobile")
+                    }
+                    _ => false,
+                })
+            });
+        std::future::ready(has_reply)
+    })
+    .await;
+
+    // Connectivity must report healthy synced room state (not degraded).
+    wait_for("Mobile connectivity reports synced online chat room", || {
+        let conn = mobile.connectivity();
+        std::future::ready(
+            conn.state == zeronium_client::ConnectivityState::Connected
+                && !conn.degraded_chats.iter().any(|cid| cid == chat_id),
+        )
+    })
+    .await;
+
+    // Back out and re-enter within ROOM_GRACE (<12s), plus exercise warm_direct retry hook.
+    handle.set_view_attached(false);
+    drop(handle);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let handle2 = mobile
+        .open_session(chat_id)
+        .expect("mobile reopen within grace");
+    handle2.set_view_attached(true);
+    mobile.warm_direct(chat_id);
+
+    host_handle
+        .doc_ref()
+        .push_message(&make_text_entry(
+            "ma2",
+            zeronium_doc::MessageRole::Assistant,
+            "mobile-reenter-live-update",
+            1_700_000_030_000,
+        ))
+        .unwrap();
+
+    wait_for("Mobile receives live update after re-entering within grace", || {
+        let snap = handle2.snapshot();
+        let ok = snap.entries.iter().any(|e| {
+            e.parts().iter().any(|p| match p {
+                zeronium_doc::MessagePart::Text { text, .. } => {
+                    text.contains("mobile-reenter-live-update")
+                }
+                _ => false,
+            })
+        });
+        std::future::ready(ok)
+    })
+    .await;
+
+    // Background + foreground resume must re-ensure doc sync without requiring user to send.
+    let host_node = rt_host.core().peer_node().expect("host peer node");
+    let phone_id = mobile.device_id().to_string();
+    mobile.on_background();
+    mobile.on_background_idle();
+    wait_for("Host sees mobile go offline in background", || {
+        std::future::ready(!host_node.is_online(&phone_id))
+    })
+    .await;
+
+    host_handle
+        .doc_ref()
+        .push_message(&make_text_entry(
+            "ma3",
+            zeronium_doc::MessageRole::Assistant,
+            "mobile-foreground-catchup-ok",
+            1_700_000_040_000,
+        ))
+        .unwrap();
+
+    mobile.on_foreground();
+    wait_for("Mobile catches up missed desktop messages on foreground resume", || {
+        let snap = handle2.snapshot();
+        let ok = snap.entries.iter().any(|e| {
+            e.parts().iter().any(|p| match p {
+                zeronium_doc::MessagePart::Text { text, .. } => {
+                    text.contains("mobile-foreground-catchup-ok")
+                }
+                _ => false,
+            })
+        });
+        std::future::ready(ok)
+    })
+    .await;
+
+    mobile.shutdown();
+    rt_host.shutdown().await;
+}

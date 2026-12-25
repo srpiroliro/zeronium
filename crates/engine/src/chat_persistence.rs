@@ -27,7 +27,7 @@ struct DeltaState {
 }
 
 pub(crate) struct ChatPersistence {
-    doc: Weak<SessionDoc>,
+    doc: Mutex<Weak<SessionDoc>>,
     store: Arc<DocsStore>,
     chat_id: String,
     cursor: AtomicU64,
@@ -87,7 +87,7 @@ impl ChatPersistence {
         let runtime = tokio::runtime::Handle::try_current().ok();
         let (tx, rx) = mpsc::channel(1);
         let this = Arc::new(Self {
-            doc: Arc::downgrade(doc),
+            doc: Mutex::new(Arc::downgrade(doc)),
             store,
             chat_id,
             cursor: AtomicU64::new(if verified { cursor } else { 0 }),
@@ -125,6 +125,13 @@ impl ChatPersistence {
             runtime.spawn(Self::run(Arc::downgrade(&this), rx));
         }
         this
+    }
+
+    pub(crate) fn replace_doc(&self, doc: &Arc<SessionDoc>) {
+        let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        *self.doc.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(doc);
+        *self.delta.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.inherited_deltas.store(false, Ordering::Release);
     }
 
     pub(crate) fn cursor(&self) -> u64 {
@@ -250,7 +257,13 @@ impl ChatPersistence {
             {
                 tracing::error!(%error, "chat snapshot worker failed");
             }
-            if this.doc.strong_count() == 0 {
+            if this
+                .doc
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .strong_count()
+                == 0
+            {
                 return;
             }
             if this.saved.load(Ordering::Acquire) != this.generation.load(Ordering::Acquire) {
@@ -294,7 +307,12 @@ impl ChatPersistence {
             if generation == self.saved.load(Ordering::Acquire) && !folds_deltas {
                 return;
             }
-            let Some(doc) = self.doc.upgrade() else {
+            let Some(doc) = self
+                .doc
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .upgrade()
+            else {
                 return;
             };
             let cursor = self.cursor.load(Ordering::Acquire);

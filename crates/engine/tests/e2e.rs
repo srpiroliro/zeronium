@@ -462,7 +462,12 @@ async fn pending_update_does_not_block_dispatch_or_other_harnesses() {
     core.shutdown().await;
 }
 
-fn queue_as_viewer(doc: &SessionDoc, id: &str, payload: SessionCommandPayload) {
+fn queue_as_viewer(
+    doc: impl std::borrow::Borrow<SessionDoc>,
+    id: &str,
+    payload: SessionCommandPayload,
+) {
+    let doc = doc.borrow();
     let now = chrono::Utc::now().timestamp_millis();
     let based_on =
         doc.read_entries()
