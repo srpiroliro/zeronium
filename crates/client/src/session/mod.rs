@@ -395,12 +395,32 @@ impl SessionCore {
         }
     }
 
-    /// Open the chat's live link if it's wanted and not open yet.
+    /// Open the chat's live link if it's wanted and not open yet, or wake its
+    /// supervisor if the room is already open (e.g. re-entering within `ROOM_GRACE`).
     pub(crate) fn ensure_room(self: &Arc<Self>, client: &Arc<ClientInner>) {
-        if client.live().is_none() || self.has_room() || !self.wants_room(client) {
+        if client.live().is_none() || !self.wants_room(client) {
+            return;
+        }
+        let mesh = lock(&self.room).as_ref().map(|r| r.mesh.clone());
+        if let Some(mesh) = mesh {
+            mesh.ensure_registered_doc(&self.chat_id);
             return;
         }
         self.open_room(client);
+    }
+
+    /// Force an immediate peer wake, link probe, patience reset, and fresh doc sync handshake.
+    pub(crate) fn retry_sync(self: &Arc<Self>, client: &Arc<ClientInner>) {
+        if self.view_attached() {
+            self.attached_at_ms.store(now_ms(), Ordering::Release);
+        }
+        if !self.has_room() {
+            self.ensure_room(client);
+        } else {
+            self.resync_room();
+        }
+        self.recompute_composer(client);
+        client.wake_ticker();
     }
 
     fn open_room(self: &Arc<Self>, client: &Arc<ClientInner>) {
@@ -418,6 +438,17 @@ impl SessionCore {
             if let Some(core) = core.upgrade() {
                 lock(&core.state).hydrated = true;
                 core.schedule_refresh();
+            }
+        });
+        let synced_core = Arc::downgrade(self);
+        let synced_client = Arc::downgrade(client);
+        let on_synced: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            if let Some(core) = synced_core.upgrade() {
+                lock(&core.state).hydrated = true;
+                core.schedule_refresh();
+                if let Some(client) = synced_client.upgrade() {
+                    core.recompute_composer(&client);
+                }
             }
         });
         let weak_client = Arc::downgrade(client);
@@ -441,7 +472,6 @@ impl SessionCore {
             crate::live::persister::Persister::new(&doc, live.store.clone(), &self.chat_id);
         let cancel = self.tasks.child_token();
         persister.start(cancel.clone());
-        lock(&self.state).hydrated = true;
         *room = Some(Room {
             mesh: mesh.clone(),
             persister: persister.clone(),
@@ -454,6 +484,7 @@ impl SessionCore {
             doc,
             persister,
             on_applied,
+            on_synced,
             on_rebased,
             on_status,
             self.sync.clone(),
@@ -689,7 +720,8 @@ impl SessionCore {
             ChatIndicator::Working | ChatIndicator::AwaitingInput
         );
         let turn_running = host_indicator == ChatIndicator::Working || snapshot.streaming;
-        let transcript_load = self.transcript_load(client, &snapshot, row.as_deref(), device);
+        let transcript_load =
+            self.transcript_load(client, &snapshot, row.as_deref(), device, st.hydrated);
         let mut next = ComposerState {
             chat_id: self.chat_id.clone(),
             revision: 0,
@@ -744,6 +776,7 @@ impl SessionCore {
         snapshot: &SessionSnapshot,
         row: Option<&crate::workspace::SessionRow>,
         device: Option<&crate::workspace::DeviceView>,
+        hydrated: bool,
     ) -> TranscriptLoad {
         if client.is_demo() || !snapshot.entries.is_empty() {
             return TranscriptLoad::Ready;
@@ -754,7 +787,10 @@ impl SessionCore {
             has_messages: client
                 .workspace
                 .chat(&self.chat_id)
-                .is_some_and(|chat| chat.last_message_at.is_some()),
+                .is_some_and(|chat| {
+                    chat.last_message_at.is_some() || chat.last_message_preview.is_some()
+                }),
+            awaiting_initial_sync: !hydrated,
             network: client.network_online()
                 && client.connectivity().state != ConnectivityState::Offline,
             generation: row.map_or(1, |r| r.room_gen),
@@ -1755,6 +1791,7 @@ impl SessionHandle {
         }
         self.core.refresh();
         client.after_command(&self.core, true);
+        self.core.retry_sync(&client);
         client.kick_room(&self.core.chat_id);
         Ok(())
     }
@@ -1993,6 +2030,32 @@ mod room_tests {
         assert!(
             stale.is_cancelled(),
             "a stream bound to an older doc must not stand in for the new one"
+        );
+    }
+
+    #[test]
+    fn reentering_within_grace_wakes_supervisor_and_warm_direct_resets_patience() {
+        let (client, _dir) = live_client();
+        add_chat(&client, "c1");
+        let handle = client.open_session("c1").unwrap();
+        handle.set_view_attached(true);
+        assert!(registered(&client, "c1"));
+        assert!(!lock(&handle.core.state).hydrated, "remote chat must not claim hydrated before sync settles");
+
+        // Detach and re-attach within ROOM_GRACE: room stays open and wakes its supervisor.
+        handle.set_view_attached(false);
+        std::thread::sleep(ROOM_GRACE / 4);
+        handle.set_view_attached(true);
+        assert!(handle.core.has_room());
+        assert!(registered(&client, "c1"));
+
+        // Simulate patience expiry, then warm_direct (iOS Retry) must reset patience timer.
+        handle.core.attached_at_ms.store(now_ms() - LOAD_PATIENCE_MS - 5_000, Ordering::Release);
+        client.warm_direct("c1");
+        let refreshed = handle.core.attached_at_ms.load(Ordering::Acquire);
+        assert!(
+            now_ms() - refreshed < 2_000,
+            "warm_direct must reset load patience so Retry immediately re-enters Syncing"
         );
     }
 }

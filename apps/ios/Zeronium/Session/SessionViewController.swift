@@ -435,7 +435,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         loader.accessibilityIdentifier = "session-loading"
     }
 
-    private var emptyNoticeRow: (stack: UIStackView, glyph: StatusGlyph, label: UILabel)?
+    private var emptyNoticeRow: (stack: UIStackView, glyph: StatusGlyph, label: UILabel, retry: UIButton)?
 
     private func renderEmptyNotice(_ notice: SessionChrome.EmptyNotice?) {
         guard let notice else {
@@ -450,10 +450,11 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         emptyNoticeRow = row
         row.label.text = notice.text
         row.glyph.kind = notice.isWorking ? .spinner : .dot(Palette.warning)
+        row.retry.isHidden = notice.isWorking
         row.stack.isHidden = false
     }
 
-    private func makeEmptyNotice() -> (stack: UIStackView, glyph: StatusGlyph, label: UILabel) {
+    private func makeEmptyNotice() -> (stack: UIStackView, glyph: StatusGlyph, label: UILabel, retry: UIButton) {
         let glyph = StatusGlyph(.none)
         glyph.setContentHuggingPriority(.required, for: .horizontal)
         let label = UILabel()
@@ -462,12 +463,26 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         label.numberOfLines = 0
         label.textAlignment = .center
         label.accessibilityIdentifier = "session-empty-notice"
-        let stack = UIStackView(arrangedSubviews: [glyph, label])
-        stack.axis = .horizontal
+        let header = UIStackView(arrangedSubviews: [glyph, label])
+        header.axis = .horizontal
+        header.alignment = .center
+        header.spacing = 8
+        var cfg = UIButton.Configuration.tinted()
+        cfg.title = "Retry"
+        cfg.image = UIImage(systemName: "arrow.clockwise")
+        cfg.imagePadding = 6
+        cfg.cornerStyle = .capsule
+        cfg.buttonSize = .small
+        let retry = UIButton(configuration: cfg, primaryAction: UIAction { [weak self] _ in
+            self?.source.retryLoad()
+        })
+        retry.accessibilityIdentifier = "session-empty-retry"
+        retry.isHidden = true
+        let stack = UIStackView(arrangedSubviews: [header, retry])
+        stack.axis = .vertical
         stack.alignment = .center
-        stack.spacing = 8
+        stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
-        stack.isUserInteractionEnabled = false
         view.insertSubview(stack, aboveSubview: list)
         NSLayoutConstraint.activate([
             stack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
@@ -477,7 +492,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             glyph.widthAnchor.constraint(equalToConstant: 12),
             glyph.heightAnchor.constraint(equalToConstant: 12),
         ])
-        return (stack, glyph, label)
+        return (stack, glyph, label, retry)
     }
 
     private func showTranscriptIfReady() {

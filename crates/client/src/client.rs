@@ -254,7 +254,7 @@ impl ClientInner {
                     registry_connected: posture.connected,
                     registry_retry_at_ms: posture.retry_at_ms,
                     last_failure: posture.last_failure,
-                    chat_rooms: Vec::new(),
+                    chat_rooms: live.peer_mesh().chat_room_states(),
                 }
             }
         }
@@ -331,9 +331,22 @@ impl ClientInner {
     pub(crate) fn room_state(&self, chat_id: &str) -> RoomState {
         let connectivity = self.connectivity();
         let degraded = connectivity.degraded_chats.iter().any(|c| c == chat_id);
+        let live_room = self.live().and_then(|live| {
+            live.peer_mesh()
+                .chat_room_states()
+                .into_iter()
+                .find(|(id, _, _)| id == chat_id)
+        });
+        let connected = match live_room {
+            Some((_, conn, _)) => conn && connectivity.state != ConnectivityState::Offline,
+            None => connectivity.state != ConnectivityState::Offline,
+        };
+        let retry_at_ms = live_room
+            .and_then(|(_, _, retry)| retry)
+            .or(connectivity.retry_at_ms);
         RoomState {
-            connected: connectivity.state != ConnectivityState::Offline,
-            retry_at_ms: connectivity.retry_at_ms,
+            connected,
+            retry_at_ms,
             degraded,
         }
     }
@@ -1200,7 +1213,7 @@ impl Client {
             Backend::Demo(demo) => (demo.session_doc(chat_id)?, true),
             Backend::Live(live) => {
                 let local = crate::live::persister::load_local(&live.store, chat_id);
-                (local.doc, local.had_content)
+                (local.doc, local.had_content || live.is_local_chat(chat_id))
             }
         };
         let core = SessionCore::new(chat_id, &self.inner, doc);
@@ -1553,6 +1566,9 @@ impl Client {
             && let Some(live) = self.inner.live()
         {
             live.peer_mesh().warm_peer(&device);
+        }
+        if let Some(core) = self.inner.session_core(chat_id) {
+            core.retry_sync(&self.inner);
         }
     }
 

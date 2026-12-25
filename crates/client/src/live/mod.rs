@@ -74,6 +74,8 @@ pub(crate) struct LiveBackend {
     registry_dirty: Arc<AtomicBool>,
     /// Chats created on this device whose registry row isn't saved yet.
     unsaved_chats: Mutex<HashSet<String>>,
+    /// Chats created on this device during this process lifetime (known empty before first send).
+    local_chats: Mutex<HashSet<String>>,
     pub(crate) relay: relay::Relay,
     pub(crate) peer_mesh: Arc<peer::ClientPeerMesh>,
     pub(crate) escorts: escort::Escorts,
@@ -121,6 +123,7 @@ impl LiveBackend {
             registry_base: Mutex::new(None),
             registry_dirty: Arc::new(AtomicBool::new(false)),
             unsaved_chats: Mutex::new(HashSet::new()),
+            local_chats: Mutex::new(HashSet::new()),
             cancel: inner.cancel.child_token(),
         })
     }
@@ -141,6 +144,11 @@ impl LiveBackend {
     /// A chat was created here: its row must be saved before its doc is.
     pub(crate) fn note_local_chat(&self, chat_id: &str) {
         lock(&self.unsaved_chats).insert(chat_id.to_owned());
+        lock(&self.local_chats).insert(chat_id.to_owned());
+    }
+
+    pub(crate) fn is_local_chat(&self, chat_id: &str) -> bool {
+        lock(&self.local_chats).contains(chat_id)
     }
 
     /// Save the registry now if `chat_id` was created here and isn't saved

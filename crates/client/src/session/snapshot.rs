@@ -222,6 +222,7 @@ pub enum TranscriptLoad {
 pub(crate) struct LoadInputs {
     pub has_content: bool,
     pub has_messages: bool,
+    pub awaiting_initial_sync: bool,
     pub network: bool,
     pub generation: u32,
     pub host_online: bool,
@@ -229,7 +230,13 @@ pub(crate) struct LoadInputs {
 }
 
 pub(crate) fn transcript_load(i: LoadInputs) -> TranscriptLoad {
-    if i.has_content || !i.has_messages || i.generation < 2 {
+    if i.has_content || i.generation < 2 {
+        return TranscriptLoad::Ready;
+    }
+    if !i.has_messages {
+        if i.awaiting_initial_sync && i.network && i.host_online && !i.waited_too_long {
+            return TranscriptLoad::Syncing;
+        }
         return TranscriptLoad::Ready;
     }
     if !i.network {
@@ -309,5 +316,21 @@ mod load_tests {
     fn a_retired_room_has_nothing_to_wait_for() {
         let i = LoadInputs { generation: 1, network: false, ..relayed() };
         assert_eq!(transcript_load(i), TranscriptLoad::Ready);
+    }
+
+    #[test]
+    fn awaiting_initial_sync_shows_syncing_until_settled_even_without_last_message_at() {
+        let awaiting = LoadInputs {
+            has_messages: false,
+            awaiting_initial_sync: true,
+            ..relayed()
+        };
+        assert_eq!(transcript_load(awaiting), TranscriptLoad::Syncing);
+        let settled = LoadInputs {
+            has_messages: false,
+            awaiting_initial_sync: false,
+            ..relayed()
+        };
+        assert_eq!(transcript_load(settled), TranscriptLoad::Ready);
     }
 }

@@ -21,6 +21,7 @@ final class CoreSessionSource: SessionSource {
     private var defaultModels: [String: ModelPickerRow] = [:]
     private var defaultModelsLoading: Set<String> = []
     private weak var engine: TranscriptView?
+    private var engineAttached = false
 
     init(app: AppModel, client: CoreClient, handle: SessionHandle, chatId: String) {
         self.app = app
@@ -35,8 +36,8 @@ final class CoreSessionSource: SessionSource {
     }
 
     func attach(_ engine: TranscriptView) {
-        _ = engine.attach(client: client, chatId: chatId)
         self.engine = engine
+        engineAttached = engine.attach(client: client, chatId: chatId)
         connectVisuals()
         handle.setViewAttached(attached: true)
     }
@@ -62,10 +63,22 @@ final class CoreSessionSource: SessionSource {
     }
 
     func reattach() {
+        if !engineAttached, let engine {
+            engineAttached = engine.attach(client: client, chatId: chatId)
+            if engineAttached {
+                connectVisuals()
+            }
+        }
         handle.setViewAttached(attached: true)
     }
 
     private func refresh() {
+        if !engineAttached, let engine {
+            engineAttached = engine.attach(client: client, chatId: chatId)
+            if engineAttached {
+                connectVisuals()
+            }
+        }
         let c = handle.composer()
         let row = app?.row(chatId)
         hostDevice = c.host.deviceId
@@ -258,6 +271,17 @@ final class CoreSessionSource: SessionSource {
 
     func retryDelivery() {
         try? handle.retryDelivery()
+    }
+
+    func retryLoad() {
+        if !engineAttached, let engine {
+            engineAttached = engine.attach(client: client, chatId: chatId)
+            if engineAttached {
+                connectVisuals()
+            }
+        }
+        client.warmDirect(chatId: chatId)
+        handle.setViewAttached(attached: true)
     }
 
     func chipMenu(_ id: String) -> UIMenu? {

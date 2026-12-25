@@ -106,6 +106,7 @@ protocol SessionSource: AnyObject {
     func answerSecret(requestId: String, values: [String: String]) async throws
     func queueAction(_ id: String, _ action: QueueAction)
     func retryDelivery()
+    func retryLoad()
     func beginEdit(_ id: String) async -> String?
     func finishEdit(text: String?) async
     func chipMenu(_ id: String) -> UIMenu?
@@ -120,6 +121,7 @@ protocol SessionSource: AnyObject {
 
 extension SessionSource {
     func pause() {}
+    func retryLoad() {}
     func contextSheet() -> UIViewController? { nil }
 
     func answerSecret(requestId: String, values: [String: String]) async throws {
