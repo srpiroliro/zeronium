@@ -6436,7 +6436,7 @@ dependencies = [
 
 [[package]]
 name = "zatex"
-version = "0.3.32"
+version = "0.3.33"
 dependencies = [
  "ttf-parser",
 ]
@@ -6602,7 +6602,7 @@ checksum = "e13084392c5e4bc371903e2935a5eaeed24905a7511356b883835e18a78f6879"
 
 [[package]]
 name = "zeronium-cli"
-version = "0.3.32"
+version = "0.3.33"
 dependencies = [
  "anyhow",
  "clap",
@@ -6615,7 +6615,7 @@ dependencies = [
 
 [[package]]
 name = "zeronium-launch"
-version = "0.3.32"
+version = "0.3.33"
 dependencies = [
  "libc",
  "serde",
@@ -6626,7 +6626,7 @@ dependencies = [
 
 [[package]]
 name = "zeronium-notify"
-version = "0.3.32"
+version = "0.3.33"
 dependencies = [
  "objc",
  "sha2",
@@ -6635,18 +6635,18 @@ dependencies = [
 
 [[package]]
 name = "zeronium-plugin-guard"
-version = "0.3.32"
+version = "0.3.33"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "zeronium-preview-label"
-version = "0.3.32"
+version = "0.3.33"
 
 [[package]]
 name = "zeronium-proto"
-version = "0.3.32"
+version = "0.3.33"
 dependencies = [
  "chrono",
  "pulldown-cmark 0.12.2",
@@ -6657,7 +6657,7 @@ dependencies = [
 
 [[package]]
 name = "zeronium-theme"
-version = "0.3.32"
+version = "0.3.33"
 dependencies = [
  "anyhow",
  "clap",
@@ -6671,7 +6671,7 @@ dependencies = [
 
 [[package]]
 name = "zeronium-visual"
-version = "0.3.32"
+version = "0.3.33"
 dependencies = [
  "base64 0.22.1",
  "gltf",
@@ -6683,7 +6683,7 @@ dependencies = [
 
 [[package]]
 name = "zeronium-visual-gpu"
-version = "0.3.32"
+version = "0.3.33"
 dependencies = [
  "pollster",
  "tracing",
@@ -6693,7 +6693,7 @@ dependencies = [
 
 [[package]]
 name = "zeronium-voice"
-version = "0.3.32"
+version = "0.3.33"
 dependencies = [
  "anyhow",
  "cpal",
