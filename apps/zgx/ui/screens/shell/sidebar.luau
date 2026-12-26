@@ -704,7 +704,7 @@ local environment = {
 		end,
 	} :: any,
 	items = function(): { any }
-		local out: { any } = { { value = ALL_SCOPES, label = locale.s("shell.sidebar.environment.all"), icon = "widget" } }
+		local out: { any } = { { value = ALL_SCOPES, label = locale.s("shell.sidebar.environment.all"), icon = "widget", group = "all" } }
 		local known: { [string]: boolean } = {}
 		for _, p in sessions.projects:get() do
 			known[p.id] = true
@@ -716,7 +716,7 @@ local environment = {
 					n += 1
 				end
 			end
-			table.insert(out, { value = `profile:{prof.id}`, label = prof.name, icon = "folder-with-files", hint = tostring(n) })
+			table.insert(out, { value = `profile:{prof.id}`, label = prof.name, icon = "folder-with-files", hint = tostring(n), group = "profiles" })
 		end
 		for _, d in sessions.computers(sessions.devices:get(), true) do
 			table.insert(out, {
@@ -725,6 +725,7 @@ local environment = {
 				icon = "monitor",
 				tag = if d.here then locale.s("shell.sidebar.environment.this_device") else nil,
 				presence = if d.here or d.online then "online" else "offline",
+				group = "devices",
 			})
 		end
 		return out

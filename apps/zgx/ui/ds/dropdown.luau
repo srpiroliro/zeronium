@@ -36,6 +36,8 @@ export type Item = {
 	-- A device's reach, as a dot at the row's end: green online, red offline.
 	presence: ("online" | "offline")?,
 	disabled: boolean?,
+	-- Consecutive items with different groups are separated by a horizontal rule (non-searchable lists).
+	group: string?,
 	-- Kept out of the list until the search has words in it: a match from farther off.
 	when_searched: boolean?,
 }
@@ -1335,20 +1337,68 @@ return ui.component(function(props: Props): Node
 				end
 				if listless then
 				elseif props.search == false then
-					local items: { Node } = {
-						ui.show(
-							function(): boolean
-								return #shown:get() > 0
-							end,
-							ui.each(shown, function(item: Item)
-								return item_row(item, false)
-							end, { key = key_of, w_full = true, gap = "$zeronium.list.gap" })
-						),
-					}
-					for _, node in nothing() do
-						table.insert(items, node)
-					end
-					table.insert(rows, gated(ui.column { w_full = true, p = "$space.1", gap = "$zeronium.list.gap", table.unpack(items) }))
+					local groups = ui.computed(function(): { { key: string, first: boolean, items: { Item } } }
+						local out: { { key: string, first: boolean, items: { Item } } } = {}
+						local seen_group: { [string]: number } = {}
+						local cur: { key: string, first: boolean, items: { Item } }? = nil
+						local cur_name: string? = nil
+						for _, item in shown:get() do
+							local name = item.group or ""
+							if not cur or cur_name ~= name then
+								local n = (seen_group[name] or 0) + 1
+								seen_group[name] = n
+								cur_name = name
+								cur = { key = `{name}\0{n}`, first = #out == 0, items = {} }
+								table.insert(out, cur)
+							end
+							table.insert((cur :: any).items, item)
+						end
+						return out
+					end)
+					table.insert(
+						rows,
+						gated(ui.column {
+							w_full = true,
+							gap = 0,
+							ui.show(
+								function(): boolean
+									return #shown:get() > 0
+								end,
+								ui.each(groups, function(_g: any, _i: number, slot: State<any>): Node
+									local group_items = ui.computed(function(): { Item }
+										return slot:get().items
+									end)
+									return ui.column {
+										w_full = true,
+										gap = 0,
+										ui.show(function(): boolean
+											return not slot:get().first
+										end, rule),
+										ui.column {
+											w_full = true,
+											p = "$space.1",
+											gap = "$zeronium.list.gap",
+											ui.each(group_items, function(item: Item)
+												return item_row(item, false)
+											end, { key = key_of, w_full = true, gap = "$zeronium.list.gap" }),
+										},
+									}
+								end, {
+									key = function(g: any): string
+										return g.key
+									end,
+									w_full = true,
+									gap = 0,
+								})
+							),
+							ui.show(
+								function(): boolean
+									return #shown:get() == 0
+								end,
+								ui.column { w_full = true, p = "$space.1", gap = "$zeronium.list.gap", table.unpack(nothing()) }
+							),
+						})
+					)
 				else
 					local h = if props.expanded then view_h else list_height
 					local list = ui.show(
