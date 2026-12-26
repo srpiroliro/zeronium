@@ -16,10 +16,13 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 use tokio_util::sync::CancellationToken;
 
-use zeronium_peer::stream::{FrameReader, read_frame, write_frame};
+use zeronium_peer::stream::{
+    DOC_FRAME_DELTA, DOC_FRAME_DELTA_DEFLATE, DOC_FRAME_VV, FrameReader, decode_doc_delta_frame,
+    encode_doc_delta_frame, encode_doc_vv_frame, read_frame, write_frame,
+};
 use zeronium_peer::{PeerEvent, PeerNode, PeerStream, StreamKind};
 use zeronium_proto::ChatSyncState;
 use zeronium_rpc::RpcService;
@@ -41,13 +44,15 @@ const DOC_HANDSHAKE_VV_TIMEOUT: Duration = Duration::from_secs(5);
 const DOC_CATCHUP_IDLE_TIMEOUT: Duration = Duration::from_secs(12);
 const DOC_RETRY_MIN: Duration = Duration::from_millis(250);
 const DOC_RETRY_MAX: Duration = Duration::from_secs(5);
-const DOC_IDLE_STREAM_GRACE: Duration = Duration::from_secs(30);
-const DOC_IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+const DOC_IDLE_STREAM_GRACE: Duration = Duration::from_secs(12);
+const DOC_IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(3);
 const MAX_DOC_STREAMS_PER_PEER: usize = 48;
 const TIE_BREAK_PROTECT_WINDOW: Duration = Duration::from_secs(2);
 
-const DOC_FRAME_VV: u8 = 0x01;
-const DOC_FRAME_DELTA: u8 = 0x02;
+const PREWARM_RECENT_CHATS: usize = 8;
+const MAX_CONCURRENT_PREWARM: usize = 2;
+const PREWARM_COALESCE: Duration = Duration::from_millis(200);
+const PREWARM_WAIT_MAX: Duration = Duration::from_secs(6);
 
 const BLOB_STATUS_OK: u8 = 0x00;
 const BLOB_STATUS_ERR: u8 = 0x01;
@@ -146,6 +151,9 @@ struct PeerMeshInner {
     doc_streams: Mutex<HashMap<(String, String), ActiveDocStream>>,
     doc_supervisors: Mutex<HashMap<String, DocSupervisor>>,
     doc_phases: Mutex<HashMap<(String, String), DocSyncPhase>>,
+    prewarm_wake: Arc<Notify>,
+    prewarm_sem: Arc<Semaphore>,
+    prewarm_watermarks: Mutex<HashMap<String, Option<i64>>>,
 }
 
 #[derive(Clone)]
@@ -211,6 +219,9 @@ impl PeerMesh {
                 doc_streams: Mutex::new(HashMap::new()),
                 doc_supervisors: Mutex::new(HashMap::new()),
                 doc_phases: Mutex::new(HashMap::new()),
+                prewarm_wake: Arc::new(Notify::new()),
+                prewarm_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_PREWARM)),
+                prewarm_watermarks: Mutex::new(HashMap::new()),
             }),
         };
 
@@ -291,6 +302,15 @@ impl PeerMesh {
             });
         }
 
+        // Desktop peers gently prewarm the most recently updated remote chats on online
+        // desktop peers so clicking a recent remote chat opens immediately from local SQLite.
+        if !node.is_mobile() {
+            let mesh_prewarm = mesh.clone();
+            tokio::spawn(async move {
+                mesh_prewarm.run_prewarm_loop().await;
+            });
+        }
+
         mesh
     }
 
@@ -350,6 +370,8 @@ impl PeerMesh {
         } else if !self.inner.node.is_online(target_device_id) {
             self.inner.node.retry_peer(target_device_id);
             self.set_doc_phase(target_device_id, chat_id, DocSyncPhase::Offline);
+        } else if !self.has_live_doc_stream(target_device_id, chat_id) {
+            self.set_doc_phase(target_device_id, chat_id, DocSyncPhase::Connecting);
         }
 
         let mut sups = lock(&self.inner.doc_supervisors);
@@ -397,6 +419,17 @@ impl PeerMesh {
             prev != Some(phase)
         };
         if changed {
+            self.inner.doc_host.notify_doc_sync_changed();
+        }
+    }
+
+    fn clear_doc_phase_if_no_stream(&self, peer_id: &str, chat_id: &str) {
+        if self.has_live_doc_stream(peer_id, chat_id) {
+            return;
+        }
+        let key = (peer_id.to_owned(), chat_id.to_owned());
+        let removed = lock(&self.inner.doc_phases).remove(&key).is_some();
+        if removed {
             self.inner.doc_host.notify_doc_sync_changed();
         }
     }
@@ -483,6 +516,7 @@ impl PeerMesh {
             if !active && !forced {
                 let since = *idle_since.get_or_insert_with(Instant::now);
                 if since.elapsed() >= DOC_IDLE_STREAM_GRACE {
+                    self.clear_doc_phase_if_no_stream(&peer_id, &chat_id);
                     break;
                 }
             }
@@ -504,11 +538,44 @@ impl PeerMesh {
             self.evict_idle_doc_stream_if_over_cap(&peer_id, &chat_id);
             self.set_doc_phase(&peer_id, &chat_id, DocSyncPhase::Connecting);
 
+            // Open local handle and encode our initial VV before opening the stream so the
+            // stream header and DOC_FRAME_VV travel together in the very first packet.
+            let doc_host_pre = self.inner.doc_host.clone();
+            let chat_pre = chat_id.clone();
+            let preopened = match tokio::task::spawn_blocking(move || {
+                let handle = doc_host_pre.open_for_peer_sync(&chat_pre)?;
+                let vv_bytes = handle.doc().doc().oplog_vv().encode();
+                Ok::<_, crate::EngineError>((handle, encode_doc_vv_frame(&vv_bytes)))
+            })
+            .await
+            {
+                Ok(Ok(pair)) => pair,
+                Ok(Err(err)) => {
+                    tracing::warn!(peer = %peer_id, chat = %chat_id, error = %err, "doc sync: pre-open failed");
+                    tokio::select! {
+                        _ = stop.cancelled() => break,
+                        _ = wake.notified() => { backoff = DOC_RETRY_MIN; }
+                        _ = tokio::time::sleep(backoff) => { backoff = (backoff * 2).min(DOC_RETRY_MAX); }
+                    }
+                    continue;
+                }
+                Err(err) => {
+                    tracing::warn!(peer = %peer_id, chat = %chat_id, error = %err, "doc sync: pre-open task panicked");
+                    break;
+                }
+            };
+            let (preopened_handle, first_vv_frame) = preopened;
+
             let open_res = tokio::select! {
                 _ = stop.cancelled() => break,
                 res = tokio::time::timeout(
                     DOC_OPEN_STREAM_TIMEOUT,
-                    self.inner.node.open_stream(&peer_id, StreamKind::Doc, &chat_id),
+                    self.inner.node.open_stream_with_frame(
+                        &peer_id,
+                        StreamKind::Doc,
+                        &chat_id,
+                        &first_vv_frame,
+                    ),
                 ) => res,
             };
             match open_res {
@@ -562,6 +629,7 @@ impl PeerMesh {
                         replaced_by_inbound,
                         last_activity_ms,
                         gap,
+                        Some(preopened_handle),
                     )
                     .await;
 
@@ -579,6 +647,7 @@ impl PeerMesh {
                         }
                         DocStreamOutcome::IdleClosed => {
                             if !self.inner.doc_host.is_chat_active(&chat_id) {
+                                self.clear_doc_phase_if_no_stream(&peer_id, &chat_id);
                                 break;
                             }
                             backoff = DOC_RETRY_MIN;
@@ -601,6 +670,7 @@ impl PeerMesh {
                             if settled {
                                 backoff = DOC_RETRY_MIN;
                                 if !self.inner.doc_host.is_chat_active(&chat_id) {
+                                    self.clear_doc_phase_if_no_stream(&peer_id, &chat_id);
                                     break;
                                 }
                             }
@@ -835,6 +905,7 @@ impl PeerMesh {
                 replaced_by_inbound,
                 last_activity_ms,
                 gap,
+                None,
             )
             .await;
             let mut map = lock(&mesh.inner.doc_streams);
@@ -904,6 +975,103 @@ impl PeerMesh {
         // Wake existing per-chat supervisors and re-sync active remote chats hosted on this peer.
         self.wake_supervisors_for_peer(device_id);
         self.inner.doc_host.notify_peer_online(device_id);
+        self.inner.prewarm_wake.notify_one();
+    }
+
+    async fn run_prewarm_loop(self) {
+        let mut chats_rx = self.inner.workspace.watch_chats();
+        let _ = chats_rx.borrow_and_update();
+        let stop = self.inner.stop.clone();
+
+        loop {
+            tokio::select! {
+                _ = stop.cancelled() => break,
+                _ = self.inner.prewarm_wake.notified() => {}
+                res = chats_rx.changed() => {
+                    if res.is_err() {
+                        break;
+                    }
+                    let _ = chats_rx.borrow_and_update();
+                }
+            }
+            // Coalesce bursts of registry sync rows / peer-online notifications.
+            tokio::select! {
+                _ = stop.cancelled() => break,
+                _ = tokio::time::sleep(PREWARM_COALESCE) => {}
+            }
+            let _ = chats_rx.borrow_and_update();
+            self.trigger_background_prewarm();
+        }
+    }
+
+    fn trigger_background_prewarm(&self) {
+        if self.inner.node.is_mobile() {
+            return;
+        }
+        let online_peers: Vec<String> = self
+            .inner
+            .node
+            .snapshots()
+            .into_iter()
+            .filter(|p| p.status.is_online() && !self.inner.node.peer_is_mobile(&p.device_id))
+            .map(|p| p.device_id)
+            .collect();
+        for peer_id in online_peers {
+            let candidates = self
+                .inner
+                .doc_host
+                .recent_remote_chats_to_prewarm(&peer_id, PREWARM_RECENT_CHATS);
+            for (chat_id, last_msg_at) in candidates {
+                let already_current = {
+                    let wm = lock(&self.inner.prewarm_watermarks);
+                    wm.get(&chat_id) == Some(&last_msg_at)
+                        && self.inner.doc_host.has_local_snapshot(&chat_id)
+                };
+                if already_current || self.has_live_doc_stream(&peer_id, &chat_id) {
+                    continue;
+                }
+                lock(&self.inner.prewarm_watermarks).insert(chat_id.clone(), last_msg_at);
+                let mesh = self.clone();
+                let peer = peer_id.clone();
+                let chat = chat_id.clone();
+                tokio::spawn(async move {
+                    let stop = mesh.inner.stop.clone();
+                    let permit = tokio::select! {
+                        _ = stop.cancelled() => return,
+                        p = mesh.inner.prewarm_sem.clone().acquire_owned() => match p {
+                            Ok(p) => p,
+                            Err(_) => return,
+                        }
+                    };
+                    let _permit = permit;
+                    if !mesh.inner.node.is_online(&peer) {
+                        lock(&mesh.inner.prewarm_watermarks).remove(&chat);
+                        return;
+                    }
+                    if !mesh.has_live_doc_stream(&peer, &chat) {
+                        mesh.ensure_doc_sync(&peer, &chat);
+                    }
+                    let deadline = tokio::time::Instant::now() + PREWARM_WAIT_MAX;
+                    let mut settled_ok = false;
+                    while tokio::time::Instant::now() < deadline {
+                        if stop.is_cancelled() || !mesh.inner.node.is_online(&peer) {
+                            break;
+                        }
+                        if mesh.chat_sync_state(&peer, &chat) == ChatSyncState::Synced {
+                            settled_ok = true;
+                            break;
+                        }
+                        tokio::select! {
+                            _ = stop.cancelled() => break,
+                            _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                        }
+                    }
+                    if !settled_ok {
+                        lock(&mesh.inner.prewarm_watermarks).remove(&chat);
+                    }
+                });
+            }
+        }
     }
 
     async fn run_event_loop(self) {
@@ -1100,43 +1268,40 @@ async fn run_doc_sync_stream(
     replaced_by_inbound: Arc<AtomicBool>,
     last_activity_ms: Arc<AtomicI64>,
     min_push_gap: Option<Duration>,
+    preopened: Option<Arc<crate::doc_host::ChatDocHandle>>,
 ) -> DocStreamOutcome {
-    let doc_host_open = doc_host.clone();
-    let chat_open = chat_id.clone();
-    let handle = match tokio::task::spawn_blocking(move || doc_host_open.open_for_peer_sync(&chat_open)).await {
-        Ok(Ok(h)) => h,
-        Ok(Err(err)) => {
-            tracing::warn!(peer = %peer_id, chat = %chat_id, error = %err, "doc sync: open failed");
-            return DocStreamOutcome::Ended { settled: false };
-        }
-        Err(err) => {
-            tracing::warn!(peer = %peer_id, chat = %chat_id, error = %err, "doc sync: open task panicked");
-            return DocStreamOutcome::Ended { settled: false };
+    let (mut rx, mut tx) = tokio::io::split(stream);
+    let handle = match preopened {
+        Some(h) => h,
+        None => {
+            let doc_host_open = doc_host.clone();
+            let chat_open = chat_id.clone();
+            let (h, vv_frame) = match tokio::task::spawn_blocking(move || {
+                let h = doc_host_open.open_for_peer_sync(&chat_open)?;
+                let vv_bytes = h.doc().doc().oplog_vv().encode();
+                Ok::<_, crate::EngineError>((h, encode_doc_vv_frame(&vv_bytes)))
+            })
+            .await
+            {
+                Ok(Ok(pair)) => pair,
+                Ok(Err(err)) => {
+                    tracing::warn!(peer = %peer_id, chat = %chat_id, error = %err, "doc sync: open failed");
+                    return DocStreamOutcome::Ended { settled: false };
+                }
+                Err(err) => {
+                    tracing::warn!(peer = %peer_id, chat = %chat_id, error = %err, "doc sync: open task panicked");
+                    return DocStreamOutcome::Ended { settled: false };
+                }
+            };
+            if let Err(err) = write_frame(&mut tx, &vv_frame).await {
+                tracing::debug!(peer = %peer_id, chat = %chat_id, error = %err, "doc sync: initial VV send failed");
+                return DocStreamOutcome::Ended { settled: false };
+            }
+            h
         }
     };
-    let (mut rx, mut tx) = tokio::io::split(stream);
     let mut changes = handle.subscribe_changes();
     let _ = *changes.borrow_and_update();
-
-    async fn send_vv<W: tokio::io::AsyncWrite + Unpin>(
-        handle: &crate::doc_host::ChatDocHandle,
-        tx: &mut W,
-    ) -> std::io::Result<()> {
-        let doc_for_vv = handle.doc();
-        let vv_bytes = tokio::task::spawn_blocking(move || doc_for_vv.doc().oplog_vv().encode())
-            .await
-            .map_err(|e| std::io::Error::other(e.to_string()))?;
-        let mut vv_frame = Vec::with_capacity(1 + vv_bytes.len());
-        vv_frame.push(DOC_FRAME_VV);
-        vv_frame.extend_from_slice(&vv_bytes);
-        write_frame(tx, &vv_frame).await
-    }
-
-    // Send initial Loro VersionVector immediately.
-    if let Err(err) = send_vv(&handle, &mut tx).await {
-        tracing::debug!(peer = %peer_id, chat = %chat_id, error = %err, "doc sync: initial VV send failed");
-        return DocStreamOutcome::Ended { settled: false };
-    }
 
     let mut peer_vv: Option<loro::VersionVector> = None;
     let mut settled = false;
@@ -1152,6 +1317,7 @@ async fn run_doc_sync_stream(
         handle: &crate::doc_host::ChatDocHandle,
         peer_vv: &mut Option<loro::VersionVector>,
         tx: &mut W,
+        allow_deflate: bool,
     ) -> std::io::Result<bool> {
         let Some(pvv) = peer_vv.as_mut() else {
             return Ok(false);
@@ -1165,11 +1331,7 @@ async fn run_doc_sync_stream(
             }
             let delta = doc.export_for_peer(&pvv_snapshot)?;
             let current_bytes = current.encode();
-            let mut frame = Vec::with_capacity(5 + current_bytes.len() + delta.len());
-            frame.push(DOC_FRAME_DELTA);
-            frame.extend_from_slice(&(current_bytes.len() as u32).to_be_bytes());
-            frame.extend_from_slice(&current_bytes);
-            frame.extend_from_slice(&delta);
+            let frame = encode_doc_delta_frame(&current_bytes, &delta, allow_deflate);
             Ok(Some((current, frame)))
         })
         .await;
@@ -1189,6 +1351,12 @@ async fn run_doc_sync_stream(
         pvv.merge(&current);
         Ok(true)
     }
+
+    let allow_deflate = || {
+        mesh.inner
+            .node
+            .peer_supports(&peer_id, zeronium_proto::capabilities::PEER_DOC_DEFLATE_V1)
+    };
 
     let mut frames = FrameReader::new();
     let outcome;
@@ -1246,7 +1414,7 @@ async fn run_doc_sync_stream(
                                         } else if !settled {
                                             mesh.set_doc_phase(&peer_id, &chat_id, DocSyncPhase::Connecting);
                                         }
-                                        match push_if_ahead(&handle, &mut peer_vv, &mut tx).await {
+                                        match push_if_ahead(&handle, &mut peer_vv, &mut tx, allow_deflate()).await {
                                             Ok(true) => {
                                                 last_push = Some(tokio::time::Instant::now());
                                                 deferred_push = None;
@@ -1265,90 +1433,73 @@ async fn run_doc_sync_stream(
                                     }
                                 }
                             }
-                            DOC_FRAME_DELTA => {
-                                if bytes.len() < 5 {
-                                    outcome = DocStreamOutcome::Ended { settled };
-                                    break;
-                                }
-                                let vv_len = u32::from_be_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]) as usize;
-                                if bytes.len() < 5 + vv_len {
-                                    outcome = DocStreamOutcome::Ended { settled };
-                                    break;
-                                }
-                                let sender_vv = match loro::VersionVector::decode(&bytes[5..5 + vv_len]) {
-                                    Ok(vv) => vv,
+                            DOC_FRAME_DELTA | DOC_FRAME_DELTA_DEFLATE => {
+                                handshake_done.store(true, Ordering::Release);
+                                let handle_apply = handle.clone();
+                                let doc_host_swap = doc_host.clone();
+                                let chat_swap = chat_id.clone();
+                                let peer_log = peer_id.clone();
+                                let apply_res = tokio::task::spawn_blocking(move || {
+                                    let (vv_bytes, delta_bytes) = decode_doc_delta_frame(&bytes)
+                                        .map_err(|e| format!("invalid delta frame: {e}"))?;
+                                    let sender_vv = loro::VersionVector::decode(vv_bytes)
+                                        .map_err(|e| format!("invalid delta VV: {e:?}"))?;
+                                    let mut rebased_doc = false;
+                                    if !delta_bytes.is_empty() {
+                                        let doc = handle_apply.doc();
+                                        match doc
+                                            .import_peer_bytes(&delta_bytes)
+                                            .map_err(|e| format!("loro import failed: {e:?}"))?
+                                        {
+                                            zeronium_doc::ImportPeerOutcome::Applied(_) => {
+                                                handle_apply.touch_access();
+                                                // Publish synchronously before DocSyncPhase flips to Synced
+                                                // so WatchDocMessages never lags behind WatchConnectivity.
+                                                handle_apply.publish_messages_if_watched();
+                                            }
+                                            zeronium_doc::ImportPeerOutcome::Rebased(rebased) => {
+                                                doc_host_swap
+                                                    .replace_rebased_doc(&chat_swap, rebased)
+                                                    .map_err(|e| format!("rebased doc swap failed: {e}"))?;
+                                                handle_apply.touch_access();
+                                                rebased_doc = true;
+                                            }
+                                        }
+                                    }
+                                    let local_vv = handle_apply.doc().doc().oplog_vv();
+                                    let local_vv_bytes = local_vv.encode();
+                                    Ok::<_, String>((sender_vv, local_vv, local_vv_bytes, rebased_doc))
+                                })
+                                .await;
+                                let (sender_vv, local_vv, local_vv_bytes, rebased_doc) = match apply_res {
+                                    Ok(Ok(tuple)) => tuple,
+                                    Ok(Err(err)) => {
+                                        tracing::warn!(peer = %peer_log, chat = %chat_id, error = %err, "doc sync: delta apply failed");
+                                        outcome = DocStreamOutcome::Ended { settled };
+                                        break;
+                                    }
                                     Err(err) => {
-                                        tracing::warn!(peer = %peer_id, chat = %chat_id, error = ?err, "doc sync: invalid delta VV");
+                                        tracing::warn!(peer = %peer_log, chat = %chat_id, error = %err, "doc sync: delta apply task failed");
                                         outcome = DocStreamOutcome::Ended { settled };
                                         break;
                                     }
                                 };
-                                handshake_done.store(true, Ordering::Release);
-                                let delta_start = 5 + vv_len;
-                                let mut imported_ok = true;
-                                if delta_start < bytes.len() {
-                                    let doc = handle.doc();
-                                    let import_res = tokio::task::spawn_blocking(move || {
-                                        doc.import_peer_bytes(&bytes[delta_start..])
-                                    })
-                                    .await;
-                                    match import_res {
-                                        Ok(Ok(zeronium_doc::ImportPeerOutcome::Applied(_))) => {
-                                            handle.touch_access();
-                                        }
-                                        Ok(Ok(zeronium_doc::ImportPeerOutcome::Rebased(rebased))) => {
-                                            let doc_host_swap = doc_host.clone();
-                                            let chat_swap = chat_id.clone();
-                                            match tokio::task::spawn_blocking(move || {
-                                                doc_host_swap.replace_rebased_doc(&chat_swap, rebased)
-                                            })
-                                            .await
-                                            {
-                                                Ok(Ok(_same_handle)) => {
-                                                    let _ = *changes.borrow_and_update();
-                                                    handle.touch_access();
-                                                }
-                                                Ok(Err(err)) => {
-                                                    tracing::warn!(peer = %peer_id, chat = %chat_id, error = %err, "doc sync: rebased doc swap failed");
-                                                    imported_ok = false;
-                                                }
-                                                Err(err) => {
-                                                    tracing::warn!(peer = %peer_id, chat = %chat_id, error = %err, "doc sync: rebased doc swap task failed");
-                                                    imported_ok = false;
-                                                }
-                                            }
-                                        }
-                                        Ok(Err(err)) => {
-                                            tracing::warn!(peer = %peer_id, chat = %chat_id, error = ?err, "doc sync: loro import failed");
-                                            imported_ok = false;
-                                        }
-                                        Err(err) => {
-                                            tracing::warn!(peer = %peer_id, chat = %chat_id, error = %err, "doc sync: loro import task failed");
-                                            imported_ok = false;
-                                        }
-                                    }
-                                }
-                                if !imported_ok {
-                                    outcome = DocStreamOutcome::Ended { settled };
-                                    break;
+                                if rebased_doc {
+                                    let _ = *changes.borrow_and_update();
                                 }
                                 // Only advance peer_vv AFTER import succeeds so failed deltas
                                 // are never falsely marked applied.
                                 match peer_vv.as_mut() {
                                     Some(existing) => existing.merge(&sender_vv),
-                                    None => peer_vv = Some(sender_vv.clone()),
+                                    None => peer_vv = Some(sender_vv),
                                 }
-                                let doc_check = handle.doc();
-                                let local_vv = tokio::task::spawn_blocking(move || doc_check.doc().oplog_vv())
-                                    .await
-                                    .unwrap_or_default();
                                 if !settled
                                     && peer_vv.as_ref().is_some_and(|pvv| local_vv.includes_vv(pvv))
                                 {
                                     settled = true;
                                     mesh.set_doc_phase(&peer_id, &chat_id, DocSyncPhase::Synced);
                                 }
-                                match push_if_ahead(&handle, &mut peer_vv, &mut tx).await {
+                                match push_if_ahead(&handle, &mut peer_vv, &mut tx, allow_deflate()).await {
                                     Ok(true) => {
                                         last_push = Some(tokio::time::Instant::now());
                                         deferred_push = None;
@@ -1357,7 +1508,8 @@ async fn run_doc_sync_stream(
                                         // Acknowledge the imported delta with our updated VV so
                                         // the sender knows it landed (and never triggers a loop,
                                         // since DOC_FRAME_VV does not elicit another VV).
-                                        if send_vv(&handle, &mut tx).await.is_err() {
+                                        let ack = encode_doc_vv_frame(&local_vv_bytes);
+                                        if write_frame(&mut tx, &ack).await.is_err() {
                                             outcome = DocStreamOutcome::Ended { settled };
                                             break;
                                         }
@@ -1401,7 +1553,7 @@ async fn run_doc_sync_stream(
                     deferred_push.get_or_insert(at + gap);
                     continue;
                 }
-                match push_if_ahead(&handle, &mut peer_vv, &mut tx).await {
+                match push_if_ahead(&handle, &mut peer_vv, &mut tx, allow_deflate()).await {
                     Ok(true) => {
                         last_push = Some(now);
                         deferred_push = None;
@@ -1415,7 +1567,7 @@ async fn run_doc_sync_stream(
             }
             _ = sleep_until_or_never(deferred_push), if deferred_push.is_some() => {
                 deferred_push = None;
-                match push_if_ahead(&handle, &mut peer_vv, &mut tx).await {
+                match push_if_ahead(&handle, &mut peer_vv, &mut tx, allow_deflate()).await {
                     Ok(true) => {
                         last_activity_ms.store(now_ms(), Ordering::Relaxed);
                         last_push = Some(tokio::time::Instant::now());

@@ -1734,13 +1734,15 @@ impl SessionDoc {
     }
 
     fn export_snapshot_for_peer_locked(&self) -> Result<Vec<u8>, loro::LoroEncodeError> {
-        match self.doc.export(ExportMode::Snapshot) {
-            Ok(bytes) => Ok(bytes),
-            Err(_) => {
-                let frontiers = self.doc.oplog_frontiers();
-                self.doc.export(ExportMode::shallow_snapshot(&frontiers))
-            }
+        // Export a compacted shallow snapshot at current frontiers so cold peers never
+        // download thousands of historical streaming token ops just to see current messages.
+        let frontiers = self.doc.oplog_frontiers();
+        if !frontiers.is_empty()
+            && let Ok(bytes) = self.doc.export(ExportMode::shallow_snapshot(&frontiers))
+        {
+            return Ok(bytes);
         }
+        self.doc.export(ExportMode::Snapshot)
     }
 
     pub fn needs_shallow_rebase(&self, bytes: &[u8]) -> bool {
@@ -4959,5 +4961,87 @@ mod context_usage_tests {
         assert_eq!(peer_a.read_entries().unwrap(), peer_c.read_entries().unwrap());
         assert!(peer_c.read_entries().unwrap().iter().any(|e| e.id == "m-offline-b"));
         assert!(peer_b.read_entries().unwrap().iter().any(|e| e.id == "m-from-c"));
+    }
+
+    #[test]
+    fn empty_peer_receives_compacted_shallow_snapshot_and_syncs_incrementally() {
+        let host = SessionDoc::init("fast-open-chat").unwrap();
+        host.doc().set_peer_id(1).unwrap();
+        let mut writer = SegmentWriter::begin(&host, "a1", "host", 1).unwrap();
+        let mut text = String::new();
+        for i in 0..80 {
+            text.push_str(&format!("streaming-token-{i} "));
+            writer
+                .sync(&[MessagePart::Text {
+                    id: "p0".into(),
+                    text: text.clone(),
+                }])
+                .unwrap();
+        }
+        writer
+            .finish(
+                &[MessagePart::Text {
+                    id: "p0".into(),
+                    text: text.clone(),
+                }],
+                MessageStatus::Complete,
+            )
+            .unwrap();
+
+        let full = host.export_snapshot().unwrap();
+        let viewer = SessionDoc::from_doc(LoroDoc::new());
+        viewer.doc().set_peer_id(2).unwrap();
+        let initial = host.export_for_peer(&viewer.doc().oplog_vv()).unwrap();
+        assert!(
+            initial.len() < full.len(),
+            "empty peer export ({}) should be smaller than full uncompacted snapshot ({})",
+            initial.len(),
+            full.len()
+        );
+        // Pure empty viewer imports directly in-place with zero rebase.
+        assert!(matches!(
+            viewer.import_peer_bytes(&initial).unwrap(),
+            ImportPeerOutcome::Applied(_)
+        ));
+        assert_eq!(viewer.read_entries().unwrap(), host.read_entries().unwrap());
+
+        // Subsequent edits in BOTH directions apply incrementally without rebase.
+        host.push_message(&SessionMessageEntry {
+            id: "h2".into(),
+            role: MessageRole::Assistant,
+            parts: vec![MessagePart::Text { id: "t2".into(), text: "follow-up".into() }],
+            created_at: 2,
+            device_id: "host".into(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+            citations: Vec::new(),
+        })
+        .unwrap();
+        let host_delta = host.export_for_peer(&viewer.doc().oplog_vv()).unwrap();
+        assert!(matches!(
+            viewer.import_peer_bytes(&host_delta).unwrap(),
+            ImportPeerOutcome::Applied(_)
+        ));
+        assert_eq!(viewer.read_entries().unwrap(), host.read_entries().unwrap());
+
+        viewer
+            .queue_command(&SessionCommandEntry {
+                id: "cmd-1".into(),
+                payload: crate::SessionCommandPayload::Interrupt {},
+                issued_by: "viewer".into(),
+                issued_at: 3,
+                based_on: None,
+                expires_at: None,
+                status: crate::SessionCommandStatus::Pending,
+                resolution: None,
+            })
+            .unwrap();
+        let viewer_delta = viewer.export_for_peer(&host.doc().oplog_vv()).unwrap();
+        assert!(matches!(
+            host.import_peer_bytes(&viewer_delta).unwrap(),
+            ImportPeerOutcome::Applied(_)
+        ));
+        assert_eq!(host.read_commands().unwrap().len(), 1);
     }
 }

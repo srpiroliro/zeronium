@@ -2365,3 +2365,142 @@ async fn e2e_mobile_cold_open_remote_chat_and_shallow_host_loads_reliably() {
     mobile.shutdown();
     rt_host.shutdown().await;
 }
+
+/// 13. Desktop peers proactively prewarm recent remote chats on peer connect & chat updates,
+///     `FocusChat { prefetch: true }` warms an uncached remote chat on demand (using compressed
+///     shallow snapshots), and messages are published before `Synced` is reported.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_desktop_prewarm_and_hover_prefetch_sync_deflated_remote_chats() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let work_b = tempfile::tempdir().unwrap();
+
+    let (rt_a, rpc_a) = start_peer_engine(dir_a.path(), "Viewer-A", 0, false, "A").await;
+    let (rt_b, rpc_b) = start_peer_engine(dir_b.path(), "Host-B", 0, false, "HOST-B").await;
+    let (_id_a, id_b) = pair_engines(&rpc_a, &rpc_b).await;
+
+    let space_id = "space-prewarm";
+    rpc_b
+        .call(
+            methods::MUTATE,
+            json!({
+                "op": "createSpace",
+                "spaceId": space_id,
+                "deviceId": id_b,
+                "path": work_b.path().to_string_lossy(),
+                "name": "Prewarm Workspace",
+                "gitDetected": false,
+            }),
+        )
+        .await
+        .expect("createSpace on B");
+
+    // Create 10 chats on Host B so the oldest one falls outside the top-8 automatic prewarm window
+    // and exercises explicit `FocusChat { prefetch: true }` (hover prefetch).
+    let mut chat_ids = Vec::new();
+    for i in 0..10usize {
+        let cid = format!("chat-prewarm-{i:02}");
+        rpc_b
+            .call(
+                methods::MUTATE,
+                json!({
+                    "op": "createChat",
+                    "chatId": cid,
+                    "spaceId": space_id,
+                    "config": { "harness": "mock", "sandbox": "workspace-write" },
+                }),
+            )
+            .await
+            .expect("createChat on B");
+        let handle = rt_b.core().doc_host.open(&cid).expect("open chat on B");
+        // Include >4 KiB repetitive text so the deflated peer frame path (DOC_FRAME_DELTA_DEFLATE) runs.
+        let payload = format!(
+            "prewarm-payload-{i:02}: {}",
+            "streaming token chunk content repeated for deflate compression ".repeat(120)
+        );
+        handle
+            .doc_ref()
+            .push_message(&make_text_entry(
+                &format!("m-u-{i}"),
+                zeronium_doc::MessageRole::User,
+                &format!("prompt {i}"),
+                1_700_000_000_000 + (i as i64) * 1000,
+            ))
+            .unwrap();
+        handle
+            .doc_ref()
+            .push_message(&make_text_entry(
+                &format!("m-a-{i}"),
+                zeronium_doc::MessageRole::Assistant,
+                &payload,
+                1_700_000_000_500 + (i as i64) * 1000,
+            ))
+            .unwrap();
+        rt_b.core()
+            .workspace
+            .set_chat_activity(&cid, Some(1_700_000_000_500 + (i as i64) * 1000), None)
+            .expect("set_chat_activity");
+        chat_ids.push(cid);
+    }
+
+    // 1. Most recent chat (chat-prewarm-09) is proactively prewarmed in the background on Viewer A
+    //    WITHOUT Viewer A ever opening or focusing it!
+    let newest = &chat_ids[9];
+    wait_for("Viewer A proactively prewarms newest remote chat", || async {
+        rt_a.core().doc_host.has_local_snapshot(newest)
+    })
+    .await;
+
+    // Opening WatchDocMessages on the prewarmed chat returns its content immediately in frame 1!
+    let mut sub_prewarmed = rpc_a
+        .subscribe(methods::WATCH_DOC_MESSAGES, json!({ "chatId": newest }))
+        .await
+        .expect("WatchDocMessages on prewarmed chat");
+    let first_frame = tokio::time::timeout(Duration::from_secs(3), sub_prewarmed.recv())
+        .await
+        .expect("first frame timeout")
+        .expect("first frame some")
+        .to_string();
+    assert!(
+        first_frame.contains("prewarm-payload-09"),
+        "expected prewarmed chat to deliver transcript in frame 1, got: {}",
+        &first_frame[..first_frame.len().min(300)]
+    );
+    drop(sub_prewarmed);
+
+    // 2. Oldest chat (chat-prewarm-00, outside top-8 auto-prewarm) can be warmed on hover via
+    //    `FocusChat { prefetch: true }`.
+    let oldest = &chat_ids[0];
+    rpc_a
+        .call(
+            methods::FOCUS_CHAT,
+            json!({ "chatId": oldest, "prefetch": true }),
+        )
+        .await
+        .expect("FocusChat prefetch");
+
+    wait_for("FocusChat prefetch warms oldest remote chat into local snapshot", || async {
+        rt_a.core().doc_host.has_local_snapshot(oldest)
+            && rt_a.core().doc_host.chat_sync_state(oldest) == zeronium_proto::ChatSyncState::Synced
+    })
+    .await;
+
+    let mut sub_prefetched = rpc_a
+        .subscribe(methods::WATCH_DOC_MESSAGES, json!({ "chatId": oldest }))
+        .await
+        .expect("WatchDocMessages on prefetched chat");
+    let first_prefetched = tokio::time::timeout(Duration::from_secs(3), sub_prefetched.recv())
+        .await
+        .expect("prefetched first frame timeout")
+        .expect("prefetched first frame some")
+        .to_string();
+    assert!(
+        first_prefetched.contains("prewarm-payload-00"),
+        "expected hover-prefetched chat to deliver transcript in frame 1, got: {}",
+        &first_prefetched[..first_prefetched.len().min(300)]
+    );
+    drop(sub_prefetched);
+
+    rt_a.shutdown().await;
+    rt_b.shutdown().await;
+}

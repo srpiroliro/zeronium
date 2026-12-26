@@ -3408,9 +3408,15 @@ impl RpcService for EngineRpc {
                     .get("forceResync")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
+                let prefetch = params
+                    .get("prefetch")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let p: ChatParams = parse_params(params)?;
                 let res = if force_resync {
                     self.doc_host.resync_chat(&p.chat_id)
+                } else if prefetch {
+                    self.doc_host.prefetch_chat(&p.chat_id)
                 } else {
                     self.doc_host.focus_chat(&p.chat_id)
                 };

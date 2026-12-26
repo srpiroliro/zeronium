@@ -16,7 +16,10 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::{Notify, watch};
 use tokio_util::sync::CancellationToken;
 use zeronium_doc::SessionDoc;
-use zeronium_peer::stream::{FrameReader, read_frame, write_frame};
+use zeronium_peer::stream::{
+    DOC_FRAME_DELTA, DOC_FRAME_DELTA_DEFLATE, DOC_FRAME_VV, FrameReader, decode_doc_delta_frame,
+    encode_doc_delta_frame, encode_doc_vv_frame, read_frame, write_frame,
+};
 use zeronium_peer::{PeerEvent, PeerNode, PeerNodeConfig, PeerStream, StreamKind};
 use zeronium_preview::mux::BoxIo;
 use zeronium_term_link::remote::Direct;
@@ -36,8 +39,6 @@ const DOC_RETRY_MIN: Duration = Duration::from_millis(250);
 const DOC_RETRY_MAX: Duration = Duration::from_secs(5);
 const TIE_BREAK_PROTECT_WINDOW: Duration = Duration::from_secs(2);
 
-const DOC_FRAME_VV: u8 = 0x01;
-const DOC_FRAME_DELTA: u8 = 0x02;
 const BLOB_STATUS_OK: u8 = 0x00;
 const BLOB_STATUS_ERR: u8 = 0x01;
 
@@ -631,11 +632,31 @@ impl ClientPeerMesh {
             }
 
             lock(&self.doc_retry_at).remove(&chat_id);
+            let pre_vv_frame = {
+                let doc = lock(&self.registered_docs).get(&chat_id).map(|e| e.doc.clone());
+                match doc {
+                    Some(doc) => tokio::task::spawn_blocking(move || {
+                        encode_doc_vv_frame(&doc.doc().oplog_vv().encode())
+                    })
+                    .await
+                    .ok(),
+                    None => None,
+                }
+            };
+            let initial_vv_sent = pre_vv_frame.is_some();
             let open_res = tokio::select! {
                 _ = stop.cancelled() => break,
                 res = tokio::time::timeout(
                     DOC_OPEN_STREAM_TIMEOUT,
-                    self.node.open_stream(&peer_id, StreamKind::Doc, &chat_id),
+                    async {
+                        if let Some(first) = pre_vv_frame.as_deref() {
+                            self.node
+                                .open_stream_with_frame(&peer_id, StreamKind::Doc, &chat_id, first)
+                                .await
+                        } else {
+                            self.node.open_stream(&peer_id, StreamKind::Doc, &chat_id).await
+                        }
+                    },
                 ) => res,
             };
             match open_res {
@@ -682,6 +703,7 @@ impl ClientPeerMesh {
                             stream_tok,
                             handshake_done,
                             replaced_by_inbound,
+                            initial_vv_sent,
                         )
                         .await;
                     {
@@ -814,6 +836,7 @@ impl ClientPeerMesh {
                             token,
                             handshake_done,
                             replaced_by_inbound,
+                            false,
                         )
                         .await;
                     let mut map = lock(&mesh.doc_streams);
@@ -1114,6 +1137,7 @@ impl ClientPeerMesh {
         let _ = tx.shutdown().await;
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_doc_stream(
         &self,
         peer_id: String,
@@ -1122,6 +1146,7 @@ impl ClientPeerMesh {
         stop: CancellationToken,
         handshake_done: Arc<AtomicBool>,
         replaced_by_inbound: Arc<AtomicBool>,
+        initial_vv_sent: bool,
     ) -> DocStreamOutcome {
         let reg = {
             let map = lock(&self.registered_docs);
@@ -1168,7 +1193,7 @@ impl ClientPeerMesh {
             write_frame(tx, &vv_frame).await
         }
 
-        if send_vv(&doc, &mut tx).await.is_err() {
+        if !initial_vv_sent && send_vv(&doc, &mut tx).await.is_err() {
             return DocStreamOutcome::Ended { settled: false };
         }
         on_status();
@@ -1180,6 +1205,7 @@ impl ClientPeerMesh {
             doc: &Arc<SessionDoc>,
             peer_vv: &mut Option<loro::VersionVector>,
             tx: &mut W,
+            allow_deflate: bool,
         ) -> std::io::Result<bool> {
             let Some(pvv) = peer_vv.as_mut() else {
                 return Ok(false);
@@ -1193,11 +1219,7 @@ impl ClientPeerMesh {
                 }
                 let delta = doc_clone.export_for_peer(&pvv_snapshot)?;
                 let current_bytes = current.encode();
-                let mut frame = Vec::with_capacity(5 + current_bytes.len() + delta.len());
-                frame.push(DOC_FRAME_DELTA);
-                frame.extend_from_slice(&(current_bytes.len() as u32).to_be_bytes());
-                frame.extend_from_slice(&current_bytes);
-                frame.extend_from_slice(&delta);
+                let frame = encode_doc_delta_frame(&current_bytes, &delta, allow_deflate);
                 Ok(Some((current, frame)))
             })
             .await;
@@ -1219,6 +1241,11 @@ impl ClientPeerMesh {
             pvv.merge(&current);
             Ok(true)
         }
+
+        let allow_deflate = || {
+            self.node
+                .peer_supports(&peer_id, zeronium_proto::capabilities::PEER_DOC_DEFLATE_V1)
+        };
 
         let mut frames = FrameReader::new();
         let outcome;
@@ -1271,64 +1298,62 @@ impl ClientPeerMesh {
                                 settled = true;
                                 on_synced();
                             }
-                            if push_if_ahead(&doc, &mut peer_vv, &mut tx).await.is_err() {
+                            if push_if_ahead(&doc, &mut peer_vv, &mut tx, allow_deflate()).await.is_err() {
                                 outcome = DocStreamOutcome::Ended { settled };
                                 break;
                             }
                         }
-                        DOC_FRAME_DELTA => {
-                            if bytes.len() < 5 {
-                                outcome = DocStreamOutcome::Ended { settled };
-                                break;
-                            }
-                            let vv_len = u32::from_be_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]) as usize;
-                            if bytes.len() < 5 + vv_len {
-                                outcome = DocStreamOutcome::Ended { settled };
-                                break;
-                            }
-                            let Ok(sender_vv) = loro::VersionVector::decode(&bytes[5..5 + vv_len]) else {
-                                outcome = DocStreamOutcome::Ended { settled };
-                                break;
-                            };
+                        DOC_FRAME_DELTA | DOC_FRAME_DELTA_DEFLATE => {
                             handshake_done.store(true, Ordering::Release);
-                            let delta_start = 5 + vv_len;
-                            let mut imported_ok = true;
-                            if delta_start < bytes.len() {
-                                let doc_clone = doc.clone();
-                                let import_res = tokio::task::spawn_blocking(move || {
-                                    doc_clone.import_peer_bytes(&bytes[delta_start..])
-                                })
-                                .await;
-                                match import_res {
-                                    Ok(Ok(zeronium_doc::ImportPeerOutcome::Applied(_))) => {
-                                        persister.dirty(false);
-                                        on_applied();
-                                    }
-                                    Ok(Ok(zeronium_doc::ImportPeerOutcome::Rebased(rebased))) => {
-                                        let next = Arc::new(rebased);
-                                        _sub = subscribe(&next, &changes_tx);
-                                        doc = next.clone();
-                                        if let Some(entry) = lock(&self.registered_docs).get_mut(&chat_id) {
-                                            entry.doc = next.clone();
-                                        }
-                                        persister.replace_doc(&next);
-                                        on_rebased(next);
-                                        persister.dirty(true);
-                                        on_applied();
-                                    }
-                                    Ok(Err(err)) => {
-                                        tracing::warn!(peer = %peer_id, chat = %chat_id, error = %err, "client doc sync import failed");
-                                        imported_ok = false;
-                                    }
-                                    Err(err) => {
-                                        tracing::warn!(peer = %peer_id, chat = %chat_id, error = %err, "client doc sync import task failed");
-                                        imported_ok = false;
-                                    }
+                            let doc_clone = doc.clone();
+                            let apply_res = tokio::task::spawn_blocking(move || {
+                                let (vv_bytes, delta_bytes) = decode_doc_delta_frame(&bytes)
+                                    .map_err(|e| format!("invalid delta frame: {e}"))?;
+                                let sender_vv = loro::VersionVector::decode(vv_bytes)
+                                    .map_err(|e| format!("invalid delta VV: {e:?}"))?;
+                                let outcome = if delta_bytes.is_empty() {
+                                    None
+                                } else {
+                                    Some(
+                                        doc_clone
+                                            .import_peer_bytes(&delta_bytes)
+                                            .map_err(|e| format!("import failed: {e}"))?,
+                                    )
+                                };
+                                Ok::<_, String>((sender_vv, outcome))
+                            })
+                            .await;
+                            let (sender_vv, import_outcome) = match apply_res {
+                                Ok(Ok(pair)) => pair,
+                                Ok(Err(err)) => {
+                                    tracing::warn!(peer = %peer_id, chat = %chat_id, error = %err, "client doc sync import failed");
+                                    outcome = DocStreamOutcome::Ended { settled };
+                                    break;
                                 }
-                            }
-                            if !imported_ok {
-                                outcome = DocStreamOutcome::Ended { settled };
-                                break;
+                                Err(err) => {
+                                    tracing::warn!(peer = %peer_id, chat = %chat_id, error = %err, "client doc sync import task failed");
+                                    outcome = DocStreamOutcome::Ended { settled };
+                                    break;
+                                }
+                            };
+                            match import_outcome {
+                                Some(zeronium_doc::ImportPeerOutcome::Applied(_)) => {
+                                    persister.dirty(false);
+                                    on_applied();
+                                }
+                                Some(zeronium_doc::ImportPeerOutcome::Rebased(rebased)) => {
+                                    let next = Arc::new(rebased);
+                                    _sub = subscribe(&next, &changes_tx);
+                                    doc = next.clone();
+                                    if let Some(entry) = lock(&self.registered_docs).get_mut(&chat_id) {
+                                        entry.doc = next.clone();
+                                    }
+                                    persister.replace_doc(&next);
+                                    on_rebased(next);
+                                    persister.dirty(true);
+                                    on_applied();
+                                }
+                                None => {}
                             }
                             // Only advance peer_vv and confirm delivery AFTER import succeeds.
                             sync.confirm(&sender_vv);
@@ -1347,7 +1372,7 @@ impl ClientPeerMesh {
                                 on_synced();
                             }
                             on_status();
-                            match push_if_ahead(&doc, &mut peer_vv, &mut tx).await {
+                            match push_if_ahead(&doc, &mut peer_vv, &mut tx, allow_deflate()).await {
                                 Ok(true) => {}
                                 Ok(false) => {
                                     if send_vv(&doc, &mut tx).await.is_err() {
@@ -1383,7 +1408,7 @@ impl ClientPeerMesh {
                         break;
                     }
                     let _ = *changes_rx.borrow_and_update();
-                    if push_if_ahead(&doc, &mut peer_vv, &mut tx).await.is_err() {
+                    if push_if_ahead(&doc, &mut peer_vv, &mut tx, allow_deflate()).await.is_err() {
                         outcome = DocStreamOutcome::Ended { settled };
                         break;
                     }

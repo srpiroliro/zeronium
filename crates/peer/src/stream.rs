@@ -1,8 +1,12 @@
-use std::io;
+use std::borrow::Cow;
+use std::io::{self, Read, Write};
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
+use flate2::Compression;
+use flate2::read::DeflateDecoder;
+use flate2::write::DeflateEncoder;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
@@ -10,6 +14,72 @@ use crate::tcp_mux::{TcpMux, TcpMuxStream};
 
 pub const MAX_FRAME_BYTES: usize = 512 << 20;
 const MAX_TAG_BYTES: usize = 4096;
+
+pub const DOC_FRAME_VV: u8 = 0x01;
+pub const DOC_FRAME_DELTA: u8 = 0x02;
+pub const DOC_FRAME_DELTA_DEFLATE: u8 = 0x03;
+const DOC_DEFLATE_MIN_BYTES: usize = 2048;
+
+pub fn encode_doc_vv_frame(vv_bytes: &[u8]) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(1 + vv_bytes.len());
+    frame.push(DOC_FRAME_VV);
+    frame.extend_from_slice(vv_bytes);
+    frame
+}
+
+/// Encodes a `StreamKind::Doc` delta/snapshot frame, using fast raw deflate when the peer
+/// advertises `peer-doc-deflate-v1` and compression saves at least 10%.
+pub fn encode_doc_delta_frame(vv_bytes: &[u8], delta_bytes: &[u8], allow_deflate: bool) -> Vec<u8> {
+    let mut compressed: Option<Vec<u8>> = None;
+    if allow_deflate && delta_bytes.len() >= DOC_DEFLATE_MIN_BYTES {
+        let mut encoder = DeflateEncoder::new(Vec::with_capacity(delta_bytes.len() / 2), Compression::fast());
+        if encoder.write_all(delta_bytes).is_ok()
+            && let Ok(out) = encoder.finish()
+            && out.len() * 10 < delta_bytes.len() * 9
+        {
+            compressed = Some(out);
+        }
+    }
+    let (tag, body) = match &compressed {
+        Some(out) => (DOC_FRAME_DELTA_DEFLATE, out.as_slice()),
+        None => (DOC_FRAME_DELTA, delta_bytes),
+    };
+    let mut frame = Vec::with_capacity(5 + vv_bytes.len() + body.len());
+    frame.push(tag);
+    frame.extend_from_slice(&(vv_bytes.len() as u32).to_be_bytes());
+    frame.extend_from_slice(vv_bytes);
+    frame.extend_from_slice(body);
+    frame
+}
+
+/// Decodes a `DOC_FRAME_DELTA` or `DOC_FRAME_DELTA_DEFLATE` frame into `(sender_vv_bytes, delta_bytes)`.
+pub fn decode_doc_delta_frame(frame: &[u8]) -> io::Result<(&[u8], Cow<'_, [u8]>)> {
+    if frame.len() < 5 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "truncated doc delta header"));
+    }
+    let tag = frame[0];
+    if tag != DOC_FRAME_DELTA && tag != DOC_FRAME_DELTA_DEFLATE {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected doc delta frame tag"));
+    }
+    let vv_len = u32::from_be_bytes([frame[1], frame[2], frame[3], frame[4]]) as usize;
+    let delta_start = 5usize
+        .checked_add(vv_len)
+        .filter(|&end| end <= frame.len())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "truncated doc delta VV"))?;
+    let vv_bytes = &frame[5..delta_start];
+    let raw_delta = &frame[delta_start..];
+    if tag == DOC_FRAME_DELTA || raw_delta.is_empty() {
+        return Ok((vv_bytes, Cow::Borrowed(raw_delta)));
+    }
+    let decoder = DeflateDecoder::new(raw_delta);
+    let mut out = Vec::with_capacity(raw_delta.len().saturating_mul(2).min(4 << 20));
+    let mut bounded = decoder.take((MAX_FRAME_BYTES as u64) + 1);
+    bounded.read_to_end(&mut out)?;
+    if out.len() > MAX_FRAME_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "inflated doc delta exceeds limit"));
+    }
+    Ok((vv_bytes, Cow::Owned(out)))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -94,6 +164,43 @@ impl AsyncWrite for PeerStream {
             Self::Quic { send, .. } => Pin::new(send).poll_shutdown(cx),
             Self::Tcp(s) => Pin::new(s).poll_shutdown(cx),
         }
+    }
+}
+
+pub async fn write_stream_header_with_frame<W: AsyncWrite + Unpin>(
+    stream: &mut W,
+    kind: StreamKind,
+    tag: &str,
+    first_frame: &[u8],
+) -> io::Result<()> {
+    let tag_bytes = tag.as_bytes();
+    if tag_bytes.len() > MAX_TAG_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "stream tag too long"));
+    }
+    if first_frame.len() > MAX_FRAME_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "frame too large"));
+    }
+    let header_len = 3 + tag_bytes.len();
+    let total = header_len + 4 + first_frame.len();
+    const COALESCE_MAX: usize = 64 * 1024;
+    if total <= COALESCE_MAX {
+        let mut buf = Vec::with_capacity(total);
+        buf.push(kind as u8);
+        buf.extend_from_slice(&(tag_bytes.len() as u16).to_be_bytes());
+        buf.extend_from_slice(tag_bytes);
+        buf.extend_from_slice(&(first_frame.len() as u32).to_be_bytes());
+        buf.extend_from_slice(first_frame);
+        stream.write_all(&buf).await?;
+        stream.flush().await
+    } else {
+        let mut hdr = Vec::with_capacity(header_len + 4);
+        hdr.push(kind as u8);
+        hdr.extend_from_slice(&(tag_bytes.len() as u16).to_be_bytes());
+        hdr.extend_from_slice(tag_bytes);
+        hdr.extend_from_slice(&(first_frame.len() as u32).to_be_bytes());
+        stream.write_all(&hdr).await?;
+        stream.write_all(first_frame).await?;
+        stream.flush().await
     }
 }
 
@@ -353,6 +460,19 @@ impl PeerConnection {
         Ok(stream)
     }
 
+    /// Opens a bi-stream and writes its stream header plus the first length-prefixed frame
+    /// in a single coalesced write/flush so the peer receives both in the first packet.
+    pub async fn open_stream_with_frame(
+        &self,
+        kind: StreamKind,
+        tag: &str,
+        first_frame: &[u8],
+    ) -> io::Result<PeerStream> {
+        let mut stream = self.open_raw_bi().await?;
+        write_stream_header_with_frame(&mut stream, kind, tag, first_frame).await?;
+        Ok(stream)
+    }
+
     pub async fn accept_stream(&self) -> io::Result<(StreamKind, String, PeerStream)> {
         let mut stream = self.accept_raw_bi().await?;
         let (kind, tag) = read_stream_header(&mut stream).await?;
@@ -443,5 +563,50 @@ mod tests {
             .expect("trickled progress must reset idle timeout");
         writer.await.unwrap();
         assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn doc_delta_frame_deflates_compressible_payloads_and_falls_back_when_small_or_disallowed() {
+        let vv = b"vv-bytes";
+        let small = b"short payload";
+        let frame_small = encode_doc_delta_frame(vv, small, true);
+        assert_eq!(frame_small[0], DOC_FRAME_DELTA);
+        let (got_vv, got_body) = decode_doc_delta_frame(&frame_small).unwrap();
+        assert_eq!(got_vv, vv);
+        assert_eq!(&*got_body, small);
+
+        let large: Vec<u8> = "The quick brown fox jumps over the lazy dog.\n".repeat(400).into_bytes();
+        let raw_frame = encode_doc_delta_frame(vv, &large, false);
+        assert_eq!(raw_frame[0], DOC_FRAME_DELTA);
+
+        let compressed_frame = encode_doc_delta_frame(vv, &large, true);
+        assert_eq!(compressed_frame[0], DOC_FRAME_DELTA_DEFLATE);
+        assert!(
+            compressed_frame.len() < raw_frame.len() / 5,
+            "expected >5x compression on prose payload: {} vs {}",
+            compressed_frame.len(),
+            raw_frame.len()
+        );
+        let (got_vv, got_body) = decode_doc_delta_frame(&compressed_frame).unwrap();
+        assert_eq!(got_vv, vv);
+        assert_eq!(&*got_body, large.as_slice());
+    }
+
+    #[tokio::test]
+    async fn write_stream_header_with_frame_round_trips_header_and_first_frame() {
+        let (mut tx, mut rx) = tokio::io::duplex(4096);
+        let first = encode_doc_vv_frame(b"sample-vv");
+        write_stream_header_with_frame(&mut tx, StreamKind::Doc, "chat-123", &first)
+            .await
+            .unwrap();
+        let mut fixed = [0u8; 3];
+        rx.read_exact(&mut fixed).await.unwrap();
+        assert_eq!(StreamKind::from_u8(fixed[0]), Some(StreamKind::Doc));
+        let tag_len = u16::from_be_bytes([fixed[1], fixed[2]]) as usize;
+        let mut tag = vec![0u8; tag_len];
+        rx.read_exact(&mut tag).await.unwrap();
+        assert_eq!(tag, b"chat-123");
+        let got = read_frame(&mut rx).await.unwrap();
+        assert_eq!(got, first);
     }
 }

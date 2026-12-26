@@ -26,6 +26,8 @@ pub mod capabilities {
     /// Advertised only by thin mobile clients (the iOS app): they always dial out, never
     /// accept inbound links, and must not be dialed, probed or pinged by desktops.
     pub const PEER_MOBILE_V1: &str = "peer-mobile-v1";
+    /// Peer accepts raw-deflate compressed doc delta frames (`0x03`) on `StreamKind::Doc`.
+    pub const PEER_DOC_DEFLATE_V1: &str = "peer-doc-deflate-v1";
 
     pub const CURRENT: &[&str] = &[
         COMPOSER_REFERENCES_V1,
@@ -44,6 +46,7 @@ pub mod capabilities {
         ASYNC_DELEGATION_V1,
         DIRECT_PEER_V1,
         PEER_HEARTBEAT_V1,
+        PEER_DOC_DEFLATE_V1,
         crate::voice::remote::CAPABILITY,
     ];
 
@@ -122,6 +125,7 @@ mod tests {
                     "async-delegation-v1",
                     "direct-peer-v1",
                     "peer-heartbeat-v1",
+                    "peer-doc-deflate-v1",
                     "voice-client-media-v1"
                 ],
             })
