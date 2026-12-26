@@ -882,10 +882,6 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		local f = data.focused
 		return f ~= nil and f() == true
 	end
-	local loaded = ui.computed(function(): boolean
-		local s = view.session:get()
-		return s ~= nil and s.id == chat and s.state ~= "loading"
-	end)
 	local messages: any = view.messages
 	local reply: any = view.draft
 	local function place_of(): any
@@ -912,13 +908,34 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			end
 		end)
 	end
-	local ever = false
-	local showable = ui.computed(function(): boolean
-		if ever then
-			return true
+	local waited = ui.use_state(false)
+	local wait_cancel = ui.after(400, function()
+		waited:set(true)
+	end)
+	ui.on_cleanup(function()
+		if wait_cancel then
+			wait_cancel()
+			wait_cancel = nil
 		end
-		ever = messages:len() > 0 or loaded:get()
-		return ever
+	end)
+	local ever = false
+	local stage = ui.computed(function(): string
+		if ever or messages:len() > 0 or kind:get() == "unsent" then
+			ever = true
+			return "shown"
+		end
+		local s = view.session:get()
+		if s and s.id == chat and s.state == "offline" then
+			return "offline"
+		end
+		if not s or s.id ~= chat or s.state == "loading" then
+			if s and s.id == chat and s.remote == true then
+				return "syncing"
+			end
+			return if waited:get() then "loading" else "waiting"
+		end
+		ever = true
+		return "shown"
 	end)
 	local dock_h = M.dock_height(slot)
 	local dock_target = ui.state(`chat_lane_dock_target_{slot}`, Dock.REST)
@@ -1075,6 +1092,13 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 				lanes.open(home, { kind = "side_chat", id = chat, title = title })
 			end
 		end,
+		on_hover_chat = function(target: string, over: boolean)
+			if over then
+				route.hover_prefetch(target)
+			else
+				route.cancel_hover_prefetch(target)
+			end
+		end,
 		link_menu = LinkMenu(open_link, function(): any
 			return view.session:peek()
 		end),
@@ -1084,13 +1108,29 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		was_at_end = if split then anchor:peek() == nil else nil,
 	}
 	end
-	local transcript = if split
-		then ui.presence(function(): string
-			return if showable:get() then "shown" else "waiting"
-		end, function(k: string): Node
-			if k == "waiting" then
-				return ui.div {}
-			end
+	local transcript = ui.presence(stage, function(k: string): Node
+		if k == "waiting" then
+			return ui.div { w_full = true, h_full = true }
+		elseif k == "syncing" then
+			return ds.SyncLoader.Screen { id = `lane-loading-{slot}`, label = ui.t("chat.session.syncing") }
+		elseif k == "loading" then
+			return ds.SyncLoader.Screen { id = `lane-loading-{slot}` }
+		elseif k == "offline" then
+			return ds.EmptyState {
+				icon = "wifi-off",
+				size = "sm",
+				fill = true,
+				title = ui.t("chat.session.offline_title") :: any,
+				body = ui.t("chat.session.offline_body") :: any,
+				action = {
+					label = ui.t("common.retry") :: any,
+					on_click = function()
+						store.resync(chat)
+					end,
+				},
+			}
+		end
+		if split then
 			ui.batch(function()
 				offset:set(T.PAST_END)
 				anchor:set(place_of())
@@ -1099,9 +1139,9 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			ui.after(400, function()
 				settled = true
 			end)
-			return make_transcript()
-		end, { w_full = true, grow = 1, min_h = 0 })
-		else make_transcript()
+		end
+		return make_transcript()
+	end, { w_full = true, grow = 1, min_h = 0 })
 	if tab.kind == "subagent" then
 		return ui.column { id = `lane-{slot}`, class = "lane-tab subagent-tab", provide = { session = chat }, grow = 1, w_full = true, min_h = 0, relative = true, transcript, find.Bar() }
 	end

@@ -73,6 +73,7 @@ export type Props = {
 	open: State<boolean>,
 	root: Page,
 	recent: State<{ string }>?,
+	on_highlight: ((item: Item?) -> ())?,
 }
 
 local typing_paths: { () -> boolean }
@@ -1101,6 +1102,20 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		local k = hi:get()
 		return if k then by_key[k] else nil
 	end
+	if props.on_highlight then
+		local notify = props.on_highlight
+		ui.effect(function()
+			if not open:get() then
+				notify(nil)
+				return
+			end
+			local r = current()
+			notify(if r then r.item else nil)
+		end)
+		ui.on_cleanup(function()
+			notify(nil)
+		end)
+	end
 	local function set_scope(by: number)
 		local at = 1
 		for i, s in SCOPES do
@@ -1881,7 +1896,7 @@ local Palette = ui.component(function(props: Props): Node
 		bg = "#00000000",
 		rounded = "$radius.xl",
 		build = function()
-			return Body { open = props.open, root = props.root, recent_state = recent }
+			return Body { open = props.open, root = props.root, recent_state = recent, on_highlight = props.on_highlight }
 		end,
 	}
 end)

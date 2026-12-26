@@ -51,6 +51,9 @@
       "woke": "Woke",
       "woke_long": "Woke from sleep"
     },
+    "sync_loader": {
+      "loading": "Loading…"
+    },
     "file_tree": {
       "status": {
         "modified": "Modified",
@@ -3273,6 +3276,9 @@
       "missing_title": "This chat isn't here",
       "missing_body": "It may have been archived, or it's on a device that hasn't synced yet.",
       "new_chat": "New chat",
+      "syncing": "Syncing…",
+      "reconnecting": "Reconnecting…",
+      "loading": "Loading…",
       "offline_title": "Can't load this chat right now",
       "offline_body": "Zeronium will show it as soon as it can reach your agents again."
     },

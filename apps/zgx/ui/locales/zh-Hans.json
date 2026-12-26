@@ -51,6 +51,9 @@
       "woke": "已唤醒",
       "woke_long": "已从休眠中唤醒"
     },
+    "sync_loader": {
+      "loading": "正在加载…"
+    },
     "file_tree": {
       "status": {
         "modified": "已修改",
@@ -3273,6 +3276,9 @@
       "missing_title": "找不到此对话",
       "missing_body": "它可能已归档，或所在设备尚未同步。",
       "new_chat": "新建对话",
+      "syncing": "正在同步…",
+      "reconnecting": "正在重新连接…",
+      "loading": "正在加载…",
       "offline_title": "暂时无法载入此对话",
       "offline_body": "Zeronium 重新连接到智能体后将立即显示。"
     },

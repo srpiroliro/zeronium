@@ -155,6 +155,7 @@ return {
 	StatusDot = status.StatusDot,
 	StatusIcon = status.StatusIcon,
 	StatusTag = status.StatusTag,
+	SyncLoader = require("@self/sync_loader"),
 	decode = require("@self/decode"),
 	effects = require("@self/effects"),
 	island = require("@self/island"),

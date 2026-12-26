@@ -74,6 +74,7 @@ export type Props = {
 	open_link: ((target: string) -> ())?,
 	chat_of: ((id: string) -> { title: string, mark: Mark.Name?, status: string?, detail: string? }?)?,
 	open_sender: ((chat: string, title: string) -> ())?,
+	on_hover_chat: ((chat: string, hovered: boolean) -> ())?,
 	link_menu: ((target: string) -> { Markdown.LinkEntry }?)?,
 	link_chip: ((target: string) -> { file: boolean?, skill: string? }?)?,
 	find: TranscriptFind?,
@@ -338,7 +339,7 @@ local function handed_state(t: Handed, live: Listed?): Delegation.Standing
 	end
 	return st :: any
 end
-local function delegated_row(now: () -> Block, chat_of: ChatOf, open: OpenChat): Node
+local function delegated_row(now: () -> Block, chat_of: ChatOf, open: OpenChat, on_hover: ((chat: string?, hovered: boolean) -> ())?): Node
 	local rows = ui.computed(function(): { Delegation.Row }
 		local out: { Delegation.Row } = {}
 		for i, t in now().tasks or {} do
@@ -371,6 +372,7 @@ local function delegated_row(now: () -> Block, chat_of: ChatOf, open: OpenChat):
 			return rows:get()
 		end,
 		on_open = open,
+		on_hover = on_hover,
 	}
 end
 
@@ -429,6 +431,12 @@ local function sender_line(m: Message, props: Props): Node
 					props.open_sender(from.chat, if live then live.title else from.title)
 				elseif props.open_link then
 					props.open_link(`zeronium-chat:{from.chat}`)
+				end
+			end
+			if props.on_hover_chat then
+				local notify = props.on_hover_chat
+				line.on_hover = function(over: boolean)
+					notify(from.chat, over)
 				end
 			end
 			return ui.row { w_full = true, justify = "end", ui.button(line) }
@@ -611,6 +619,7 @@ type View = {
 	open_subagent: ((sub: any) -> ())?,
 	chat_of: ((id: string) -> { title: string, mark: Mark.Name?, status: string?, detail: string? }?)?,
 	open_chat: ((chat: string, title: string) -> ())?,
+	on_hover_chat: ((chat: string?, hovered: boolean) -> ())?,
 	open_citation: ((citation: any, message: Message) -> ())?,
 	find: ((key: string) -> any)?,
 }
@@ -752,7 +761,7 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 		if b.kind == "delegated" then
 			return delegated_row(function(): Block
 				return brow:get()
-			end, if view then view.chat_of else nil, if view then view.open_chat else nil)
+			end, if view then view.chat_of else nil, if view then view.open_chat else nil, if view then view.on_hover_chat else nil)
 		end
 		if b.kind == "visual" then
 			return Visual { id = b.id, path = b.path, source = b.source, title = b.title, device = b.device }
@@ -2287,7 +2296,7 @@ local function Transcript(props: Props): Node
 						strip(m, state, hovered),
 						waiting_line(state, props.on_retry, props.turn_state),
 					}
-					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, open_citation = function(c: any, msg: Message)
+					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, on_hover_chat = props.on_hover_chat :: any, open_citation = function(c: any, msg: Message)
 						local handled = if props.on_open_citation then props.on_open_citation(c, msg) else false
 						if not handled then
 							reveal_tool_call(c.toolId)

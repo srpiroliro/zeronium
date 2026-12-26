@@ -387,6 +387,11 @@ function M.setup()
 					well = well .. (if glass then "52" else "29"),
 					glyph = "{text.secondary}",
 				},
+				loader = {
+					top = if dark then "#aba1f9" else "#7965ec",
+					mid = if dark then "#8b7cf6" else "#5b43e8",
+					bot = if dark then "#7266ca" else "#4332ac",
+				},
 			},
 		}
 	end)

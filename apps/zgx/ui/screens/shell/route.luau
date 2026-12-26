@@ -295,6 +295,52 @@ M.projects = steady(function(): { Choice }
 end)
 
 M.opening = nil :: ((id: string) -> ())?
+M.prefetching = nil :: ((id: string) -> ())?
+
+local HOVER_PREFETCH_MS = 50
+local hover_target: string? = nil
+local hover_cancel: (() -> ())? = nil
+
+function M.prefetch_session(id: string?)
+	if not id or id == "" then
+		return
+	end
+	local r = at()
+	if r.name == "session" and r.params.id == id then
+		return
+	end
+	local prefetching = M.prefetching
+	if prefetching then
+		prefetching(id)
+	end
+end
+
+function M.hover_prefetch(id: string?)
+	if hover_cancel then
+		hover_cancel()
+		hover_cancel = nil
+	end
+	hover_target = id
+	if not id or id == "" then
+		return
+	end
+	hover_cancel = ui.after(HOVER_PREFETCH_MS, function()
+		hover_cancel = nil
+		if hover_target == id then
+			M.prefetch_session(id)
+		end
+	end)
+end
+
+function M.cancel_hover_prefetch(id: string?)
+	if id == nil or hover_target == id then
+		hover_target = nil
+		if hover_cancel then
+			hover_cancel()
+			hover_cancel = nil
+		end
+	end
+end
 
 function M.open_session(id: string)
 	local r = at()
