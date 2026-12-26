@@ -11,6 +11,8 @@ export type Props = {
 	project: string? | () -> string?,
 	waiting: string? | () -> string?,
 	branch: string? | () -> string?,
+	terminals: number? | () -> number?,
+	draft: boolean? | () -> boolean?,
 	session: string?,
 }
 
@@ -61,7 +63,12 @@ return function(props: Props): Node
 		ui.column {
 			w_full = true,
 			gap = "$space.1",
-			line("clock-circle", function(): string
+			line(function(): Icon.Name
+				return if read(props.draft) then "pen-new-square" else "clock-circle"
+			end, function(): string
+				if read(props.draft) then
+					return locale.s("ds.sidebar.draft")
+				end
 				local t = read(props.time)
 				if type(t) ~= "number" then
 					return t or ""
@@ -69,6 +76,12 @@ return function(props: Props): Node
 				local secs = status.since(t)
 				return if secs < 60 then locale.s("time.just_now") else locale.s("ds.session_card.ago", { when = status.ago(secs) })
 			end),
+			ui.show(function(): boolean
+				local n = read(props.terminals)
+				return type(n) == "number" and n > 0
+			end, line("terminal", function(): string
+				return locale.s("ds.sidebar.terminals_open", { n = read(props.terminals) or 0 })
+			end)),
 			ui.show(function(): boolean
 				return read(props.waiting) ~= nil
 			end, line("side-chat", function(): string

@@ -65,9 +65,18 @@ local function answered(value: any): any
 end
 local tapi = require("@app/screens/panel/terminal_api") :: any
 local terms = ui.state("fixture_terms", 0)
+local term_busy = ui.state("fixture_term_busy", false)
+local term_targets = ui.state("fixture_term_targets", "")
+local term_closed = ui.state("fixture_term_closed", "")
+local term_target_list: { string } = {}
+local term_closed_list: { string } = {}
 local term_sessions: { [string]: any } = {}
-tapi.start = function(_target: any): any
+tapi.start = function(target: any): any
 	terms:add(1)
+	if type(target) == "table" then
+		table.insert(term_target_list, `{target.chat or target.space or "?"}@{target.device or "here"}`)
+		term_targets:set(table.concat(term_target_list, ","))
+	end
 	return answered({ command = `bridge term-{terms:peek()}`, claim = `claim-{terms:peek()}` })
 end
 tapi.claimed = function(claim: string): any
@@ -77,9 +86,11 @@ tapi.command = function(id: string): any
 	return answered(`bridge {id}`)
 end
 tapi.status = function(): any
-	return answered({ busy = false, exited = false })
+	return answered({ busy = term_busy:peek(), exited = false })
 end
-tapi.close = function(): any
+tapi.close = function(id: string): any
+	table.insert(term_closed_list, tostring(id))
+	term_closed:set(table.concat(term_closed_list, ","))
 	return answered(nil)
 end
 tapi.write = function(): any
@@ -478,8 +489,35 @@ stub.seen = function(id: string)
 		publish()
 	end
 end
-stub.create = function(): any
-	return ui.call("sessions.create", {})
+local created_chats = 0
+stub.create = function(req: any): any
+	local r = if type(req) == "table" then req else {}
+	created_chats += 1
+	local id = if type(r.id) == "string" and r.id ~= "" then r.id else `new-{created_chats}`
+	local dev = r.device
+	if not dev and r.project then
+		for _, p in model.projects do
+			if p.id == r.project then
+				dev = p.device
+				break
+			end
+		end
+	end
+	local now = os.time()
+	table.insert(model.chats, 1, {
+		id = id,
+		title = "New session",
+		project = r.project,
+		device = dev or model.here,
+		branch = r.branch,
+		cwd = r.cwd,
+		updated = now,
+		created = now,
+		agent = "claude",
+	})
+	note(`create:{id}`)
+	publish()
+	return answered(id)
 end
 stub.rename_project = function(id: string, name: string)
 	note(`rename_project:{id}:{name}`)
@@ -491,6 +529,48 @@ stub.rename_project = function(id: string, name: string)
 	publish()
 end
 local icons_refused: string? = nil
+ui.command {
+	id = "many_in_atlas",
+	title = "Fixture: add extra chats to Atlas",
+	menu = "Fixture",
+	run = function()
+		for i = 1, 5 do
+			table.insert(model.chats, 1, {
+				id = `extra-{i}`,
+				title = `Recent task {i}`,
+				project = "atlas",
+				device = "mac",
+				updated = NOW - i * 10,
+				created = NOW - i * 10,
+				agent = "claude",
+			})
+		end
+		publish()
+	end,
+}
+ui.command {
+	id = "fixture.terminal_states",
+	title = "Fixture: chats with open terminals and draft entries",
+	menu = "Fixture",
+	run = function()
+		local pstate = require("@app/screens/panel/state")
+		local drafts = require("@app/screens/shell/drafts")
+		local route = require("@app/screens/shell/route")
+		local view = require("@app/screens/shell/view")
+		-- Open 1 terminal on "Fix the build" (working) and 2 terminals on "Write the docs"
+		pstate.open("chat:a1", "terminal")
+		pstate.open("chat:a2", "terminal")
+		pstate.open("chat:a2", "terminal")
+		-- Create a draft with 1 terminal in Atlas (with draft prompt preview) and a projectless draft with 1 terminal
+		local d1 = drafts.create({ project = "atlas", device = "mac", preview = "Investigate terminal sync" })
+		require("@app/screens/chat/shared").set_draft_of(d1.id, "text", "Investigate terminal sync")
+		pstate.open(pstate.draft_key(d1.id), "terminal")
+		local d2 = drafts.create({ project = nil, device = "mac" })
+		pstate.open(pstate.draft_key(d2.id), "terminal")
+		view.set_files_for(pstate.draft_key(d1.id), true)
+		route.open_draft(d1.id, true)
+	end,
+}
 ui.command {
 	id = "fixture.sessions_loading",
 	title = "Fixture: an engine that hasn't answered, no chats heard",

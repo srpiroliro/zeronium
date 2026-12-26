@@ -30,7 +30,7 @@ local function session(): string?
 		return `page:{c.plugin}/{c.page}`
 	end
 	if c.name == "home" then
-		return "home"
+		return if c.draft then `draft:{c.draft}` else "home"
 	end
 	return if c.name == "session" then c.session else nil
 end
@@ -78,7 +78,11 @@ M.current = ui.computed(function(): Fit
 	local open_sidebar = not view.collapsed:get()
 	local width = if preferred then preferred() else M.SIDEBAR_DEFAULT
 	local c = route.chat:get()
-	local id = if c.name == "session" then c.session elseif c.name == "plugin" then `page:{c.plugin}/{c.page}` elseif c.name == "home" then "home" else nil
+	local id = if c.name == "session"
+		then c.session
+		elseif c.name == "plugin" then `page:{c.plugin}/{c.page}`
+		elseif c.name == "home" then (if c.draft then `draft:{c.draft}` else "home")
+		else nil
 	local on_session = c.name == "session"
 	local on_page = c.name == "plugin"
 	local on_home = c.name == "home"
@@ -210,6 +214,25 @@ function M.toggle_panel()
 	view.set_files(open)
 	if open then
 		M.record("right")
+	end
+end
+
+function M.migrate_panel(from: string, to: string)
+	if from == to then
+		return
+	end
+	local at = M.panel_at:peek()[from]
+	if at ~= nil then
+		ui.batch(function()
+			M.panel_at:set_key(to, at)
+			M.panel_at:set_key(from, nil)
+		end)
+	end
+end
+
+function M.clear_panel(id: string)
+	if M.panel_at:peek()[id] ~= nil then
+		M.panel_at:set_key(id, nil)
 	end
 end
 

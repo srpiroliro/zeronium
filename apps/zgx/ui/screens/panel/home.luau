@@ -1097,12 +1097,23 @@ end)
 
 M.Page = ui.component(function(props: Props): Node
 	local sid = props.session
+	local function draft_project_id(): string?
+		local did = PanelState.draft_id(props.key)
+		if not did then
+			return nil
+		end
+		local drafts = require("@app/screens/shell/drafts")
+		local d = drafts.get(did)
+		return if d then d.project else nil
+	end
 	-- A bot project's panel is its setup, not files, changes and terminals.
 	local function bot_project(): sessions.Project?
 		local p: sessions.Project? = nil
 		if sid then
 			local c = chat_of(sid)
 			p = if c then project_of(c.project) else nil
+		elseif PanelState.is_draft(props.key) then
+			p = project_of(draft_project_id())
 		elseif string.sub(props.key, 1, 8) == "project:" then
 			p = project_of(string.sub(props.key, 9))
 		end
@@ -1119,7 +1130,7 @@ M.Page = ui.component(function(props: Props): Node
 			props.open_kind("terminal")
 		end },
 	}
-	if PanelState.is_no_project(props.key) then
+	if PanelState.is_no_project(props.key) or (PanelState.is_draft(props.key) and draft_project_id() == nil) then
 		table.remove(choices, 2)
 	end
 	if sid and props.new_side_chat and props.fork then

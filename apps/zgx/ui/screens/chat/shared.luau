@@ -227,6 +227,63 @@ function M.show(key: string)
 	end)
 end
 
+function M.move_draft(from: string, to: string)
+	if from == to then
+		return
+	end
+	ui.batch(function()
+		local all = table.clone(kept:peek())
+		if here:peek() == from then
+			all[from] = nil
+			all[to] = nil
+			kept:set(all)
+			here:set(to)
+		else
+			local src = all[from]
+			all[from] = nil
+			if here:peek() == to then
+				if src then
+					ComposerAtoms.apply(
+						M.text,
+						M.atoms,
+						if type(src.text) == "string" then src.text else "",
+						if type(src.atoms) == "table" then src.atoms else {}
+					)
+					M.cargo:set(if type(src.cargo) == "table" then src.cargo else {})
+					M.quotes:set(if type(src.quotes) == "table" then src.quotes else {})
+					M.chosen:set(if type(src.chosen) == "table" then src.chosen else {})
+				end
+			else
+				all[to] = src
+			end
+			kept:set(all)
+		end
+	end)
+	if from == "" or to == "" then
+		save_new()
+	end
+end
+
+function M.clear_draft(key: string)
+	ui.batch(function()
+		if here:peek() == key then
+			M.text:set("")
+			M.atoms:set({})
+			M.cargo:set({})
+			M.quotes:set({})
+			M.chosen:set({})
+		end
+		if kept:peek()[key] ~= nil then
+			local all = table.clone(kept:peek())
+			all[key] = nil
+			kept:set(all)
+		end
+	end)
+	if key == "" then
+		save_new()
+	end
+end
+
 function M.take(): (string, { any }, string, { ComposerAtoms.AtomEntry })
 	local raw = M.text:peek()
 	local atoms = ComposerAtoms.live(M.atoms)

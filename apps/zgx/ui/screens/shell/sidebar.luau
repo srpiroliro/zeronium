@@ -17,6 +17,8 @@ local control = require("@ds/control")
 local locale = require("@ds/locale")
 local ds_session_row = require("@ds/session_row")
 local activity = require("@app/screens/shell/activity")
+local drafts = require("@app/screens/shell/drafts")
+local panel_state = require("@app/screens/panel/state")
 
 export type Props = {
 	collapsed: State<boolean>,
@@ -145,12 +147,15 @@ ui.effect(function()
 		made = true
 		return
 	end
-	if id and id ~= route.chat:peek().session then
-		route.open_session(id)
+	local cur = route.chat:peek()
+	local cur_id = cur.session or cur.draft
+	if id and id ~= cur_id then
+		route.open_entry(id)
 	end
 end)
 ui.effect(function()
-	local s = route.chat:get().session
+	local cur = route.chat:get()
+	local s = cur.session or cur.draft
 	if shared.selected:peek() ~= s then
 		shared.selected:set(s)
 	end
@@ -359,7 +364,7 @@ local groups = ui.computed(function(): Groups
 	local chats = locale.s("shell.sidebar.chats")
 	table.insert(out.list, { id = NO_PROJECT, name = chats, icon = "side-chat", sessions = {} })
 	local listed: { [string]: boolean } = {}
-	for _, list in { now.chats, now.archived or {} } do
+	for _, list in { now.chats, now.archived or {}, drafts.list:get() :: any } do
 		for _, c in list do
 			local id = loose_of(c.device, now.here)
 			if id ~= NO_PROJECT and not listed[id] and not (c.project and out.of[c.project]) then
@@ -444,6 +449,8 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	local dev = only_device()
 	local prof = only_profile()
 	local names = devices()
+	local term_counts = panel_state.terminal_counts:get()
+	local all_drafts = drafts.list:get()
 	local out: { ds.SidebarProject } = {}
 	local by: { [string]: ds.SidebarProject } = {}
 	local made: { [string]: ds.SidebarProject } = {}
@@ -474,6 +481,12 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	local listed: { [any]: boolean } = {}
 	for _, c in now.chats do
 		local group = if c.project then by[c.project] else nil
+		if group then
+			listed[group] = true
+		end
+	end
+	for _, d in all_drafts do
+		local group = if d.project then by[d.project] else nil
 		if group then
 			listed[group] = true
 		end
@@ -529,6 +542,7 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		end
 		local on_shelf = activity.shelf(c, status)
 		local rank = if act then activity.rank(c, on_shelf) else nil
+		local terminals = term_counts[`chat:{c.id}`]
 		table.insert(group.sessions, kept({
 			id = c.id,
 			title = c.title,
@@ -541,6 +555,33 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			device = names[c.device] or locale.s("shell.sidebar.unknown_device"),
 			branch = c.branch,
 			subagents = (c.running_subagents or 0) + (c.working_side_chats or 0),
+			terminals = if terminals and terminals > 0 then terminals else nil,
+		}) :: any)
+	end
+	local draft_fallback = locale.s("shell.sidebar.draft.title")
+	for _, d in all_drafts do
+		if just and not (just_group and d.project and by[d.project] == just_group) then
+			continue
+		end
+		local group = (d.project and by[d.project]) or made[loose_of(d.device, now.here)] or loose
+		if away[group] then
+			continue
+		end
+		if only and not only.statuses.idle then
+			continue
+		end
+		local terminals = term_counts[panel_state.draft_key(d.id)]
+		local dev_id = d.device or now.here
+		table.insert(group.sessions, kept({
+			id = d.id,
+			title = drafts.title_of(d, draft_fallback),
+			draft = true,
+			time = d.updated,
+			rank = if act then d.updated else nil,
+			created = d.created,
+			device = if dev_id then names[dev_id] or locale.s("shell.sidebar.unknown_device") else locale.s("shell.sidebar.unknown_device"),
+			branch = d.branch,
+			terminals = if terminals and terminals > 0 then terminals else nil,
 		}) :: any)
 	end
 	for _, g in all.list do
@@ -948,6 +989,8 @@ local delete_open = ui.state("shell_delete_open", false)
 local delete_of = ui.state("shell_delete_of", 1)
 local delete_subagents = ui.state("shell_delete_subagents", 0)
 local delete_sides = ui.state("shell_delete_sides", 0)
+local discarding_draft = ui.state("shell_discarding_draft", nil :: string?)
+local discard_draft_open = ui.state("shell_discard_draft_open", false)
 local sleep_custom = ui.state("shell_sleep_custom_ids", {} :: { string })
 local sleep_custom_at = ui.state("shell_sleep_custom_at", nil :: number?)
 local sleep_custom_open = ui.state("shell_sleep_custom_open", false)
@@ -1092,10 +1135,56 @@ fit.sidebar_width(function(): number
 end)
 
 function M.archive(id: string)
+	if drafts.is_draft(id) then
+		M.discard_draft(id)
+		return
+	end
 	if route.current:peek().session == id then
 		route.new_chat()
 	end
 	sessions.archive(id)
+end
+
+local function finish_discard_draft(id: string)
+	local pkey = panel_state.draft_key(id)
+	local panel: any = boundary.load("@app/screens/panel")
+	if panel and panel.close_all then
+		panel.close_all(pkey)
+	else
+		panel_state.clear(pkey)
+	end
+	local chat_shared: any = boundary.load("@app/screens/chat/shared")
+	if chat_shared and chat_shared.clear_draft then
+		chat_shared.clear_draft(id)
+	end
+	view.clear_panel(pkey)
+	fit.clear_panel(pkey)
+	local removed = drafts.remove(id)
+	if route.draft:peek() == id then
+		route.leave_draft(id, if removed then { project = removed.project, device = removed.device } else nil)
+	end
+end
+
+function M.discard_draft(id: string)
+	if not drafts.peek(id) then
+		return
+	end
+	local panel: any = boundary.load("@app/screens/panel")
+	if panel and panel.draft_busy then
+		panel.draft_busy(id, function(busy: boolean)
+			if not drafts.peek(id) then
+				return
+			end
+			if busy then
+				discarding_draft:set(id)
+				discard_draft_open:set(true)
+			else
+				finish_discard_draft(id)
+			end
+		end)
+		return
+	end
+	finish_discard_draft(id)
 end
 
 local function copy(text: string?, what: string)
@@ -1310,18 +1399,63 @@ local function ask_delete(ids: { string })
 end
 
 local function menu_of(wanted: { string }): { any }?
+	if #wanted == 1 and drafts.is_draft(wanted[1]) then
+		local d = drafts.peek(wanted[1])
+		if not d then
+			return nil
+		end
+		return {
+			{
+				label = locale.s("common.rename"),
+				icon = "pen",
+				on_select = function()
+					M.rename(d.id)
+				end,
+			},
+			{ separator = true },
+			{
+				label = locale.s("shell.sidebar.draft.discard"),
+				icon = "trash-bin-minimalistic",
+				danger = true,
+				on_select = function()
+					M.discard_draft(d.id)
+				end,
+			},
+		}
+	end
+	local draft_ids: { string } = {}
 	local ids: { string } = {}
 	local chats: { sessions.Chat } = {}
 	local busy = 0
 	for _, id in wanted do
-		local c = chat(id)
-		if c then
-			table.insert(ids, id)
-			table.insert(chats, c)
-			busy += if c.status == "working" or c.status == "waiting" then 1 else 0
+		if drafts.is_draft(id) then
+			if drafts.peek(id) then
+				table.insert(draft_ids, id)
+			end
+		else
+			local c = chat(id)
+			if c then
+				table.insert(ids, id)
+				table.insert(chats, c)
+				busy += if c.status == "working" or c.status == "waiting" then 1 else 0
+			end
 		end
 	end
 	if #ids == 0 then
+		if #draft_ids > 0 then
+			return {
+				{
+					label = locale.s("shell.sidebar.draft.discard"),
+					icon = "trash-bin-minimalistic",
+					danger = true,
+					on_select = function()
+						for _, id in draft_ids do
+							M.discard_draft(id)
+						end
+					end,
+				},
+			}
+		end
 		return nil
 	end
 	local one = if #ids == 1 then chats[1] else nil
@@ -1625,6 +1759,32 @@ local function sleep_dialog(): Node
 	}
 end
 
+local function discard_draft_dialog(): Node
+	local function says(): string
+		local id = discarding_draft:get()
+		local d = if id then drafts.get(id) else nil
+		local title = if d then drafts.title_of(d, locale.s("shell.sidebar.draft.title")) else locale.s("shell.sidebar.draft.title")
+		return locale.s("shell.sidebar.draft.discard_running_body", { title = title })
+	end
+	return ds.Dialog {
+		open = discard_draft_open,
+		title = ui.t("shell.sidebar.draft.discard_running_title") :: any,
+		tone = "danger",
+		size = "sm",
+		confirm = {
+			label = ui.t("shell.sidebar.draft.discard") :: any,
+			on_click = function()
+				local id = discarding_draft:peek()
+				discarding_draft:set(nil)
+				if id then
+					finish_discard_draft(id)
+				end
+			end,
+		},
+		ui.text { says, w_full = true, wrap = true, text_size = "$font.size.md", line_height = 20, color = "$text.secondary" },
+	}
+end
+
 local function rename_dialog(): Node
 	local function done()
 		local id = renaming:peek()
@@ -1632,7 +1792,11 @@ local function rename_dialog(): Node
 		renaming:set(nil)
 		rename_open:set(false)
 		if id and title ~= "" then
-			sessions.rename(id, string.sub(title, 1, 200))
+			if drafts.is_draft(id) then
+				drafts.rename(id, title)
+			else
+				sessions.rename(id, string.sub(title, 1, 200))
+			end
 		end
 	end
 	return ds.Dialog {
@@ -1690,6 +1854,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 			end
 		end,
 		on_archive = M.archive,
+		on_discard = M.discard_draft,
 		archived = shelf,
 		known = function(): { ds.SidebarProject }
 			return groups:get().list
@@ -1737,6 +1902,9 @@ M.Sidebar = ui.component(function(props: Props): Node
 				M.card:set(c)
 			end,
 		on_hover_session = function(id: string, over: boolean)
+			if drafts.is_draft(id) then
+				return
+			end
 			if over then
 				route.hover_prefetch(id)
 			else
@@ -1744,7 +1912,11 @@ M.Sidebar = ui.component(function(props: Props): Node
 			end
 		end,
 		on_rename = function(id: string, title: string)
-			sessions.rename(id, string.sub(title, 1, 200))
+			if drafts.is_draft(id) then
+				drafts.rename(id, title)
+			else
+				sessions.rename(id, string.sub(title, 1, 200))
+			end
 		end,
 	}
 	if props.island then
@@ -1778,6 +1950,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 	table.insert(holder, bar)
 	table.insert(holder, rename_dialog())
 	table.insert(holder, delete_dialog())
+	table.insert(holder, discard_draft_dialog())
 	table.insert(holder, sleep_dialog())
 	table.insert(holder, project_dialogs())
 	return ui.div(holder)
@@ -1803,6 +1976,15 @@ end
 function M.rename(id: string)
 	if table.find(M.order:peek(), id) then
 		renaming_row:set(id)
+		return
+	end
+	if drafts.is_draft(id) then
+		local d = drafts.peek(id)
+		if d then
+			new_title:set(drafts.title_of(d, locale.s("shell.sidebar.draft.title")))
+			renaming:set(id)
+			rename_open:set(true)
+		end
 		return
 	end
 	local c = chat(id)

@@ -2,16 +2,18 @@
 
 local sessions = require("@account/sessions")
 local look = require("@app/screens/shell/project_look")
+local drafts = require("@app/screens/shell/drafts")
 
 local M = {}
 
-export type Current = { name: string, project: string?, session: string?, page: string?, plugin: string? }
+export type Current = { name: string, project: string?, session: string?, page: string?, plugin: string?, draft: string? }
 export type Project = { id: string, device: string?, path: string?, name: string? }
 export type Session = { id: string, device: string?, cwd: string?, title: string?, project: string? }
 export type Choice = { value: string, label: string, hue: string?, seed: string?, src: string?, emoji: string?, project: string? }
 
 local ROUTES = {
 	home = "/",
+	draft = "/draft/:id",
 	session = "/session/:id",
 	settings = "/settings/:page",
 	plugin = "/plugin/:plugin/:page",
@@ -21,6 +23,10 @@ local router: any = nil
 local made = ui.state("shell_route_made", 0)
 
 local function parse(path: string): Route
+	local draft = string.match(path, "^/draft/([^/]+)$")
+	if draft then
+		return { name = "draft", params = { id = draft }, path = path }
+	end
 	local id = string.match(path, "^/session/([^/]+)$")
 	if id then
 		return { name = "session", params = { id = id }, path = path }
@@ -42,7 +48,7 @@ local function saved(): string?
 		return nil
 	end
 	local r = parse(p)
-	return if r.name == "settings" then nil else r.path
+	return if r.name == "settings" or r.name == "draft" then nil else r.path
 end
 local start = ui.state("shell_launch_start", saved() or "")
 local kept = ui.state("shell_route_path", if start:peek() ~= "" then start:peek() else "/")
@@ -210,6 +216,15 @@ local where = steady(function(): Current
 	if r.name == "session" then
 		local c = chat_of(r.params.id)
 		return { name = "session", session = r.params.id, project = if c then c.project else nil }
+	elseif r.name == "draft" then
+		local d = drafts.get(r.params.id)
+		if d then
+			local p = d.project
+			if p and sessions.state:get() == "ready" and not project_of(p) then
+				p = nil
+			end
+			return { name = "home", draft = d.id, project = p or "none" }
+		end
 	elseif r.name == "settings" then
 		return { name = "settings", page = r.params.page }
 	elseif r.name == "plugin" then
@@ -238,6 +253,11 @@ M.chat = steady(function(): Current
 	return held:get()
 end)
 
+M.draft = ui.computed(function(): string?
+	local c = M.chat:get()
+	return if c.name == "home" then c.draft else nil
+end)
+
 M.page = steady(function(): { plugin: string, id: string }?
 	local c = M.chat:get()
 	if c.name ~= "plugin" or not c.plugin or not c.page then
@@ -248,6 +268,8 @@ end)
 
 M.new_chat_project = ui.state("shell_new_chat_project", nil :: string?)
 M.new_chat_device = ui.state("shell_new_chat_device", nil :: string?)
+M.new_chat_checkout = ui.state("shell_new_chat_checkout", nil :: string?)
+M.new_chat_branch = ui.state("shell_new_chat_branch", nil :: string?)
 M.project = steady(function(): Project?
 	local c = M.chat:get()
 	local p = project_of(if c.name == "home" then (M.new_chat_project:get() or c.project) else c.project)
@@ -278,7 +300,11 @@ M.device = steady(function(): string?
 end)
 
 M.needs_project = ui.computed(function(): boolean
-	return sessions.state:get() == "ready" and #sessions.projects:get() == 0 and M.chat:get().name == "home" and chosen:get() ~= "none"
+	return sessions.state:get() == "ready"
+		and #sessions.projects:get() == 0
+		and M.chat:get().name == "home"
+		and M.chat:get().draft == nil
+		and chosen:get() ~= "none"
 end)
 
 M.hue = look.hue
@@ -342,19 +368,62 @@ function M.cancel_hover_prefetch(id: string?)
 	end
 end
 
-function M.open_session(id: string)
+function M.open_session(id: string, replace: boolean?)
 	local r = at()
 	if r.name == "session" and r.params.id == id then
 		return
 	end
 	local opening = M.opening
 	if not opening then
-		go("session", { id = id })
+		go("session", { id = id }, replace)
 		return
 	end
 	ui.batch(function()
 		opening(id)
-		go("session", { id = id })
+		go("session", { id = id }, replace)
+	end)
+end
+
+function M.open_draft(id: string, replace: boolean?)
+	local d = drafts.peek(id)
+	if not d then
+		return
+	end
+	local r = at()
+	if r.name == "draft" and r.params.id == id then
+		return
+	end
+	ui.batch(function()
+		M.new_chat_project:set(d.project or "none")
+		M.new_chat_device:set(d.device)
+		M.new_chat_checkout:set(d.checkout)
+		M.new_chat_branch:set(d.branch)
+		go("draft", { id = id }, replace)
+	end)
+end
+
+function M.open_entry(id: string)
+	if drafts.is_draft(id) then
+		M.open_draft(id)
+	else
+		M.open_session(id)
+	end
+end
+
+function M.leave_draft(id: string, preserve: { project: string?, device: string? }?)
+	local r = at()
+	if r.name ~= "draft" or r.params.id ~= id then
+		return
+	end
+	ui.batch(function()
+		if preserve then
+			chosen:set(preserve.project or "none")
+			M.project_pick:set({ project = preserve.project or "none" })
+			if preserve.device then
+				M.device_pick:set({ device = preserve.device })
+			end
+		end
+		go("home", nil, true)
 	end)
 end
 
@@ -424,7 +493,7 @@ ui.effect(function()
 end)
 ui.effect(function()
 	local r = here()
-	if not M.launched:get() or r.name == "settings" then
+	if not M.launched:get() or r.name == "settings" or r.name == "draft" then
 		return
 	end
 	if last:peek() ~= r.path then
@@ -603,6 +672,8 @@ function M.leave_settings()
 	local c = M.chat:peek()
 	if c.name == "session" and c.session then
 		go("session", { id = c.session })
+	elseif c.name == "home" and c.draft and drafts.peek(c.draft) then
+		go("draft", { id = c.draft })
 	else
 		go("home")
 	end

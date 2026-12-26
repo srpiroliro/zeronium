@@ -45,6 +45,8 @@ export type Session = {
 	device: string?,
 	branch: string?,
 	subagents: number?,
+	terminals: number?,
+	draft: boolean?,
 	pr: PullRequest?,
 	created: (number | string)?,
 	shelf: string?,
@@ -101,6 +103,7 @@ export type Props = {
 	pages: State<{ any }>?,
 	on_page: ((page: any) -> ())?,
 	on_archive: ((id: string) -> ())?,
+	on_discard: ((id: string) -> ())?,
 	activity: State<boolean>?,
 	on_activity_settings: (() -> ())?,
 	on_user: (() -> ())?,
@@ -210,6 +213,7 @@ local line = SessionRow.line
 local label = SessionRow.label
 local hint = SessionRow.hint
 local pr_badge = SessionRow.pr_badge
+local terminals_badge = SessionRow.terminals
 local subagents_pill = SessionRow.subagents
 local gutter = SessionRow.gutter
 
@@ -1342,6 +1346,9 @@ return ui.component(function(props: Props): Node
 				line(
 					title,
 					if s.pr then ui.show(details.pr, pr_badge(s.pr)) else nil,
+					terminals_badge(function(): number
+						return cur().terminals or 0
+					end),
 					subagents_pill(function(): number
 						return cur().subagents or 0
 					end),
@@ -1351,22 +1358,34 @@ return ui.component(function(props: Props): Node
 						jump = jump,
 						action = ui.show(
 							function(): boolean
-								return on_shelf:get()
+								return cur().draft == true
 							end,
 							function(): Node
-								return corner("ds.sidebar.unarchive", "inbox", function()
-									if props.on_unarchive then
-										props.on_unarchive(s.id)
+								return corner("ds.sidebar.discard_draft", "close", function()
+									if props.on_discard then
+										props.on_discard(s.id)
 									end
 								end)
 							end,
-							function(): Node
-								return corner("ds.sidebar.archive", "archive-minimalistic", function()
-									if props.on_archive then
-										props.on_archive(s.id)
-									end
-								end)
-							end
+							ui.show(
+								function(): boolean
+									return on_shelf:get()
+								end,
+								function(): Node
+									return corner("ds.sidebar.unarchive", "inbox", function()
+										if props.on_unarchive then
+											props.on_unarchive(s.id)
+										end
+									end)
+								end,
+								function(): Node
+									return corner("ds.sidebar.archive", "archive-minimalistic", function()
+										if props.on_archive then
+											props.on_archive(s.id)
+										end
+									end)
+								end
+							)
 						),
 					}
 				),
@@ -1452,7 +1471,7 @@ return ui.component(function(props: Props): Node
 				dnd.grab_dy = e.local_y
 			end,
 			on_drag = function(): any
-				if on_shelf:peek() then
+				if on_shelf:peek() or cur().draft then
 					return nil
 				end
 				local from = if list_now then list_now() else list :: string
@@ -2676,7 +2695,7 @@ return ui.component(function(props: Props): Node
 				local within: { [string]: boolean } = {}
 				local past = 0
 				for i, sess in all do
-					if i <= GROUP_FIRST or sess.id == open_id or peeks(sess) then
+					if i <= GROUP_FIRST or sess.id == open_id or (sess.terminals or 0) > 0 or peeks(sess) then
 						within[sess.id] = true
 					else
 						past += 1

@@ -10,6 +10,10 @@ local prefs = require("@app/screens/settings/prefs")
 local store = require("@app/screens/chat/store")
 local lanes = require("@app/screens/chat/lanes")
 local route = require("@app/screens/shell/route")
+local drafts = require("@app/screens/shell/drafts")
+local shell_view = require("@app/screens/shell/view")
+local shell_fit = require("@app/screens/shell/fit")
+local panel_state = require("@app/screens/panel/state")
 local art = require("@app/screens/shell/art")
 local shared = require("@app/screens/chat/shared")
 local sessions = require("@account/sessions")
@@ -101,6 +105,10 @@ local function Composer(): Node
 		local now = route.current:get()
 		return if now.name == "session" then now.session else nil
 	end)
+	local draft_id = ui.computed(function(): string?
+		local now = route.current:get()
+		return if now.name == "home" then now.draft else nil
+	end)
 	local function new_chat(): boolean
 		return session_id:get() == nil
 	end
@@ -139,10 +147,12 @@ local function Composer(): Node
 	local was = ui.state("chat_composer_was", "?" :: string?)
 	ui.effect(function()
 		local id = session_id:get()
+		local did = draft_id:get()
+		local slot = if id then `session:{id}` elseif did then `draft:{did}` else "home"
 		local s = open()
 		ui.batch(function()
 			if id == nil then
-				if was:peek() ~= nil then
+				if was:peek() ~= slot then
 					local d = defaults:peek()
 					for _, k in FIELDS do
 						local v = (d :: any)[k]
@@ -153,11 +163,21 @@ local function Composer(): Node
 							locals[k]:set(v)
 						end
 					end
-					checkout:set(d.checkout)
-					branch:set(d.branch)
-					device:set(route.take_device() or d.device)
-					local asked = route.take_project()
-					project:set(if asked then asked.project elseif d.project ~= nil then d.project else route.current:peek().project)
+					if did then
+						local entry = drafts.peek(did)
+						if entry then
+							checkout:set(entry.checkout or d.checkout)
+							branch:set(entry.branch)
+							device:set(entry.device or d.device)
+							project:set(entry.project or Where.NO_PROJECT)
+						end
+					else
+						checkout:set(d.checkout)
+						branch:set(d.branch)
+						device:set(route.take_device() or d.device)
+						local asked = route.take_project()
+						project:set(if asked then asked.project elseif d.project ~= nil then d.project else route.current:peek().project)
+					end
 				end
 			elseif s then
 				local all_picks = shared.picks:peek()
@@ -202,8 +222,8 @@ local function Composer(): Node
 				end
 			end
 		end)
-		if was:peek() ~= id then
-			was:set(id)
+		if was:peek() ~= slot then
+			was:set(slot)
 		end
 	end)
 	local plugin_default = ui.shared("plugins.new_chat_model", nil :: any)
@@ -232,7 +252,7 @@ local function Composer(): Node
 	end)
 	ui.effect(function()
 		local pick = route.project_pick:get()
-		if pick == nil or session_id:peek() ~= nil or was:peek() ~= nil then
+		if pick == nil or session_id:peek() ~= nil or draft_id:peek() ~= nil or was:peek() ~= "home" then
 			return
 		end
 		local asked = route.take_project()
@@ -242,7 +262,7 @@ local function Composer(): Node
 	end)
 	ui.effect(function()
 		local pick = route.device_pick:get()
-		if pick == nil or session_id:peek() ~= nil or was:peek() ~= nil then
+		if pick == nil or session_id:peek() ~= nil or draft_id:peek() ~= nil or was:peek() ~= "home" then
 			return
 		end
 		local d = route.take_device()
@@ -269,7 +289,18 @@ local function Composer(): Node
 		}
 		local id = session_id:peek()
 		if id == nil then
-			if was:peek() ~= nil then
+			local did = draft_id:peek()
+			local expect_slot = if did then `draft:{did}` else "home"
+			if was:peek() ~= expect_slot then
+				return
+			end
+			if did then
+				drafts.update(did, {
+					project = where.project or false,
+					device = where.device or false,
+					checkout = where.checkout or false,
+					branch = where.branch or false,
+				})
 				return
 			end
 			local d = table.clone(defaults:peek()) :: any
@@ -460,6 +491,30 @@ local function Composer(): Node
 			end
 		end
 	end)
+	ui.effect(function()
+		if new_chat() then
+			local co = checkout:get()
+			if route.new_chat_checkout:peek() ~= co then
+				route.new_chat_checkout:set(co)
+			end
+		end
+	end)
+	ui.effect(function()
+		if new_chat() then
+			local br = branch:get()
+			if route.new_chat_branch:peek() ~= br then
+				route.new_chat_branch:set(br)
+			end
+		end
+	end)
+	ui.effect(function()
+		local did = draft_id:get()
+		if not did or shared.owner() ~= did then
+			return
+		end
+		local preview = drafts.preview_of(shared.text:get())
+		drafts.update(did, { preview = preview or false })
+	end)
 
 	local running = ui.computed(function(): boolean
 		local s = open()
@@ -508,7 +563,7 @@ local function Composer(): Node
 	end)
 	local notice_for = ui.state("chat_notice_for", "?")
 	ui.effect(function()
-		local id = session_id:get() or ""
+		local id = session_id:get() or draft_id:get() or ""
 		if notice_for:peek() ~= id then
 			notice_for:set(id)
 			own_notice:set(nil)
@@ -633,7 +688,7 @@ local function Composer(): Node
 	}
 	local end_edit = edits.finish
 	ui.effect(function()
-		local key = session_id:get() or ""
+		local key = session_id:get() or draft_id:get() or ""
 		if shared.showing() == key then
 			return
 		end
@@ -649,7 +704,7 @@ local function Composer(): Node
 		local pane = route.chat:get().session
 		local chat = now.name == "session" or now.name == "home"
 		local project = if now.name == "home" then now.project or "" else ""
-		local at = `{now.name}|{now.session or ""}|{project}|{pane or ""}`
+		local at = `{now.name}|{now.session or ""}|{now.draft or ""}|{project}|{pane or ""}`
 		if arrived:peek() == at then
 			return
 		end
@@ -792,11 +847,19 @@ local function Composer(): Node
 			return
 		end
 		local plan = where.plan()
+		local from_draft = draft_id:peek()
 		local failed = function(why: string?)
 			own_notice:set { tone = "danger", text = why, key = if why then nil else "chat.composer.didnt_start", dismissable = true }
-			if shared.text:peek() == "" then
-				ComposerAtoms.apply(shared.text, shared.atoms, if #raw_atoms > 0 then raw_draft else text_out, raw_atoms)
+			local back = from_draft or ""
+			if shared.showing() == back then
+				if shared.text:peek() == "" then
+					ComposerAtoms.apply(shared.text, shared.atoms, if #raw_atoms > 0 then raw_draft else text_out, raw_atoms)
+				end
+			elseif shared.peek_text_of(back) == "" then
+				shared.set_draft_of(back, "text", if #raw_atoms > 0 then raw_draft else text_out)
+				shared.set_draft_of(back, "atoms", raw_atoms)
 			end
+			shared.restore_cargo_of(back, carried)
 		end
 		own_notice:set { key = "chat.composer.starting", spinner = true }
 		req.project = plan.project
@@ -820,6 +883,8 @@ local function Composer(): Node
 					failed()
 					return
 				end
+				local draft_entry = if from_draft then drafts.peek(from_draft) else nil
+				local replace_draft = from_draft ~= nil and route.draft:peek() == from_draft
 				req.session = id
 				req.fresh = true
 				req.message_id = store.new_id()
@@ -827,9 +892,21 @@ local function Composer(): Node
 				req.cwd = plan.cwd
 				req.worktree = plan.worktree
 				own_notice:set(nil)
-				store.open(id)
-				slide_to = id
-				route.open_session(id)
+				ui.batch(function()
+					if from_draft then
+						local from_panel = panel_state.draft_key(from_draft)
+						panel_state.migrate(from_panel, `chat:{id}`)
+						shell_view.migrate_panel(from_panel, id)
+						shell_fit.migrate_panel(from_panel, id)
+						if draft_entry and type(draft_entry.title) == "string" and draft_entry.title ~= "" then
+							sessions.rename(id, draft_entry.title)
+						end
+						drafts.remove(from_draft)
+					end
+					store.open(id)
+					slide_to = id
+					route.open_session(id, replace_draft)
+				end)
 				store.send(req):after(function() end, function(_e: any)
 					-- The new chat is open now: give the draft back there, as a send in an
 					-- existing chat does, so the words are never only in a failed row. The notice is
@@ -1202,7 +1279,7 @@ local function Composer(): Node
 			mention_empty = completions.empty,
 			mention_sections = completions.sections,
 			draft_key = function(): any
-				return session_id:get() or ""
+				return session_id:get() or draft_id:get() or ""
 			end,
 		}
 	end

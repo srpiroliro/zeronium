@@ -26,12 +26,30 @@ do
 		shell_view = found
 	end
 end
+local shell_fit: any = nil
+do
+	local ok, found = pcall(function()
+		return (require :: any)("@app/screens/shell/fit")
+	end)
+	if ok then
+		shell_fit = found
+	end
+end
+local drafts: any = nil
+do
+	local ok, found = pcall(function()
+		return (require :: any)("@app/screens/shell/drafts")
+	end)
+	if ok then
+		drafts = found
+	end
+end
 
 type TerminalModule = {
 	title: (tab: state.Tab) -> string?,
 	closing: (tab: state.Tab, done: (busy: boolean) -> ()) -> (),
 	close: (tab: state.Tab) -> (),
-	Terminal: (props: { key: string, tab: string, project: any?, session: any? }) -> Node,
+	Terminal: (props: { key: string, tab: string, project: any?, session: any?, device: any? }) -> Node,
 }
 local Terminal: TerminalModule? = nil
 do
@@ -153,26 +171,139 @@ function M.press_moved()
 end
 
 local no_project_panel = false
+local draft_wired = false
 
-local function route_key(): string?
+local function shell_route(): any?
 	local ok, route = pcall(function(): any
 		return (require :: any)("@app/screens/shell/route")
 	end)
-	if not ok or not route then
+	return if ok then route else nil
+end
+
+local function route_key(): string?
+	local route = shell_route()
+	if not route then
 		return nil
 	end
-	local session = if route.session then route.session:peek() else nil
+	local chat = if route.chat then route.chat:peek() else nil
+	local session = (if route.session then route.session:peek() else nil) or (if chat and chat.name == "session" then chat.session else nil)
 	local project = if route.project then route.project:peek() else nil
 	local page = if route.page then route.page:peek() else nil
-	local k = state.key(session, project, page)
+	local draft = if route.draft then route.draft:peek() else nil
+	local k = state.key(session, project, page, draft)
 	if k or not no_project_panel then
 		return k
 	end
-	if not route.chat or route.chat:peek().name ~= "home" then
+	if not chat or chat.name ~= "home" then
 		return nil
 	end
 	local device = if route.new_chat_device then route.new_chat_device:peek() else nil
 	return state.no_project_key(device, sessions.here:peek())
+end
+
+local function promote_new_chat(from_key: string?): string?
+	if not draft_wired or not drafts then
+		return nil
+	end
+	local route = shell_route()
+	if not route or not route.chat then
+		return nil
+	end
+	local c = route.chat:peek()
+	if c.name ~= "home" or c.draft ~= nil then
+		return nil
+	end
+	local p = if route.project then route.project:peek() else nil
+	local proj_id = if p then p.id else nil
+	local dev_id = if p then p.device else ((if route.new_chat_device then route.new_chat_device:peek() else nil) or sessions.here:peek())
+	local branch = if route.new_chat_branch then route.new_chat_branch:peek() else nil
+	local checkout = if route.new_chat_checkout then route.new_chat_checkout:peek() else nil
+	local ok_sh, chat_shared = pcall(function(): any
+		return (require :: any)("@app/screens/chat/shared")
+	end)
+	local preview = if ok_sh and chat_shared and chat_shared.peek_text_of then chat_shared.peek_text_of("") else nil
+	local d = drafts.create({
+		project = proj_id,
+		device = dev_id,
+		branch = branch,
+		checkout = checkout,
+		preview = preview,
+	})
+	local dst = state.draft_key(d.id)
+	if from_key and from_key ~= dst then
+		state.migrate(from_key, dst)
+	end
+	if ok_sh and chat_shared and chat_shared.move_draft then
+		chat_shared.move_draft("", d.id)
+	end
+	if shell_view and shell_view.set_files_for then
+		shell_view.set_files_for(dst, true)
+		shell_view.clear_panel("home")
+	end
+	if shell_fit and shell_fit.migrate_panel then
+		shell_fit.migrate_panel("home", dst)
+	end
+	if route.keep_keys then
+		route.keep_keys()
+	end
+	route.open_draft(d.id, true)
+	if shell_fit and shell_fit.record then
+		shell_fit.record("right")
+	end
+	return dst
+end
+
+local function dispose_tab(tab: Tab)
+	if tab.kind == "terminal" and Terminal and Terminal.close then
+		Terminal.close(tab)
+	elseif tab.kind == "browser" and Browser then
+		Browser.close(tab)
+	elseif (tab.kind == "side_chat" or tab.kind == "subagent") and lanes_card then
+		lanes_card.watch(tab.id, nil)
+	elseif tab.kind == "files" then
+		Files.close_tab(tab.id)
+	end
+end
+
+function M.close_all(key: string)
+	local list = table.clone(state.of(key).tabs)
+	state.clear(key)
+	for _, tab in list do
+		dispose_tab(tab)
+	end
+end
+
+function M.draft_busy(draft_id: string, done: (boolean) -> ())
+	local k = state.draft_key(draft_id)
+	local terms: { Tab } = {}
+	for _, t in state.of(k).tabs do
+		if t.kind == "terminal" then
+			table.insert(terms, t)
+		end
+	end
+	if #terms == 0 or not Terminal or not Terminal.closing then
+		done(false)
+		return
+	end
+	local left = #terms
+	local finished = false
+	for _, t in terms do
+		Terminal.closing(t, function(busy: boolean)
+			if finished then
+				return
+			end
+			if busy then
+				finished = true
+				done(true)
+				return
+			end
+			left -= 1
+			if left == 0 then
+				finished = true
+				done(false)
+			end
+		end)
+	end
 end
 
 local function panel_open(): boolean
@@ -191,6 +322,13 @@ local function toggle_kind(kind: state.Kind): boolean
 	local k = route_key() or (if shown_key then shown_key() else nil)
 	if not k then
 		return false
+	end
+	if kind == "terminal" then
+		local promoted = promote_new_chat(k)
+		if promoted then
+			state.open(promoted, "terminal")
+			return true
+		end
 	end
 	local s = state.of(k)
 	local active = if s.active then state.find(k, s.active) else nil
@@ -235,6 +373,11 @@ function M.show_terminal(): boolean
 	local k = route_key() or (if shown_key then shown_key() else nil)
 	if not k then
 		return false
+	end
+	local promoted = promote_new_chat(k)
+	if promoted then
+		state.open(promoted, "terminal")
+		return true
 	end
 	state.open(k, "terminal")
 	set_panel(true)
@@ -524,20 +667,34 @@ local function title_of(tab: Tab): (string, boolean)
 	return ui.t("panel.tab.terminal", { n = tab.n or 1 }):get(), false
 end
 
-export type Props = { project: any?, session: any?, page: any?, device: any?, visible: (() -> boolean)?, on_last_closed: (() -> ())?, content: { [any]: any }?, [any]: any }
+export type Props = { project: any?, session: any?, page: any?, device: any?, draft: any?, visible: (() -> boolean)?, on_last_closed: (() -> ())?, content: { [any]: any }?, [any]: any }
 
 
 M.Panel = ui.component(function(props: Props): Node
-	local project, session, page, device = props.project, props.session, props.page, props.device
+	local project, session, page, device, draft = props.project, props.session, props.page, props.device, props.draft
+	local wired_route: any = nil
 	if project == nil and session == nil then
 		local route = require("@app/screens/shell/route") :: any
-		project, session, page, device = route.project, route.session, route.page, route.new_chat_device
+		wired_route = route
+		project, session, page, device, draft = route.project, route.session, route.page, route.new_chat_device, route.draft
+	elseif draft ~= nil then
+		wired_route = shell_route()
 	end
 	if props.no_project then
 		no_project_panel = true
 	end
+	if draft ~= nil then
+		draft_wired = true
+	end
 	local key = ui.computed(function(): string?
-		local k = state.key(read(session), read(project), read(page))
+		local s = read(session)
+		if s == nil and wired_route and wired_route.chat then
+			local c = wired_route.chat:get()
+			if c.name == "session" and c.session then
+				s = c.session
+			end
+		end
+		local k = state.key(s, read(project), read(page), read(draft))
 		if k or not props.no_project then
 			return k
 		end
@@ -570,23 +727,56 @@ M.Panel = ui.component(function(props: Props): Node
 		end
 	end)
 	local function let_go(tab: Tab)
-		if tab.kind == "terminal" and Terminal and Terminal.close then
-			Terminal.close(tab)
-		elseif tab.kind == "browser" and Browser then
-			Browser.close(tab)
-		elseif (tab.kind == "side_chat" or tab.kind == "subagent") and lanes_card then
-			lanes_card.watch(tab.id, nil)
-		elseif tab.kind == "files" then
-			Files.close_tab(tab.id)
-		end
+		dispose_tab(tab)
 	end
 	local function close_now(k: string, id: string)
 		local tab = state.find(k, id)
 		state.close(k, id)
-		local close_with_last = require("@app/screens/settings/prefs").close_panel_with_last_tab:peek() == true
 		if not tab then
 			return
 		end
+		local draft_id = state.draft_id(k)
+		if draft_id and drafts and state.peek_terminal_count(k) == 0 then
+			local d = drafts.peek(draft_id)
+			local tabs_left = #state.of(k).tabs > 0
+			let_go(tab)
+			local route_mod = shell_route()
+			local viewing = route_mod ~= nil and route_mod.draft ~= nil and route_mod.draft:peek() == draft_id
+			if tabs_left and d then
+				local back_key = if d.project then `project:{d.project}` else state.no_project_key(d.device, sessions.here:peek())
+				state.migrate(k, back_key)
+				if viewing and shell_view and shell_view.set_files_for then
+					shell_view.set_files_for("home", true)
+				end
+			else
+				state.clear(k)
+				if viewing and shell_view and shell_view.set_files_for then
+					shell_view.set_files_for("home", false)
+				end
+			end
+			local sh_ok, chat_shared = pcall(function(): any
+				return (require :: any)("@app/screens/chat/shared")
+			end)
+			if sh_ok and chat_shared then
+				if viewing and chat_shared.move_draft then
+					chat_shared.move_draft(draft_id, "")
+				elseif not viewing and chat_shared.clear_draft then
+					chat_shared.clear_draft(draft_id)
+				end
+			end
+			if shell_view and shell_view.clear_panel then
+				shell_view.clear_panel(k)
+			end
+			if shell_fit and shell_fit.clear_panel then
+				shell_fit.clear_panel(k)
+			end
+			drafts.remove(draft_id)
+			if viewing and route_mod and route_mod.leave_draft then
+				route_mod.leave_draft(draft_id, if d then { project = d.project, device = d.device } else nil)
+			end
+			return
+		end
+		local close_with_last = require("@app/screens/settings/prefs").close_panel_with_last_tab:peek() == true
 		if close_with_last and #state.of(k).tabs == 0 then
 			local shell_files = if shell_view then shell_view.files else nil
 			local was_open = shell_files ~= nil and shell_files:peek() == true
@@ -1098,9 +1288,17 @@ M.Panel = ui.component(function(props: Props): Node
 
 	local function open_kind(kind: state.Kind)
 		local k = key:peek()
-		if k then
-			state.open(k, kind)
+		if not k then
+			return
 		end
+		if kind == "terminal" then
+			local promoted = promote_new_chat(k)
+			if promoted then
+				state.open(promoted, "terminal")
+				return
+			end
+		end
+		state.open(k, kind)
 	end
 	local function empty_page(k: string, visible: () -> boolean): Node
 		if not Home then
@@ -1213,7 +1411,7 @@ M.Panel = ui.component(function(props: Props): Node
 			}
 		end
 		if Terminal then
-			return Terminal.Terminal { key = k, tab = tab.id, project = project, session = session }
+			return Terminal.Terminal { key = k, tab = tab.id, project = project, session = session, device = device }
 		end
 		return ds.EmptyState {
 			icon = "terminal",
@@ -1343,7 +1541,7 @@ M.Panel = ui.component(function(props: Props): Node
 
 	local box: { [any]: any } = {}
 	for k, v in props do
-		if k ~= "project" and k ~= "session" and k ~= "page" and k ~= "device" and k ~= "no_project" and k ~= "visible" and k ~= "on_last_closed" and k ~= "children" and k ~= "content" then
+		if k ~= "project" and k ~= "session" and k ~= "page" and k ~= "device" and k ~= "draft" and k ~= "no_project" and k ~= "visible" and k ~= "on_last_closed" and k ~= "children" and k ~= "content" then
 			box[k] = v
 		end
 	end
