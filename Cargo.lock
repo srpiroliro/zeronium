@@ -7317,7 +7317,7 @@ dependencies = [
 
 [[package]]
 name = "zatex"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "tiny-skia",
  "ttf-parser",
@@ -7372,7 +7372,7 @@ checksum = "e13c156562582aa81c60cb29407084cdb54c4164760106ab78e6c5b0858cf64e"
 
 [[package]]
 name = "zeronium"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "anyhow",
  "chrono",
@@ -7401,7 +7401,7 @@ dependencies = [
 
 [[package]]
 name = "zeronium-app-update"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "anyhow",
  "futures",
@@ -7418,7 +7418,7 @@ dependencies = [
 
 [[package]]
 name = "zeronium-audio"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "base64 0.22.1",
  "cpal 0.18.2",
@@ -7430,7 +7430,7 @@ dependencies = [
 
 [[package]]
 name = "zeronium-cli"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "anyhow",
  "clap",
@@ -7444,7 +7444,7 @@ dependencies = [
 
 [[package]]
 name = "zeronium-client"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7472,7 +7472,7 @@ dependencies = [
 
 [[package]]
 name = "zeronium-doc"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "chrono",
  "loro",
@@ -7487,7 +7487,7 @@ dependencies = [
 
 [[package]]
 name = "zeronium-engine"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -7550,7 +7550,7 @@ dependencies = [
 
 [[package]]
 name = "zeronium-harness"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7586,7 +7586,7 @@ dependencies = [
 
 [[package]]
 name = "zeronium-launch"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "libc",
  "serde",
@@ -7598,14 +7598,14 @@ dependencies = [
 
 [[package]]
 name = "zeronium-markdown"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "pulldown-cmark",
 ]
 
 [[package]]
 name = "zeronium-mcp"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7632,7 +7632,7 @@ dependencies = [
 
 [[package]]
 name = "zeronium-mobile"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "async-trait",
  "serde",
@@ -7659,14 +7659,14 @@ dependencies = [
 
 [[package]]
 name = "zeronium-mobile-bindgen"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "uniffi",
 ]
 
 [[package]]
 name = "zeronium-notify"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "objc",
  "sha2",
@@ -7675,11 +7675,11 @@ dependencies = [
 
 [[package]]
 name = "zeronium-orb"
-version = "0.3.33"
+version = "0.3.34"
 
 [[package]]
 name = "zeronium-peer"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -7713,7 +7713,7 @@ dependencies = [
 
 [[package]]
 name = "zeronium-plugin-guard"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -7721,7 +7721,7 @@ dependencies = [
 
 [[package]]
 name = "zeronium-preview"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7750,11 +7750,11 @@ dependencies = [
 
 [[package]]
 name = "zeronium-preview-label"
-version = "0.3.33"
+version = "0.3.34"
 
 [[package]]
 name = "zeronium-proto"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "chrono",
  "pulldown-cmark",
@@ -7765,7 +7765,7 @@ dependencies = [
 
 [[package]]
 name = "zeronium-rpc"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7786,7 +7786,7 @@ dependencies = [
 
 [[package]]
 name = "zeronium-sync"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "block2",
  "chrono",
@@ -7804,7 +7804,7 @@ dependencies = [
 
 [[package]]
 name = "zeronium-syntax"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "thiserror 2.0.20",
  "tree-sitter",
@@ -7839,14 +7839,14 @@ dependencies = [
 
 [[package]]
 name = "zeronium-term"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "alacritty_terminal",
 ]
 
 [[package]]
 name = "zeronium-term-link"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7863,7 +7863,7 @@ dependencies = [
 
 [[package]]
 name = "zeronium-text"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "core-foundation 0.10.1",
  "core-graphics",
@@ -7880,7 +7880,7 @@ dependencies = [
 
 [[package]]
 name = "zeronium-theme"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "anyhow",
  "clap",
@@ -7895,11 +7895,11 @@ dependencies = [
 
 [[package]]
 name = "zeronium-veil"
-version = "0.3.33"
+version = "0.3.34"
 
 [[package]]
 name = "zeronium-visual"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "base64 0.22.1",
  "gltf",
@@ -7911,7 +7911,7 @@ dependencies = [
 
 [[package]]
 name = "zeronium-visual-gpu"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "image",
  "pollster",
@@ -7922,7 +7922,7 @@ dependencies = [
 
 [[package]]
 name = "zeronium-voice"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "anyhow",
  "cpal 0.17.3",
@@ -7940,7 +7940,7 @@ dependencies = [
 
 [[package]]
 name = "zeronium-voice-media"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "async-trait",
  "semver",
@@ -7955,7 +7955,7 @@ dependencies = [
 
 [[package]]
 name = "zeronium-voice-session"
-version = "0.3.33"
+version = "0.3.34"
 dependencies = [
  "async-trait",
  "futures",
