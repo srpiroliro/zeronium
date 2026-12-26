@@ -17,6 +17,8 @@ local control = require("@ds/control")
 local locale = require("@ds/locale")
 local ds_session_row = require("@ds/session_row")
 local activity = require("@app/screens/shell/activity")
+local drafts = require("@app/screens/chat/drafts")
+local chat_shared = require("@app/screens/chat/shared")
 
 export type Props = {
 	collapsed: State<boolean>,
@@ -145,12 +147,21 @@ ui.effect(function()
 		made = true
 		return
 	end
-	if id and id ~= route.chat:peek().session then
+	if not id then
+		return
+	end
+	local cur = route.chat:peek()
+	if drafts.is_draft(id) then
+		if id ~= cur.draft then
+			route.open_draft(id)
+		end
+	elseif id ~= cur.session then
 		route.open_session(id)
 	end
 end)
 ui.effect(function()
-	local s = route.chat:get().session
+	local c = route.chat:get()
+	local s = c.session or c.draft
 	if shared.selected:peek() ~= s then
 		shared.selected:set(s)
 	end
@@ -368,6 +379,13 @@ local groups = ui.computed(function(): Groups
 			end
 		end
 	end
+	for _, d in drafts.list() do
+		local id = loose_of(d.device, now.here)
+		if id ~= NO_PROJECT and not listed[id] and not (d.project and out.of[d.project]) then
+			listed[id] = true
+			table.insert(out.list, { id = id, name = chats, device = elsewhere(d.device), icon = "side-chat", sessions = {} })
+		end
+	end
 	return out
 end)
 
@@ -471,9 +489,16 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	end
 	local loose = made[NO_PROJECT]
 	local just_group = if just then by[just] else nil
+	local all_drafts = drafts.list()
 	local listed: { [any]: boolean } = {}
 	for _, c in now.chats do
 		local group = if c.project then by[c.project] else nil
+		if group then
+			listed[group] = true
+		end
+	end
+	for _, d in all_drafts do
+		local group = if d.project then by[d.project] else nil
 		if group then
 			listed[group] = true
 		end
@@ -512,6 +537,29 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		end
 	end
 	local act = activity.on:get()
+	for _, d in all_drafts do
+		if just and not (just_group and d.project and by[d.project] == just_group) then
+			continue
+		end
+		local group = (d.project and by[d.project]) or made[loose_of(d.device, now.here)] or loose
+		if away[group] then
+			continue
+		end
+		if only and not only.statuses["idle"] then
+			continue
+		end
+		local dev_id = d.device or now.here
+		table.insert(group.sessions, kept({
+			id = d.id,
+			title = drafts.preview(d),
+			draft = true,
+			time = d.updated,
+			rank = if act then 1e12 + (d.updated or 0) else nil,
+			created = d.created,
+			device = (if dev_id then names[dev_id] else nil) or locale.s("shell.sidebar.unknown_device"),
+			branch = d.branch,
+		}) :: any)
+	end
 	for _, c in now.chats do
 		if just and not (just_group and c.project and by[c.project] == just_group) then
 			continue
@@ -1098,6 +1146,31 @@ function M.archive(id: string)
 	sessions.archive(id)
 end
 
+function M.discard_draft(id: string)
+	local was_open = route.current:peek().draft == id
+	local removed = drafts.remove(id)
+	chat_shared.drop_draft(id)
+	if was_open then
+		ui.batch(function()
+			chat_shared.clear_current()
+			route.replace_home()
+		end)
+	end
+	if removed then
+		ds.toast.show {
+			title = locale.s("shell.sidebar.draft_discarded"),
+			tone = "neutral",
+			action = {
+				label = locale.s("common.undo"),
+				run = function()
+					drafts.restore(removed)
+					route.open_draft(removed.id)
+				end,
+			},
+		}
+	end
+end
+
 local function copy(text: string?, what: string)
 	if text then
 		ui.clipboard.write(text)
@@ -1310,6 +1383,31 @@ local function ask_delete(ids: { string })
 end
 
 local function menu_of(wanted: { string }): { any }?
+	if #wanted == 1 and drafts.is_draft(wanted[1]) then
+		local d = drafts.peek(wanted[1])
+		if not d then
+			return nil
+		end
+		local entries: { any } = {}
+		if type(d.text) == "string" and string.find(d.text, "%S") ~= nil then
+			table.insert(entries, {
+				label = locale.s("shell.sidebar.menu.copy_message"),
+				icon = "copy",
+				on_select = function()
+					copy(d.text, locale.s("shell.sidebar.menu.copy_message"))
+				end,
+			})
+		end
+		table.insert(entries, {
+			label = locale.s("shell.sidebar.menu.discard_draft"),
+			icon = "trash-bin-minimalistic",
+			danger = true,
+			on_select = function()
+				M.discard_draft(d.id)
+			end,
+		})
+		return entries
+	end
 	local ids: { string } = {}
 	local chats: { sessions.Chat } = {}
 	local busy = 0
@@ -1521,6 +1619,7 @@ local function project_dialogs(): Node
 					if route.chat:peek().project == id or (shown and shown.project == id) then
 						route.new_chat()
 					end
+					drafts.remove_for_project(id)
 					project_calls.delete(id):after(function() end, function(err: any)
 						ds.toast.show { title = locale.s("shell.sidebar.project.couldnt_remove"), body = if type(err) == "string" then err else nil, tone = "danger" }
 					end)
@@ -1690,6 +1789,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 			end
 		end,
 		on_archive = M.archive,
+		on_discard = M.discard_draft,
 		archived = shelf,
 		known = function(): { ds.SidebarProject }
 			return groups:get().list

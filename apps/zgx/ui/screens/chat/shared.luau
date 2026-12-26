@@ -13,6 +13,7 @@ local Draft = require("@ds/draft_text")
 local ComposerAtoms = require("@ds/composer_atoms")
 local AttachmentMentions = require("@ds/attachment_mentions")
 local Carried = require("@app/screens/chat/carried")
+local Drafts = require("@app/screens/chat/drafts")
 local M = {}
 
 M.text = ui.shared("chat.composer.text", "")
@@ -113,69 +114,36 @@ local function chip_id(kind: string): string
 	return `{kind}{n}`
 end
 
-local saved_new = ui.persist("chat_new_draft", nil :: any)
-do
-	local all = kept:peek()
-	local was = saved_new:peek()
-	if type(was) == "table" and all[""] == nil and here:peek() == "" and M.text:peek() == "" and #M.cargo:peek() == 0 then
-		ui.batch(function()
-			M.text:set(if type(was.text) == "string" then was.text else "")
-			M.atoms:set(if type(was.atoms) == "table" then ComposerAtoms.restyle(was.atoms) else {})
-			M.cargo:set(if type(was.cargo) == "table" then was.cargo else {})
-			M.quotes:set(if type(was.quotes) == "table" then was.quotes else {})
-			local top = made:peek()
-			for _, c in M.cargo:peek() do
-				local n = tonumber(string.match(tostring(c.id or ""), "(%d+)$"))
-				if n and n > top then
-					top = n
-				end
-			end
-			if top ~= made:peek() then
-				made:set(top)
-			end
-		end)
+local function bump_chip_counter(cargo: { any }?)
+	if type(cargo) ~= "table" then
+		return
 	end
-end
-local SAVE_EVERY = 250
-local saved_at = -math.huge
-local function save_new()
-	saved_at = ui.now()
-	local now: any = nil
-	if here:peek() == "" then
-		local text, atoms, cargo, quotes = M.text:peek(), ComposerAtoms.live(M.atoms), M.cargo:peek(), M.quotes:peek()
-		if text ~= "" or #cargo > 0 then
-			now = { text = text, atoms = atoms, cargo = cargo, quotes = quotes }
-		end
-	else
-		local put = kept:peek()[""]
-		if put then
-			now = { text = put.text, atoms = put.atoms, cargo = put.cargo, quotes = put.quotes }
+	local top = made:peek()
+	for _, c in cargo do
+		local n = tonumber(string.match(tostring(c.id or ""), "(%d+)$"))
+		if n and n > top then
+			top = n
 		end
 	end
-	if now ~= nil or saved_new:peek() ~= nil then
-		saved_new:set(now)
+	if top ~= made:peek() then
+		made:set(top)
 	end
 end
-ui.effect(function()
-	if here:get() == "" then
-		M.text:len()
-		M.atoms:len()
-		M.cargo:get()
-		M.quotes:get()
-	else
-		kept:len()
-	end
-	local wait = SAVE_EVERY - (ui.now() - saved_at)
-	if wait <= 0 then
-		save_new()
-	else
-		ui.after(wait, save_new)
-	end
-end)
+
 local closing = ui.shared("app.closing", false)
 ui.effect(function()
 	if closing:get() == true then
-		save_new()
+		local key = here:peek()
+		if Drafts.is_draft(key) and Drafts.peek(key) ~= nil then
+			Drafts.patch(key, {
+				text = M.text:peek(),
+				atoms = ComposerAtoms.live(M.atoms),
+				cargo = M.cargo:peek(),
+				quotes = M.quotes:peek(),
+			}, true)
+		else
+			Drafts.flush()
+		end
 	end
 end)
 
@@ -198,6 +166,52 @@ end
 
 M.showing_now = M.owner
 
+-- Moves live composer ownership in place (e.g. blank welcome "" <-> draft id) without touching the editor's text, selection, or focus.
+function M.rekey(from: string, to: string)
+	if here:peek() ~= from or from == to then
+		return
+	end
+	ui.batch(function()
+		local all = kept:peek()
+		if all[from] ~= nil or all[to] ~= nil then
+			local next_all = table.clone(all)
+			next_all[from] = nil
+			next_all[to] = nil
+			kept:set(next_all)
+		end
+		here:set(to)
+	end)
+end
+
+-- Discards the live composer buffer and returns ownership to the blank welcome screen.
+function M.clear_current()
+	local was = here:peek()
+	ui.batch(function()
+		local all = kept:peek()
+		if all[was] ~= nil or all[""] ~= nil then
+			local next_all = table.clone(all)
+			next_all[was] = nil
+			next_all[""] = nil
+			kept:set(next_all)
+		end
+		here:set("")
+		M.text:set("")
+		M.atoms:set({})
+		M.cargo:set({})
+		M.quotes:set({})
+		M.chosen:set({})
+	end)
+end
+
+function M.drop_draft(key: string)
+	local all = kept:peek()
+	if all[key] ~= nil then
+		local next_all = table.clone(all)
+		next_all[key] = nil
+		kept:set(next_all)
+	end
+end
+
 function M.show(key: string)
 	local was = here:peek()
 	if was == key then
@@ -206,13 +220,42 @@ function M.show(key: string)
 	ui.batch(function()
 		local all = table.clone(kept:peek())
 		local text, atoms, cargo, quotes, chosen = M.text:peek(), ComposerAtoms.live(M.atoms), M.cargo:peek(), M.quotes:peek(), M.chosen:peek()
-		if text ~= "" or #cargo > 0 or next(chosen) ~= nil then
-			all[was] = { text = text, atoms = atoms, cargo = cargo, quotes = quotes, chosen = chosen }
+		if was ~= "" then
+			if Drafts.is_draft(was) then
+				if Drafts.peek(was) ~= nil then
+					if Drafts.has_content(text, cargo) then
+						Drafts.patch(was, { text = text, atoms = atoms, cargo = cargo, quotes = quotes }, true)
+						all[was] = { text = text, atoms = atoms, cargo = cargo, quotes = quotes, chosen = chosen }
+					else
+						Drafts.remove(was)
+						all[was] = nil
+					end
+				else
+					all[was] = nil
+				end
+			elseif text ~= "" or #cargo > 0 or next(chosen) ~= nil then
+				all[was] = { text = text, atoms = atoms, cargo = cargo, quotes = quotes, chosen = chosen }
+			else
+				all[was] = nil
+			end
 		else
-			all[was] = nil
+			all[""] = nil
 		end
-		local now = all[key]
+		local now = if key == "" then nil else all[key]
 		all[key] = nil
+		if now == nil and Drafts.is_draft(key) then
+			local saved_draft = Drafts.peek(key)
+			if saved_draft then
+				now = {
+					text = saved_draft.text or "",
+					atoms = if type(saved_draft.atoms) == "table" then ComposerAtoms.restyle(saved_draft.atoms) else {},
+					cargo = if type(saved_draft.cargo) == "table" then table.clone(saved_draft.cargo) else {},
+					quotes = if type(saved_draft.quotes) == "table" then table.clone(saved_draft.quotes) else {},
+					chosen = {},
+				}
+				bump_chip_counter(now.cargo)
+			end
+		end
 		kept:set(all)
 		here:set(key)
 		ComposerAtoms.apply(
@@ -239,9 +282,6 @@ function M.take(): (string, { any }, string, { ComposerAtoms.AtomEntry })
 		M.cargo:set({})
 		M.quotes:set({})
 	end)
-	if here:peek() == "" then
-		save_new()
-	end
 	return text, cargo, raw, atoms
 end
 
