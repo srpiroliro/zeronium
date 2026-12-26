@@ -54,6 +54,61 @@ test("the foot's picker lists each profile with its project count, between All a
 	expect(app:has('role:button "Edit profile…"')).to_be(false)
 end)
 
+test("the foot's picker separates All, profiles, devices, and actions with horizontal dividers", function()
+	local function span(app: any, sel: string): (number, number)
+		local line = app:tree(sel):match("[^\n]+") or ""
+		local y, h = line:match(" %-?%d+,(%-?%d+) %d+x(%d+)")
+		local top = tonumber(y) or error(`no bounds for {sel}: {line}`)
+		return top, top + (tonumber(h) or 0)
+	end
+	local function gap(app: any, above: string, below: string): number
+		local _, bottom = span(app, above)
+		local top = span(app, below)
+		return top - bottom
+	end
+
+	-- With profiles and devices: 3 rules (All | profiles | devices | actions).
+	local app = open()
+	app:click(PICKER)
+	app:frames(20)
+	expect(app:wait('role:option "Work 1"', { timeout_ms = 2000 })).to_be(true)
+	expect(app:count(".dropdown-panel >> .menu-rule")).to_be(3)
+	local inside = gap(app, 'role:option "Work 1"', 'role:option "Home 1"')
+	local divider = gap(app, 'role:option "devbox"', 'role:button "New profile…"')
+	expect(divider > inside).to_be(true)
+	expect(gap(app, 'role:option "All"', 'role:option "Work 1"')).to_be(divider)
+	expect(gap(app, 'role:option "Home 1"', 'role:option "MacBook Pro This device"')).to_be(divider)
+	expect(gap(app, 'role:option "MacBook Pro This device"', 'role:option "devbox"')).to_be(inside)
+
+	-- Arrow keys walk cleanly across group dividers to pick a device.
+	app:key("ArrowDown")
+	app:key("ArrowDown")
+	app:key("ArrowDown")
+	app:key("ArrowDown")
+	app:key("Enter")
+	app:frames(30)
+	expect(app:state("shell_sidebar_scope")).to_be("device:box")
+
+	-- Without profiles: 2 rules (All | devices | actions), no double divider.
+	local plain = mount("shell_fixture.luau")
+	plain:resize(1200, 800)
+	plain:frames(30)
+	plain:click(PICKER)
+	plain:frames(20)
+	expect(plain:wait('role:option "devbox"', { timeout_ms = 2000 })).to_be(true)
+	expect(plain:count(".dropdown-panel >> .menu-rule")).to_be(2)
+	expect(gap(plain, 'role:option "All"', 'role:option "MacBook Pro This device"')).to_be(divider)
+	expect(gap(plain, 'role:option "MacBook Pro This device"', 'role:option "devbox"')).to_be(inside)
+	expect(gap(plain, 'role:option "devbox"', 'role:button "New profile…"')).to_be(divider)
+
+	-- With neither profiles nor devices: only the actions divider remains.
+	plain:command("fixture.no_devices")
+	plain:frames(20)
+	expect(plain:count(".dropdown-panel >> .menu-rule")).to_be(1)
+	expect(plain:error()).to_be_nil()
+	expect(app:error()).to_be_nil()
+end)
+
 test("a profile shows only its projects, without projectless chats, and All shows everything again", function()
 	local app = open()
 	app:command("loose_chats")
