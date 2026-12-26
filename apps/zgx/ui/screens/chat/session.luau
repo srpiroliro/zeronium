@@ -55,26 +55,11 @@ end
 local SKELETON_AFTER = 400
 local made = 0
 
-local function loading(): Node
-	return ui.column {
+local function loading(label: any?): Node
+	return ds.SyncLoader.Screen {
 		id = "chat-session-loading",
-		w_full = true,
-		h_full = true,
-		items = "center",
-		pt = "$space.8",
-		px = "$space.5",
-		ui.column {
-			w_full = true,
-			max_w = function(): number
-				return prefs.conversation_width:get()
-			end,
-			gap = "$space.3",
-			ui.row { w_full = true, justify = "end", ds.Skeleton { w = 220, h = 36, rounded = "$zeronium.prose.bubble.radius" } },
-			ds.Skeleton { w = 120 },
-			ds.Skeleton { w_full = true },
-			ds.Skeleton { w = "80%" },
-			ds.Skeleton { w = "60%" },
-		},
+		label = label,
+		pb = Dock.page_pad(),
 	}
 end
 
@@ -149,6 +134,9 @@ local function Session(id: Id?): Node
 			return "missing"
 		end
 		if not s or s.id ~= want or s.state == "loading" then
+			if s and s.id == want and s.remote == true then
+				return "syncing"
+			end
 			return if waited:get() == want then "loading" else "waiting"
 		end
 		return s.state
@@ -179,8 +167,10 @@ local function Session(id: Id?): Node
 		ui.presence(kind, function(k: string): Node
 			if k == "waiting" then
 				return ui.div { w_full = true, h_full = true }
+			elseif k == "syncing" then
+				return loading(ui.t("chat.session.syncing"))
 			elseif k == "loading" then
-				return loading()
+				return loading(nil)
 			elseif k == "missing" then
 				return ds.EmptyState {
 					icon = "chat-round-line",
@@ -248,6 +238,13 @@ local function Session(id: Id?): Node
 							local s = which()
 							if s then
 								lanes.open(s, { kind = "side_chat", id = chat, title = title })
+							end
+						end,
+						on_hover_chat = function(chat: string, over: boolean)
+							if over then
+								route.hover_prefetch(chat)
+							else
+								route.cancel_hover_prefetch(chat)
 							end
 						end,
 						turn_state = TurnGlue.of(function(): any

@@ -741,7 +741,7 @@ impl ChatDocHandle {
         import()
     }
 
-    fn publish_messages_if_watched(&self) {
+    pub(crate) fn publish_messages_if_watched(&self) {
         let _import = lock(&self.transcript_import);
         if self.messages_tx.receiver_count() == 0 {
             self.mirror_dirty.store(true, Ordering::Release);
@@ -945,6 +945,40 @@ impl DocHost {
         handle.has_viewers() || handle.has_pending_remote_work()
     }
 
+    pub fn has_local_snapshot(&self, chat_id: &str) -> bool {
+        self.inner.store.has_snapshot(chat_id).unwrap_or(false)
+    }
+
+    /// Returns up to `limit` most recently updated non-archived remote chats hosted by
+    /// `target_device_id` (including chats not yet cached in SQLite) for gentle background
+    /// prewarming on desktop peers.
+    pub fn recent_remote_chats_to_prewarm(
+        &self,
+        target_device_id: &str,
+        limit: usize,
+    ) -> Vec<(String, Option<i64>)> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let Some(ws) = self.workspace() else {
+            return Vec::new();
+        };
+        let Ok(mut chats) = ws.read_chats() else {
+            return Vec::new();
+        };
+        chats.retain(|c| !c.archived && c.device_id == target_device_id);
+        chats.sort_unstable_by(|a, b| {
+            let ka = a.last_message_at.unwrap_or(a.created_at);
+            let kb = b.last_message_at.unwrap_or(b.created_at);
+            kb.cmp(&ka).then_with(|| a.id.cmp(&b.id))
+        });
+        chats
+            .into_iter()
+            .take(limit)
+            .map(|c| (c.id, c.last_message_at.map(|t| t.timestamp_millis())))
+            .collect()
+    }
+
     /// Returns remote chats hosted by `target_device_id` to sync on reconnect:
     /// actively viewed or pending-work handles first, then warm resident handles,
     /// then the most recent non-archived chats with a local snapshot in SQLite
@@ -1057,6 +1091,17 @@ impl DocHost {
     }
 
     pub fn focus_chat(&self, chat_id: &str) -> Result<(), EngineError> {
+        let _ = self.open_local(chat_id)?;
+        self.trigger_peer_sync(chat_id);
+        Ok(())
+    }
+
+    /// Lightweight prefetch for a hovered or upcoming chat: skips local chats (already on
+    /// disk) and kicks off non-forced peer doc sync for remote chats.
+    pub fn prefetch_chat(&self, chat_id: &str) -> Result<(), EngineError> {
+        if chat_id.is_empty() || self.remote_host_for(chat_id).is_none() {
+            return Ok(());
+        }
         let _ = self.open_local(chat_id)?;
         self.trigger_peer_sync(chat_id);
         Ok(())

@@ -379,6 +379,8 @@ struct NodeInner {
     network_change_pending: AtomicBool,
     /// Peers that said `peer-mobile-v1` in their `Hello` (besides mobile platforms).
     mobile_peers: Mutex<HashSet<String>>,
+    /// Capabilities advertised by each peer in its latest `Hello`.
+    peer_capabilities: Mutex<HashMap<String, HashSet<String>>>,
     /// The runtime the node started on. Sync entry points (network changes, wake-doc
     /// pings, previews, new supervisors) are called from FFI threads with no Tokio
     /// context — e.g. the iOS main thread on an NWPath update — so they spawn here
@@ -449,6 +451,7 @@ impl PeerNode {
                 path_online: watch::channel(true).0,
                 network_change_pending: AtomicBool::new(false),
                 mobile_peers: Mutex::new(HashSet::new()),
+                peer_capabilities: Mutex::new(HashMap::new()),
                 runtime: tokio::runtime::Handle::current(),
             }),
         };
@@ -739,6 +742,26 @@ impl PeerNode {
             .map_err(|e| PeerError::Transport(e.to_string()))
     }
 
+    /// Open a dedicated bi-stream and immediately flush its header + first frame together.
+    pub async fn open_stream_with_frame(
+        &self,
+        device_id: &str,
+        kind: StreamKind,
+        tag: &str,
+        first_frame: &[u8],
+    ) -> Result<PeerStream, PeerError> {
+        if self.inner.store.get(device_id).is_none() {
+            return Err(PeerError::UnknownPeer(device_id.to_string()));
+        }
+        let Some(conn) = self.connection(device_id) else {
+            self.nudge_supervisor(device_id);
+            return Err(PeerError::Offline(device_id.to_string()));
+        };
+        conn.open_stream_with_frame(kind, tag, first_frame)
+            .await
+            .map_err(|e| PeerError::Transport(e.to_string()))
+    }
+
     /// Open a stream, waiting up to `timeout` if the peer is actively connecting.
     pub async fn open_stream_waiting(
         &self,
@@ -932,6 +955,18 @@ impl PeerNode {
                 link.check_now.notify_one();
             }
         }
+    }
+
+    /// Whether this local node runs the thin mobile transport profile.
+    pub fn is_mobile(&self) -> bool {
+        self.inner.config.mobile
+    }
+
+    /// Whether a peer advertised `capability` in its latest `Hello`.
+    pub fn peer_supports(&self, device_id: &str, capability: &str) -> bool {
+        lock(&self.inner.peer_capabilities)
+            .get(device_id)
+            .is_some_and(|caps| caps.contains(capability))
     }
 
     /// Whether a peer is a thin mobile client: a mobile platform, or it said so in `Hello`.
@@ -3079,12 +3114,12 @@ impl PeerNode {
                             };
                             match msg {
                                 CtrlMessage::Hello { name, platform, routes, capabilities, heartbeat_ms, .. } => {
-                                    if capabilities
-                                        .iter()
-                                        .any(|c| c == zeronium_proto::capabilities::PEER_MOBILE_V1)
-                                    {
+                                    let cap_set: HashSet<String> = capabilities.iter().cloned().collect();
+                                    if cap_set.contains(zeronium_proto::capabilities::PEER_MOBILE_V1) {
                                         lock(&node.inner.mobile_peers).insert(peer_id.clone());
                                     }
+                                    lock(&node.inner.peer_capabilities)
+                                        .insert(peer_id.clone(), cap_set);
                                     let peer_hb = heartbeat_ms
                                         .filter(|ms| *ms > 0)
                                         .map(|ms| Duration::from_millis(u64::from(ms)));

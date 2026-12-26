@@ -76,7 +76,16 @@ struct Chats {
     remote_settled: Cell<u64>,
     let_go: RefCell<Vec<LetGo>>,
     let_go_turn: Cell<u64>,
+    prefetches: RefCell<Vec<Prefetch>>,
+    prefetch_gen: Cell<u64>,
+    prefetched_at: RefCell<HashMap<String, (std::time::Instant, Option<String>)>>,
     pending_switches: RefCell<HashMap<String, Vec<PendingSwitch>>>,
+}
+
+struct Prefetch {
+    id: String,
+    gen_id: u64,
+    _watch: Watch,
 }
 
 struct Entry {
@@ -543,9 +552,12 @@ struct LetGo {
 }
 
 const LET_GO_KEPT: std::time::Duration = std::time::Duration::from_secs(600);
-const LET_GO_MOST: usize = 6;
+const LET_GO_MOST: usize = 10;
 const LET_GO_SETTLE: std::time::Duration = std::time::Duration::from_secs(5);
 const LET_GO_BYTES: usize = 20 << 20;
+const PREFETCH_MAX: usize = 2;
+const PREFETCH_TTL: std::time::Duration = std::time::Duration::from_secs(6);
+const PREFETCH_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(8);
 #[cfg(target_os = "macos")]
 const LET_GO_FOOTPRINT: u64 = 280 << 20;
 
@@ -960,6 +972,13 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         let id = text(&id);
         if !id.is_empty() {
             v.resync_chat(id);
+        }
+    });
+    let c = chats.clone();
+    host.action("chat.prefetch", move |id| {
+        let id = text(&id);
+        if !id.is_empty() {
+            c.prefetch_chat(id);
         }
     });
     let lanes: Rc<RefCell<HashMap<String, Rc<View>>>> = Rc::default();
@@ -1487,7 +1506,7 @@ impl Chats {
             kept.retain(|held| held.id != old.id);
             return;
         }
-        if !old.heard || old.stepping {
+        if !old.heard || old.stepping || old.entries.is_empty() {
             return;
         }
         let Open { id, entries, older_todo, built, built_model, context, context_usage, .. } = old;
@@ -1533,6 +1552,130 @@ impl Chats {
             has_whole: true,
             ..Open::default()
         })
+    }
+
+    fn cancel_prefetch(&self, id: &str) {
+        self.prefetches.borrow_mut().retain(|p| p.id != id);
+    }
+
+    fn is_open_anywhere(&self, id: &str) -> bool {
+        self.views().iter().any(|v| v.open_id().as_deref() == Some(id))
+    }
+
+    fn chat_freshness_key(&self, id: &str) -> Option<String> {
+        self.chat(id).and_then(|c| {
+            c["lastMessageAt"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| c["lastMessageAt"].as_i64().map(|n| n.to_string()))
+                .or_else(|| c["updatedAt"].as_str().map(str::to_owned))
+                .or_else(|| c["updatedAt"].as_i64().map(|n| n.to_string()))
+        })
+    }
+
+    fn prefetch_chat(self: &Rc<Self>, id: String) {
+        if id.is_empty()
+            || self.is_open_anywhere(&id)
+            || self.creating.borrow().contains_key(&id)
+            || self.prefetches.borrow().iter().any(|p| p.id == id)
+        {
+            return;
+        }
+        let freshness = self.chat_freshness_key(&id);
+        let has_cached = self.let_go.borrow().iter().any(|h| h.id == id && !h.entries.is_empty());
+        if let Some((when, prev_freshness)) = self.prefetched_at.borrow().get(&id)
+            && *prev_freshness == freshness
+            && when.elapsed() < PREFETCH_COOLDOWN
+            && has_cached
+        {
+            return;
+        }
+        let Some(rpc) = self.rpc.borrow().clone().filter(|r| !r.is_closed()) else {
+            return;
+        };
+        {
+            let mut seen = self.prefetched_at.borrow_mut();
+            seen.retain(|_, (when, _)| when.elapsed() < LET_GO_KEPT);
+            seen.insert(id.clone(), (std::time::Instant::now(), freshness));
+        }
+
+        // 1. Kick the engine's P2P doc sync immediately (no-op for local chats).
+        let focus_id = id.clone();
+        engine::get().spawn(async move {
+            let _ = engine::get()
+                .call("FocusChat", json!({ "chatId": focus_id, "prefetch": true }))
+                .await;
+        });
+
+        // 2. Warm the desktop host's `let_go` transcript cache with a short-lived watch so
+        //    clicking the hovered chat renders on Frame 1 once the snapshot lands.
+        let gen_id = self.prefetch_gen.get().wrapping_add(1);
+        self.prefetch_gen.set(gen_id);
+        let staged = Rc::new(RefCell::new(Open { id: id.clone(), ..Open::default() }));
+        let weak_chats = Rc::downgrade(self);
+        let watch_id = id.clone();
+        let watch = rpc.watch(
+            "WatchDocMessages",
+            json!({ "chatId": id, "partPatches": true }),
+            move |mut frame| {
+                let Some(chats) = weak_chats.upgrade() else { return };
+                if chats.is_open_anywhere(&watch_id) {
+                    chats.prefetches.borrow_mut().retain(|p| p.gen_id != gen_id);
+                    return;
+                }
+                let pending_history = frame["historyPending"].as_bool() == Some(true);
+                let mut done = false;
+                {
+                    let mut open = staged.borrow_mut();
+                    if let Some(usage) = frame.get("contextUsage").filter(|u| !u.is_null()) {
+                        let (tokens, window) = (usage["tokens"].as_f64(), usage["window"].as_f64());
+                        open.context = tokens.zip(window).filter(|(_, w)| *w > 0.).map(|(t, w)| (t / w).min(1.));
+                        open.context_usage = (tokens, window);
+                    }
+                    if apply_counted(&mut open.entries, &mut frame, !pending_history).is_ok() {
+                        open.heard = true;
+                        if !pending_history && !open.entries.is_empty() {
+                            done = true;
+                        }
+                    }
+                }
+                if done {
+                    let mut open = staged.take();
+                    if !open.entries.is_empty() && open.entries.len() <= BUILT_AT_ONCE {
+                        let context = build_context(&mut open, &chats);
+                        let whole_from = open.entries.len().saturating_sub(WHOLE_TAIL);
+                        let Open { entries, older_todo, built, .. } = &mut open;
+                        for (at, entry) in entries.iter_mut().enumerate() {
+                            if entry.id.is_empty() {
+                                continue;
+                            }
+                            if let Some(json) = &entry.json {
+                                built.insert(entry.id.clone(), built_for(json, &context, at < whole_from));
+                            }
+                            if at < whole_from && entry.json.is_some() {
+                                settle(entry, at, older_todo);
+                            }
+                        }
+                    }
+                    chats.keep_let_go(Some(open));
+                    chats.prefetches.borrow_mut().retain(|p| p.gen_id != gen_id);
+                }
+            },
+        );
+        {
+            let mut active = self.prefetches.borrow_mut();
+            while active.len() >= PREFETCH_MAX {
+                active.remove(0);
+            }
+            active.push(Prefetch { id: id.clone(), gen_id, _watch: watch });
+        }
+        let weak_chats = Rc::downgrade(self);
+        engine::get().spawn(async move {
+            zgx::timer::sleep(PREFETCH_TTL).await;
+            if let Some(chats) = weak_chats.upgrade() {
+                chats.prefetches.borrow_mut().retain(|p| p.gen_id != gen_id);
+            }
+        });
     }
 
     fn publish_views(&self) {
@@ -3269,6 +3412,9 @@ impl View {
             return;
         }
         let chats = CHATS.with(Rc::clone);
+        if let Some(target_id) = id.as_deref() {
+            chats.cancel_prefetch(target_id);
+        }
         let was_snapshot = self.snapshot.replace(false);
         self.generation.set(self.generation.get() + 1);
         let next = id.map(|id| {
@@ -7363,6 +7509,8 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
     let mut fields = vec![
         ("id", Value::from(open.id.as_str())),
         ("state", Value::from(state)),
+        ("remote", Value::Bool(is_remote)),
+        ("sync", remote_sync.as_deref().map(Value::from).unwrap_or(Value::Nil)),
         ("title", s(&chat["title"])),
         ("project", s(&chat["spaceId"])),
         ("device", s(&chat["deviceId"])),
@@ -9797,6 +9945,40 @@ mod tests {
             ..Open::default()
         };
         assert_eq!(state_of(&open_cached), "ready");
+
+        // Remote flag and sync phase are exposed to Luau for instant syncing-spinner rendering.
+        let remote_val = super::session_value(&chats, &open_empty, false);
+        assert!(matches!(remote_val.field("remote"), Some(Value::Bool(true))));
+        assert_eq!(remote_val.field("sync").map(super::text).as_deref(), Some("offline"));
+
+        // Local chat emits remote = false, sync = nil.
+        chats.chats.borrow_mut().insert(
+            "l1".into(),
+            json!({ "id": "l1", "deviceId": "desk-a", "title": "Local chat" }),
+        );
+        let open_local = Open { id: "l1".into(), heard: true, ..Open::default() };
+        let local_val = super::session_value(&chats, &open_local, false);
+        assert!(matches!(local_val.field("remote"), Some(Value::Bool(false))));
+        assert!(local_val.field("sync").is_none() || matches!(local_val.field("sync"), Some(Value::Nil)));
+    }
+
+    #[test]
+    fn keep_let_go_ignores_empty_unsynced_chats() {
+        let chats = Rc::new(Chats::default());
+        let empty = Open { id: "r-empty".into(), heard: true, ..Open::default() };
+        chats.keep_let_go(Some(empty));
+        assert!(chats.take_let_go("r-empty").is_none(), "must not cache empty chats in let_go");
+
+        let loaded = Open {
+            id: "r-loaded".into(),
+            heard: true,
+            entries: vec![Entry::new(json!({ "id": "m1", "role": "user", "parts": [] }))],
+            ..Open::default()
+        };
+        chats.keep_let_go(Some(loaded));
+        let restored = chats.take_let_go("r-loaded").expect("non-empty chat is cached");
+        assert_eq!(restored.entries.len(), 1);
+        assert!(restored.has_whole);
     }
 
     #[test]
@@ -10775,6 +10957,8 @@ mod approval_parts_tests {
             "a chat that doesn't come shows its skeleton once it has been a while",
             "a chat switched to that's here shows its rows on the first frame",
             "an offline remote chat shows its retry state and recovers when retried",
+            "a remote chat shows the syncing spinner immediately and renders when messages arrive",
+            "hovering a session triggers a debounced prefetch and cancels on quick leave",
         ] {
             let report = zgx_script::test_runner::run(&ui, Some(filter), |outcome| {
                 if let Some(failure) = &outcome.failure {

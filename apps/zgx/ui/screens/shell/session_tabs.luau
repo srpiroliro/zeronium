@@ -308,9 +308,14 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 	local held = ui.use_state(false)
 	local own = ui.ref()
 	tab_refs[id] = own
+	local prefetch_id: string? = nil
 	ui.on_cleanup(function()
 		if tab_refs[id] == own then
 			tab_refs[id] = nil
+		end
+		if prefetch_id then
+			route.cancel_hover_prefetch(prefetch_id)
+			prefetch_id = nil
 		end
 	end)
 	local function active(): boolean
@@ -363,6 +368,17 @@ local Tab = ui.component(function(props: { chat: string, strip: any }): Node
 			end,
 			on_hover = function(inside: boolean)
 				hovered:set(inside)
+				if inside then
+					if not active() then
+						local target = face(id)
+						prefetch_id = target
+						route.hover_prefetch(target)
+					end
+				elseif prefetch_id then
+					local prev = prefetch_id
+					prefetch_id = nil
+					route.cancel_hover_prefetch(prev)
+				end
 			end,
 			on_click = function()
 				route.open_session(face(id))

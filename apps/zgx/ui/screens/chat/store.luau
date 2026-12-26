@@ -20,6 +20,8 @@ export type Ask = {
 export type Session = {
 	id: string,
 	state: string,
+	remote: boolean?,
+	sync: string?,
 	title: string?,
 	project: string?,
 	device: string?,
@@ -101,8 +103,25 @@ function M.resync(id: string?)
 		ui.invoke("chat.resync", id)
 	end
 end
+local prefetched: { [string]: number } = {}
+local PREFETCH_DEDUPE_MS = 2000
+function M.prefetch(id: string?)
+	if not id or id == "" or watching:peek() == id then
+		return
+	end
+	local now = ui.now()
+	local last = prefetched[id]
+	if last and now - last < PREFETCH_DEDUPE_MS then
+		return
+	end
+	prefetched[id] = now
+	ui.invoke("chat.prefetch", id)
+end
 route.opening = function(id: string)
 	M.open(id)
+end
+route.prefetching = function(id: string)
+	M.prefetch(id)
 end
 
 function M.creating(req: Request)

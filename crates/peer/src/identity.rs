@@ -171,6 +171,10 @@ impl PeerIdentity {
         transport.keep_alive_interval(timers.keep_alive);
         transport.max_concurrent_bidi_streams(256u32.into());
         transport.max_concurrent_uni_streams(64u32.into());
+        // Larger flow-control windows avoid mid-snapshot pauses on higher-BDP Tailscale links.
+        transport.stream_receive_window(quinn::VarInt::from_u32(4 * 1024 * 1024));
+        transport.receive_window(quinn::VarInt::from_u32(16 * 1024 * 1024));
+        transport.send_window(16 * 1024 * 1024);
         // Conservative initial MTU keeps Tailscale (1280B WireGuard MTU) free of PMTUD stalls.
         transport.initial_mtu(1200);
         transport.min_mtu(1200);
@@ -245,6 +249,15 @@ fn build_client_quic_config(
     transport.keep_alive_interval(timers.keep_alive);
     transport.max_concurrent_bidi_streams(256u32.into());
     transport.max_concurrent_uni_streams(64u32.into());
+    if timers == QuicTimers::MOBILE_CLIENT {
+        transport.stream_receive_window(quinn::VarInt::from_u32(2 * 1024 * 1024));
+        transport.receive_window(quinn::VarInt::from_u32(4 * 1024 * 1024));
+        transport.send_window(4 * 1024 * 1024);
+    } else {
+        transport.stream_receive_window(quinn::VarInt::from_u32(4 * 1024 * 1024));
+        transport.receive_window(quinn::VarInt::from_u32(16 * 1024 * 1024));
+        transport.send_window(16 * 1024 * 1024);
+    }
     if clamp_mtu_1200 {
         transport.initial_mtu(1200);
         transport.min_mtu(1200);

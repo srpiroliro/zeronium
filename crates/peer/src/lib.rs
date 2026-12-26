@@ -27,6 +27,8 @@ pub use protocol::{CtrlMessage, LanPairMsg, PairRequest, PairResponse};
 pub use routes::{DEFAULT_PEER_PORT, PeerRoute, RouteHealth, RouteKind, classify_host, should_promote_route};
 pub use store::{DEFAULT_PAIRING_TTL, PairingBundle, PairingGrant, PeerStore, TrustedPeer};
 pub use stream::{
-    FrameReader, MAX_FRAME_BYTES, PeerConnection, PeerStream, PeerTransport, StreamKind,
-    read_frame, read_stream_header, write_frame, write_stream_header,
+    DOC_FRAME_DELTA, DOC_FRAME_DELTA_DEFLATE, DOC_FRAME_VV, FrameReader, MAX_FRAME_BYTES,
+    PeerConnection, PeerStream, PeerTransport, StreamKind, decode_doc_delta_frame,
+    encode_doc_delta_frame, encode_doc_vv_frame, read_frame, read_stream_header, write_frame,
+    write_stream_header, write_stream_header_with_frame,
 };

@@ -27,6 +27,7 @@ export type Props = {
 	note: (() -> string?)?,
 	rows: () -> { Row },
 	on_open: ((chat: string, title: string) -> ())?,
+	on_hover: ((chat: string?, hovered: boolean) -> ())?,
 }
 
 local T = tree_line.TREE
@@ -84,7 +85,7 @@ local function mark(now: () -> Row): Node
 	}
 end
 
-local function row(now: () -> Row, below: () -> boolean, on_open: ((chat: string, title: string) -> ())?): Node
+local function row(now: () -> Row, below: () -> boolean, on_open: ((chat: string, title: string) -> ())?, on_hover: ((chat: string?, hovered: boolean) -> ())?): Node
 	local r = now()
 	local opens = r.chat ~= nil and on_open ~= nil
 	local inside: { [any]: any } = {
@@ -160,6 +161,22 @@ local function row(now: () -> Row, below: () -> boolean, on_open: ((chat: string
 			local n = now()
 			if n.chat and on_open then
 				on_open(n.chat, n.title)
+			end
+		end
+		if on_hover then
+			local hovered_chat: string? = nil
+			inside.on_hover = function(over: boolean)
+				if over then
+					local n = now()
+					hovered_chat = n.chat
+					if hovered_chat then
+						on_hover(hovered_chat, true)
+					end
+				elseif hovered_chat then
+					local prev = hovered_chat
+					hovered_chat = nil
+					on_hover(prev, false)
+				end
 			end
 		end
 	end
@@ -260,7 +277,7 @@ M.Delegation = ui.component(function(props: Props): Node
 						end
 						return row(now, function(): boolean
 							return i < count:get()
-						end, props.on_open)
+						end, props.on_open, props.on_hover)
 					end, {
 						key = function(r: Row): string
 							return `{r.id}:{r.chat or ""}`

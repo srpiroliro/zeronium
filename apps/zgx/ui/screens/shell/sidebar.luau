@@ -1735,6 +1735,13 @@ M.Sidebar = ui.component(function(props: Props): Node
 			else function(c: Card?)
 				M.card:set(c)
 			end,
+		on_hover_session = function(id: string, over: boolean)
+			if over then
+				route.hover_prefetch(id)
+			else
+				route.cancel_hover_prefetch(id)
+			end
+		end,
 		on_rename = function(id: string, title: string)
 			sessions.rename(id, string.sub(title, 1, 200))
 		end,

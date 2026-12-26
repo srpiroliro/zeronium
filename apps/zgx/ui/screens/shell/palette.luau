@@ -524,12 +524,24 @@ local function root(): { Item }
 end
 
 return function(): Node
+	local highlighted_chat: string? = nil
 	return ui.div {
 		id = "shell-palette",
 		hook = "shell.palette",
 		CommandPalette {
 			open = view.palette,
 			recent = recent,
+			on_highlight = function(item: any?)
+				local id = if item and type(item.id) == "string" then string.match(item.id, "^session:(.+)$") else nil
+				if id then
+					highlighted_chat = id
+					route.hover_prefetch(id)
+				elseif highlighted_chat then
+					local prev = highlighted_chat
+					highlighted_chat = nil
+					route.cancel_hover_prefetch(prev)
+				end
+			end,
 			root = setmetatable({ id = "root", title = "Zeronium", items = root, search = search_files, scopes = true }, {
 				__index = function(_, field: string): any
 					return if field == "placeholder" then locale.s("shell.palette.search") else nil

@@ -324,6 +324,41 @@ ui.command {
 		REMOTE_OFFLINE:set(true)
 	end,
 }
+local REMOTE_SYNCING = ui.state("fixture_remote_syncing", false)
+ui.command {
+	id = "remote_syncing",
+	title = "Chats live on a remote peer and are syncing",
+	run = function()
+		REMOTE_SYNCING:set(true)
+	end,
+}
+ui.command {
+	id = "remote_arrived",
+	title = "The syncing remote chat finishes arriving",
+	run = function()
+		REMOTE_SYNCING:set(false)
+		if opened then
+			local whole = TRANSCRIPTS[opened] or {}
+			store.messages:set(whole)
+			store.draft:set { id = "", text = "" }
+			publish(opened, { state = "ready", remote = true, sync = "synced" })
+		end
+	end,
+}
+ui.command {
+	id = "hover_s1",
+	title = "Hover session s1 for prefetch",
+	run = function()
+		route.hover_prefetch("s1")
+	end,
+}
+ui.command {
+	id = "unhover_s1",
+	title = "Leave hover on session s1",
+	run = function()
+		route.cancel_hover_prefetch("s1")
+	end,
+}
 local pending_history: { any }? = nil
 ui.command {
 	id = "history",
@@ -363,7 +398,15 @@ stub.open = function(id: string?)
 		ui.batch(function()
 			store.messages:set({})
 			store.draft:set { id = "", text = "" }
-			publish(id, { state = "offline" })
+			publish(id, { state = "offline", remote = true, sync = "offline" })
+		end)
+		return
+	end
+	if REMOTE_SYNCING:peek() then
+		ui.batch(function()
+			store.messages:set({})
+			store.draft:set { id = "", text = "" }
+			publish(id, { state = "loading", remote = true, sync = "connecting" })
 		end)
 		return
 	end
@@ -400,6 +443,11 @@ stub.resync = function(id: string?)
 	store.messages:set(whole)
 	store.draft:set { id = "", text = "" }
 	publish(id, { state = "ready" })
+end
+stub.prefetch = function(id: string?)
+	if id and id ~= "" then
+		note(`prefetch:{id}`)
+	end
 end
 ui.effect(function()
 	if store.session:get() == nil and opened and META[opened] then

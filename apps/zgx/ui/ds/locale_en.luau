@@ -105,6 +105,7 @@ return {
 	["ds.session_card.ago"] = "{when} ago",
 	["ds.session_card.no_project"] = "No project",
 	["ds.working.label"] = "Working",
+	["ds.sync_loader.loading"] = "Loading…",
 	["ds.working.sending"] = "Sending…",
 	["ds.working.word"] = "{word}…",
 	["ds.working.words.zeroniuming"] = "Zeroniuming",

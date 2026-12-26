@@ -23,6 +23,7 @@ gethostname.workspace = true
 socket2 = { version = "0.6", features = ["all"] }
 base64 = "0.22"
 bytes = "1"
+flate2 = "1"
 ring = "0.17"
 spake2 = "0.4"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring", "log"] }

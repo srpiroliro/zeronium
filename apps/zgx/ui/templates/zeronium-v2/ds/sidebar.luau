@@ -99,6 +99,7 @@ export type Props = {
 	renaming_session: State<string?>?,
 	on_rename: ((id: string, title: string) -> ())?,
 	on_card: ((card: { id: string, x: number, y: number, w: number, h: number }?) -> ())?,
+	on_hover_session: ((id: string, hovered: boolean) -> ())?,
 	narrowed: (() -> boolean)?,
 	notice: Node?,
 	tip: Node?,
@@ -1128,6 +1129,23 @@ return ui.component(function(props: Props): Node
 			end)
 			ui.on_cleanup(function()
 				card.leave(s.id)
+			end)
+		end
+		if props.on_hover_session then
+			local notify = props.on_hover_session
+			local was_hover = false
+			ui.effect(function()
+				local on = hovered:get()
+				if on ~= was_hover then
+					was_hover = on
+					notify(s.id, on)
+				end
+			end)
+			ui.on_cleanup(function()
+				if was_hover then
+					was_hover = false
+					notify(s.id, false)
+				end
 			end)
 		end
 		local cur = now_of(s)
