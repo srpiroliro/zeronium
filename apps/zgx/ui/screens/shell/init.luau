@@ -121,9 +121,10 @@ return function(): Node
 		if #ids == 0 then
 			return
 		end
-		local at = table.find(ids, route.current:peek().session or "")
+		local cur = route.current:peek()
+		local at = table.find(ids, cur.session or cur.draft or "")
 		local i = if at then (at - 1 + by) % #ids + 1 elseif by > 0 then 1 else #ids
-		route.open_session(ids[i])
+		route.open(ids[i])
 	end
 	runs["shell.next_session"] = function()
 		step(1)
@@ -195,7 +196,7 @@ return function(): Node
 			local sidebar: any = boundary.load("@app/screens/shell/sidebar")
 			local id = sidebar and sidebar.order:peek()[i]
 			if id then
-				route.open_session(id)
+				route.open(id)
 			end
 		end
 	end

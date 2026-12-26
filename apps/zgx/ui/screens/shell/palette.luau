@@ -5,6 +5,7 @@ local material = require("@ds/material")
 local locale = require("@ds/locale")
 local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
+local drafts = require("@app/screens/chat/drafts")
 local view = require("@app/screens/shell/view")
 local fit = require("@app/screens/shell/fit")
 local appearance = require("@app/screens/shell/appearance")
@@ -70,6 +71,42 @@ local function session_items(): { Item }
 					end,
 				}
 				else nil,
+		})
+	end
+	for _, d in drafts.list() do
+		local p = if d.project then projects[d.project] else nil
+		local dev_id = d.device or now.here
+		table.insert(out, {
+			id = `draft:{d.id}`,
+			label = drafts.preview(d),
+			section = locale.s("shell.palette.sessions"),
+			session = {
+				draft = true,
+				time = d.updated,
+				project = if p then p.name else nil,
+				project_id = if p then p.id else nil,
+				seed = if p then (route.look(p.id) or { seed = route.seed(p.id) }).seed else nil,
+				hue = if p then (route.look(p.id) or { hue = route.hue(p.id) }).hue else nil,
+				src = if p then (route.look(p.id) or {}).src else nil,
+				emoji = if p then (route.look(p.id) or {}).emoji else nil,
+				branch = d.branch,
+				device = if dev_id then devices[dev_id] else nil,
+			},
+			verb = locale.s("shell.palette.open"),
+			run = function()
+				route.open_draft(d.id)
+			end,
+			alt = {
+				label = locale.s("shell.palette.discard_draft"),
+				run = function()
+					local sidebar: any = boundary.load("@app/screens/shell/sidebar")
+					if sidebar and sidebar.discard_draft then
+						sidebar.discard_draft(d.id)
+					else
+						drafts.remove(d.id)
+					end
+				end,
+			},
 		})
 	end
 	for _, c in now.chats do

@@ -25,6 +25,7 @@ local EditorMenu = require("@self/editor_menu")
 export type Session = {
 	id: string,
 	title: string,
+	draft: boolean?,
 	status: status.Kind?,
 	time: (number | string)?,
 	agent: Mark.Name?,
@@ -82,6 +83,7 @@ export type Props = {
 	pages: State<{ any }>?,
 	on_page: ((page: any) -> ())?,
 	on_archive: ((id: string) -> ())?,
+	on_discard: ((id: string) -> ())?,
 	activity: State<boolean>?,
 	on_activity_settings: (() -> ())?,
 	on_user: (() -> ())?,
@@ -1115,11 +1117,15 @@ return ui.component(function(props: Props): Node
 			end
 			return slots:get()[s.id]
 		end
+		local cur = now_of(s)
+		local function is_draft(): boolean
+			return cur().draft == true
+		end
 		local card_ref = ui.ref()
 		if not in_flyout then
 			local was = false
 			ui.effect(function()
-				local on = hovered:get() and not railed()
+				local on = hovered:get() and not railed() and not is_draft()
 				if on and not was then
 					card.rest(s.id, card_ref)
 				elseif was and not on then
@@ -1135,7 +1141,7 @@ return ui.component(function(props: Props): Node
 			local notify = props.on_hover_session
 			local was_hover = false
 			ui.effect(function()
-				local on = hovered:get()
+				local on = hovered:get() and not is_draft()
 				if on ~= was_hover then
 					was_hover = on
 					notify(s.id, on)
@@ -1148,7 +1154,6 @@ return ui.component(function(props: Props): Node
 				end
 			end)
 		end
-		local cur = now_of(s)
 		local function second_line(): boolean
 			return not compact:get() and detail(cur(), by_here:get()) ~= ""
 		end
@@ -1161,7 +1166,7 @@ return ui.component(function(props: Props): Node
 			return selected:get() == s.id
 		end
 		local function markable(): boolean
-			return mark.state ~= nil and not in_flyout and not on_shelf:get()
+			return mark.state ~= nil and not in_flyout and not on_shelf:get() and not is_draft()
 		end
 		local function picked(): boolean
 			return markable() and mark.is(s.id)
@@ -1170,7 +1175,7 @@ return ui.component(function(props: Props): Node
 			return cur().status ~= nil or is_open() or picked()
 		end
 		local function editing(): boolean
-			return not in_flyout and session_renaming:get() == s.id
+			return not in_flyout and not is_draft() and session_renaming:get() == s.id
 		end
 		local draft = ui.use_state(s.title)
 		local function rename_done(keep: boolean)
@@ -1233,7 +1238,7 @@ return ui.component(function(props: Props): Node
 			})),
 			label(function(): string
 				return cur().title
-			end, strong, nil)
+			end, strong, nil, nil, nil, is_draft)
 		)
 		local function tiled(): string?
 			if not details.project_icon:get() or SessionRow.groups_by(by_here:get(), "project") then
@@ -1272,14 +1277,14 @@ return ui.component(function(props: Props): Node
 			title,
 		}
 		local body = row {
-			class = "session-row",
+			class = if s.draft then "session-row draft-row" else "session-row",
 			provide = { session = s.id },
 			ref = card_ref,
 			on_press = if in_flyout
 				then nil
 				else function(e: PointerEvent)
 					card.hide(true)
-					if e.clicks == 2 and not e.shift and props.on_rename then
+					if e.clicks == 2 and not e.shift and not is_draft() and props.on_rename then
 						ui.after(0, function()
 							session_renaming:set(s.id)
 						end)
@@ -1320,23 +1325,33 @@ return ui.component(function(props: Props): Node
 						hovered = hovered,
 						jump = jump,
 						action = ui.show(
-							function(): boolean
-								return on_shelf:get()
-							end,
+							is_draft,
 							function(): Node
-								return corner("ds.sidebar.unarchive", "inbox", function()
-									if props.on_unarchive then
-										props.on_unarchive(s.id)
+								return corner("ds.sidebar.discard_draft", "close", function()
+									if props.on_discard then
+										props.on_discard(s.id)
 									end
 								end)
 							end,
-							function(): Node
-								return corner("ds.sidebar.archive", "archive-minimalistic", function()
-									if props.on_archive then
-										props.on_archive(s.id)
-									end
-								end)
-							end
+							ui.show(
+								function(): boolean
+									return on_shelf:get()
+								end,
+								function(): Node
+									return corner("ds.sidebar.unarchive", "inbox", function()
+										if props.on_unarchive then
+											props.on_unarchive(s.id)
+										end
+									end)
+								end,
+								function(): Node
+									return corner("ds.sidebar.archive", "archive-minimalistic", function()
+										if props.on_archive then
+											props.on_archive(s.id)
+										end
+									end)
+								end
+							)
 						),
 					}
 				),
@@ -1420,7 +1435,7 @@ return ui.component(function(props: Props): Node
 				dnd.grab_dy = e.local_y
 			end,
 			on_drag = function(): any
-				if on_shelf:peek() then
+				if on_shelf:peek() or cur().draft then
 					return nil
 				end
 				local from = if list_now then list_now() else list :: string
@@ -1586,15 +1601,17 @@ return ui.component(function(props: Props): Node
 		local now = os.time()
 		local ages: { [string]: number } = {}
 		local order: { [string]: number } = {}
+		local prev_draft = true
 		local prev_age = -math.huge
 		local already_sorted = true
 		for i, s in sessions do
 			if not placed[s.id] then
+				local is_d = s.draft == true
 				local age = age_at(s, made, now)
-				if age < prev_age then
+				if (is_d and not prev_draft) or (is_d == prev_draft and age < prev_age) then
 					already_sorted = false
 				end
-				prev_age = age
+				prev_draft, prev_age = is_d, age
 				order[s.id] = i
 				ages[s.id] = age
 				table.insert(sorted, s)
@@ -1602,6 +1619,10 @@ return ui.component(function(props: Props): Node
 		end
 		if #sorted > 1 and not already_sorted then
 			table.sort(sorted, function(a: Session, b: Session): boolean
+				local da, db = a.draft == true, b.draft == true
+				if da ~= db then
+					return da
+				end
 				local x, y = ages[a.id], ages[b.id]
 				if x ~= y then
 					return x < y
@@ -2641,7 +2662,7 @@ return ui.component(function(props: Props): Node
 				local within: { [string]: boolean } = {}
 				local past = 0
 				for i, sess in all do
-					if i <= GROUP_FIRST or sess.id == open_id or peeks(sess) then
+					if i <= GROUP_FIRST or sess.id == open_id or peeks(sess) or sess.draft == true then
 						within[sess.id] = true
 					else
 						past += 1

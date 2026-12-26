@@ -15,6 +15,7 @@ local locale = require("@self/locale")
 local EditorMenu = require("@self/editor_menu")
 
 export type Session = {
+	draft: boolean?,
 	status: status.Kind?,
 	time: (number | string)?,
 	agent: Mark.Name?,
@@ -1426,8 +1427,9 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		local s = item.session
 		local inner: Node? = nil
 		if s then
-			inner = if s.agent
-				then Mark { name = s.agent, size = 14, bare = true }
+			inner = if s.draft
+				then ui.div { color = "$zeronium.tone.accent.ink", Icon { name = "pen-new-square", size = 14 } }
+				elseif s.agent then Mark { name = s.agent, size = 14, bare = true }
 				else ui.div { w = 5, h = 5, rounded = "$radius.full", bg = "$text.disabled" }
 		elseif item.hue or item.src or item.emoji then
 			inner = Tile { label = item.label, hue = item.hue, seed = item.seed, src = item.src, emoji = item.emoji, size = SLOT, project = item.project }
@@ -1578,8 +1580,16 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 			if s then
 				tall = true
 				local line: { Node } = {
-					live(item.id, "label", item.label, { text_size = "$font.size.md", color = if s.archived then "$text.secondary" else "$text.primary", grow = 1 }),
+					live(item.id, "label", item.label, {
+						text_size = "$font.size.md",
+						italic = s.draft == true,
+						color = if s.archived then "$text.secondary" else "$text.primary",
+						grow = 1,
+					}),
 				}
+				if s.draft then
+					table.insert(line, tag(locale.s("ds.sidebar.draft")))
+				end
 				if s.archived then
 					table.insert(line, tag(locale.s("ds.command_palette.archived")))
 				end

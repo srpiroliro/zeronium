@@ -2230,6 +2230,17 @@ ui.command {
 		route.new_chat("atlas")
 	end,
 }
+ui.command {
+	id = "go_draft",
+	title = "Open latest draft",
+	run = function()
+		local drafts = require("@app/screens/chat/drafts")
+		local list = drafts.list()
+		if list[1] then
+			route.open_draft(list[1].id)
+		end
+	end,
+}
 
 ui.command {
 	id = "catalog_grows",
