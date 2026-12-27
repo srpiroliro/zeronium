@@ -33,7 +33,7 @@ function M.create(device: string, path: string, git: boolean, repo: string?): an
 	return ui.call("projects.create", { device = device, path = path, git = git, repo = repo })
 end
 
--- A project the person just added here (or added again): the sidebar puts it in the profile it shows.
+-- Optional hook notified when a project is added here.
 local on_made: ((id: string) -> ())? = nil
 function M.when_made(fn: (id: string) -> ())
 	on_made = fn

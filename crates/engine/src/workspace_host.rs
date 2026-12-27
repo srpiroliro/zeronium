@@ -2032,6 +2032,7 @@ mod tests {
             SidebarProfileChange::Create {
                 id: "p".into(),
                 name: "Work".into(),
+                icon: None,
             },
         );
         change(
@@ -2045,6 +2046,8 @@ mod tests {
             id: "p".into(),
             name: "Work".into(),
             space_ids: spaces.iter().map(|s| s.to_string()).collect(),
+            collapsed: false,
+            icon: None,
         };
         let state = host_a.sidebar_preferences_snapshot();
         assert_eq!(state.profiles, [work(&["s1"])]);

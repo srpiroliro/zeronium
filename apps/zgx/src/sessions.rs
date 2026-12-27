@@ -6,7 +6,7 @@ use std::{
 };
 
 use serde_json::{Value as Json, json};
-use zeronium_proto::{ChatIndicator, SeenMarks, Session, SidebarPinChange, SidebarProfile, SidebarProfileChange, SleepState};
+use zeronium_proto::{ChatIndicator, SeenMarks, Session, SidebarPinChange, SidebarProfile, SidebarProfileChange, SidebarProfileIcon, SleepState};
 use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Shared, Value};
 
@@ -1278,8 +1278,8 @@ impl Sessions {
         Ok(Value::from(id.as_str()))
     }
 
-    /// `places.profiles`, built again only when they change: a profile can hold
-    /// thousands of projects, and the rest of the sidebar publishes far more often.
+    /// `places.profiles` (project sections), built again only when they change:
+    /// a section can hold many projects, and the rest of the sidebar publishes far more often.
     fn profiles_value(&self, profiles: &[SidebarProfile]) -> Value {
         let mut shown = self.shown_profiles.borrow_mut();
         if let Some((was, value)) = &*shown
@@ -1291,10 +1291,25 @@ impl Sessions {
             profiles
                 .iter()
                 .map(|p| {
+                    let icon = p.icon.as_ref().map_or(Value::Nil, |i| {
+                        let mut fields: Vec<(&str, Value)> = Vec::new();
+                        if let Some(e) = i.emoji.as_deref().filter(|s| !s.is_empty()) {
+                            fields.push(("emoji", Value::from(e)));
+                        }
+                        if let Some(name) = i.icon.as_deref().filter(|s| !s.is_empty()) {
+                            fields.push(("icon", Value::from(name)));
+                        }
+                        if let Some(h) = i.hue.as_deref().filter(|s| !s.is_empty()) {
+                            fields.push(("hue", Value::from(h)));
+                        }
+                        if fields.is_empty() { Value::Nil } else { Value::record(fields) }
+                    });
                     Value::record([
                         ("id", Value::from(p.id.as_str())),
                         ("name", Value::from(p.name.as_str())),
                         ("projects", Value::List(p.space_ids.iter().map(|id| Value::from(id.as_str())).collect())),
+                        ("collapsed", Value::Bool(p.collapsed)),
+                        ("icon", icon),
                     ])
                 })
                 .collect(),
@@ -1615,42 +1630,99 @@ fn places_of_json(value: &Json) -> Places {
             .into_iter()
             .flatten()
             .filter_map(|p| {
+                let icon = p.get("icon")
+                    .filter(|v| !v.is_null())
+                    .and_then(|v| serde_json::from_value::<SidebarProfileIcon>(v.clone()).ok())
+                    .and_then(|i| i.normalized().ok().flatten());
                 Some(SidebarProfile {
                     id: p["id"].as_str().filter(|id| !id.is_empty())?.into(),
                     name: p["name"].as_str().unwrap_or_default().into(),
                     space_ids: ids(&p["spaceIds"]),
+                    collapsed: p["collapsed"].as_bool().unwrap_or(false),
+                    icon,
                 })
             })
             .collect(),
     }
 }
 
-/// The changes one `sessions.profile` call asks for: `{ action, id, name?,
-/// spaceId?, spaceIds? }`, a `create` with `spaceIds` filling the new profile.
+fn profile_icon_of_value(value: Option<&Value>) -> Option<SidebarProfileIcon> {
+    let icon = value?;
+    if matches!(icon, Value::Nil) {
+        return None;
+    }
+    let part = |key: &str| icon.field(key).map(text).filter(|s| !s.trim().is_empty());
+    SidebarProfileIcon {
+        emoji: part("emoji"),
+        icon: part("icon"),
+        hue: part("hue"),
+    }
+    .normalized()
+    .ok()
+    .flatten()
+}
+
+/// The changes one `sessions.profile` call asks for:
+/// `{ action, id?, name?, icon?, collapsed?, spaceId?, spaceIds?, profileId?, after?, before? }`.
 fn profile_changes_of_value(value: &Value) -> Vec<SidebarProfileChange> {
     let field = |key: &str| value.field(key).map(text).unwrap_or_default();
+    let opt = |key: &str| value.field(key).map(text).filter(|s| !s.is_empty());
+    let action = field("action");
+    if action == "assign" {
+        let space_id = field("spaceId");
+        if space_id.is_empty() {
+            return Vec::new();
+        }
+        return vec![SidebarProfileChange::Assign {
+            space_id,
+            profile_id: opt("profileId"),
+            after: opt("after"),
+            before: opt("before"),
+        }];
+    }
     let id = field("id");
     if id.is_empty() {
         return Vec::new();
     }
     let space_id = field("spaceId");
-    match field("action").as_str() {
-        "create" => std::iter::once(SidebarProfileChange::Create { id: id.clone(), name: field("name") })
-            .chain(
-                value
-                    .field("spaceIds")
-                    .map(Value::list)
-                    .unwrap_or_default()
-                    .iter()
-                    .map(text)
-                    .filter(|s| !s.is_empty())
-                    .map(|space_id| SidebarProfileChange::Add { id: id.clone(), space_id }),
-            )
-            .collect(),
+    match action.as_str() {
+        "create" => {
+            let icon = profile_icon_of_value(value.field("icon"));
+            std::iter::once(SidebarProfileChange::Create { id: id.clone(), name: field("name"), icon })
+                .chain(
+                    value
+                        .field("spaceIds")
+                        .map(Value::list)
+                        .unwrap_or_default()
+                        .iter()
+                        .map(text)
+                        .filter(|s| !s.is_empty())
+                        .map(|space_id| SidebarProfileChange::Assign {
+                            space_id,
+                            profile_id: Some(id.clone()),
+                            after: None,
+                            before: None,
+                        }),
+                )
+                .collect()
+        }
         "rename" => vec![SidebarProfileChange::Rename { id, name: field("name") }],
+        "set_icon" => vec![SidebarProfileChange::SetIcon {
+            id,
+            icon: profile_icon_of_value(value.field("icon")),
+        }],
+        "collapse" => vec![SidebarProfileChange::Collapse {
+            id,
+            collapsed: value.field("collapsed").is_some_and(Value::truthy),
+        }],
         "delete" => vec![SidebarProfileChange::Delete { id }],
         "add" if !space_id.is_empty() => vec![SidebarProfileChange::Add { id, space_id }],
         "remove" if !space_id.is_empty() => vec![SidebarProfileChange::Remove { id, space_id }],
+        "move" => vec![SidebarProfileChange::Move {
+            id,
+            after: opt("after"),
+            before: opt("before"),
+        }],
         _ => Vec::new(),
     }
 }
@@ -1949,7 +2021,13 @@ mod tests {
     }
 
     fn profile(id: &str, name: &str, spaces: &[&str]) -> SidebarProfile {
-        SidebarProfile { id: id.into(), name: name.into(), space_ids: spaces.iter().map(|s| s.to_string()).collect() }
+        SidebarProfile {
+            id: id.into(),
+            name: name.into(),
+            space_ids: spaces.iter().map(|s| s.to_string()).collect(),
+            collapsed: false,
+            icon: None,
+        }
     }
 
     fn shown_profiles(s: &Sessions) -> Vec<(String, String, Vec<String>)> {
@@ -2011,15 +2089,42 @@ mod tests {
         assert_eq!(
             made,
             [
-                SidebarProfileChange::Create { id: "p".into(), name: "Work".into() },
-                SidebarProfileChange::Add { id: "p".into(), space_id: "s1".into() },
-                SidebarProfileChange::Add { id: "p".into(), space_id: "s2".into() },
+                SidebarProfileChange::Create { id: "p".into(), name: "Work".into(), icon: None },
+                SidebarProfileChange::Assign { space_id: "s1".into(), profile_id: Some("p".into()), after: None, before: None },
+                SidebarProfileChange::Assign { space_id: "s2".into(), profile_id: Some("p".into()), after: None, before: None },
             ]
         );
         let one = |fields: Vec<(&str, Value)>| profile_changes_of_value(&Value::record(fields));
         assert_eq!(
             one(vec![("action", Value::from("create")), ("id", Value::from("p")), ("name", Value::from("Work"))]),
-            [SidebarProfileChange::Create { id: "p".into(), name: "Work".into() }]
+            [SidebarProfileChange::Create { id: "p".into(), name: "Work".into(), icon: None }]
+        );
+        assert_eq!(
+            one(vec![
+                ("action", Value::from("set_icon")),
+                ("id", Value::from("p")),
+                ("icon", Value::record([("emoji", Value::from("🚀")), ("hue", Value::from("blue"))])),
+            ]),
+            [SidebarProfileChange::SetIcon {
+                id: "p".into(),
+                icon: Some(SidebarProfileIcon { emoji: Some("🚀".into()), icon: None, hue: Some("blue".into()) }),
+            }]
+        );
+        assert_eq!(
+            one(vec![("action", Value::from("collapse")), ("id", Value::from("p")), ("collapsed", Value::Bool(true))]),
+            [SidebarProfileChange::Collapse { id: "p".into(), collapsed: true }]
+        );
+        assert_eq!(
+            one(vec![("action", Value::from("move")), ("id", Value::from("p")), ("before", Value::from("q"))]),
+            [SidebarProfileChange::Move { id: "p".into(), after: None, before: Some("q".into()) }]
+        );
+        assert_eq!(
+            one(vec![("action", Value::from("assign")), ("spaceId", Value::from("s1")), ("profileId", Value::from("p")), ("after", Value::from("s0"))]),
+            [SidebarProfileChange::Assign { space_id: "s1".into(), profile_id: Some("p".into()), after: Some("s0".into()), before: None }]
+        );
+        assert_eq!(
+            one(vec![("action", Value::from("assign")), ("spaceId", Value::from("s1"))]),
+            [SidebarProfileChange::Assign { space_id: "s1".into(), profile_id: None, after: None, before: None }]
         );
         assert_eq!(
             one(vec![("action", Value::from("rename")), ("id", Value::from("p")), ("name", Value::from("Job"))]),
@@ -2045,8 +2150,8 @@ mod tests {
             s.queue.borrow().iter().cloned().collect::<Vec<_>>(),
             [
                 json!({ "action": "profile", "change": { "action": "create", "id": "p", "name": "Work" } }),
-                json!({ "action": "profile", "change": { "action": "add", "id": "p", "spaceId": "s1" } }),
-                json!({ "action": "profile", "change": { "action": "add", "id": "p", "spaceId": "s2" } }),
+                json!({ "action": "profile", "change": { "action": "assign", "spaceId": "s1", "profileId": "p" } }),
+                json!({ "action": "profile", "change": { "action": "assign", "spaceId": "s2", "profileId": "p" } }),
             ]
         );
         assert_eq!(shown_profiles(&s)[0].2, ["s1", "s2"]);
@@ -2784,6 +2889,31 @@ mod bench {
         assert_eq!(s.published.get(), before + 1, "a's run shows");
         assert_eq!(*s.shown_live.borrow(), live_states(&live, now));
         CLOCK.with(|c| c.set(None));
+    }
+
+    #[test]
+    fn sidebar_project_sections_luau_tests_pass() {
+        let ui = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui");
+        for filter in [
+            "the foot's picker lists only All, devices, and Manage devices (no profiles)",
+            "migrated profiles appear as collapsible project sections above unsectioned Projects",
+            "a sectioned project stays visible even with no chats yet",
+            "creating a section supports name validation and custom round icons (generated, icon, emoji)",
+            "editing a section renames it and updates its icon; deleting returns its projects to Projects",
+            "a project's menu moves it between sections, removes it, or creates a new section with it",
+            "projects drag into, between, and out of sections, and sections drag to reorder",
+            "an outdated host refuses section edits cleanly instead of failing",
+            "a legacy profile scope falls back cleanly to All",
+        ] {
+            let report = zgx_script::test_runner::run(&ui, Some(filter), |outcome| {
+                if let Some(failure) = &outcome.failure {
+                    eprintln!("{}: {failure}", outcome.name);
+                }
+            })
+            .expect("luau tests load");
+            assert_eq!(report.outcomes.len(), 1, "expected 1 test for {filter:?}, got {}", report.outcomes.len());
+            assert_eq!(report.failed(), 0, "luau test {filter:?} failed");
+        }
     }
 
     #[test]
