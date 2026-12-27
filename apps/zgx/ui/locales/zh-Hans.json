@@ -468,8 +468,12 @@
       "pinned": "已置顶",
       "drop_to_pin": "拖到此处以置顶",
       "drop_sessions": "将会话拖到此处",
+      "drop_projects": "将项目拖到此处",
+      "drop_to_unsection": "拖到此处移出分区",
       "archived": "已归档",
       "section_options": "分区选项",
+      "edit_section": "编辑分区…",
+      "new_project_section": "新建分区",
       "rename": "重命名",
       "archive_all": "全部归档",
       "delete": "删除",
@@ -496,6 +500,7 @@
         "sort": "排序",
         "show": "显示",
         "compact": "紧凑",
+        "create_project_section": "新建项目分区…",
         "create_section": "创建分区",
         "keep_active": "折叠时显示活跃会话",
         "devices_first": "设备优先",
@@ -2762,28 +2767,29 @@
         "label": "环境",
         "all": "全部",
         "this_device": "此设备",
-        "manage": "管理设备",
-        "new_profile": "新建配置…",
-        "edit_profile": "编辑配置…"
+        "manage": "管理设备"
       },
-      "profile": {
-        "about": "配置是一组项目。在侧边栏底部选择它,只看它的项目。你的其他设备也会有它。",
-        "new_title": "新建配置",
-        "edit_title": "编辑配置",
+      "section_editor": {
+        "about": "分区在侧边栏中对项目分组，并在所有设备间同步。",
+        "new_title": "新建分区",
+        "edit_title": "编辑分区",
         "name": "名称",
         "name_placeholder": "工作、客户、个人项目…",
-        "need_name": "请为配置命名。",
-        "outdated": "这台电脑上的 Zeronium 需要更新才能保存配置。更新后再保存。",
-        "projects": "{n, plural, =0 {项目} other {项目 · 已选 # 个}}",
-        "search": "搜索项目…",
-        "all_shown": "{n, plural, other {显示的全部 # 个项目}}",
-        "none_found": "没有匹配的项目。",
-        "more": "{n, plural, other {还有 # 个项目:搜索以缩小范围}}",
+        "need_name": "请为分区命名。",
+        "outdated": "这台电脑上的 Zeronium 需要更新才能保存分区。更新后再保存。",
+        "icon": "图标",
+        "preview": "分区圆形图标",
+        "kind": {
+          "generated": "自动生成",
+          "icon": "图标",
+          "emoji": "表情"
+        },
+        "generated_hint": "圆形生成图案，可自选颜色。",
         "create": "创建",
         "save": "保存",
-        "delete": "删除配置…",
-        "delete_title": "删除 {name}?",
-        "delete_body": "只删除配置,所有设备上都会删除。它的项目和对话保持不变。"
+        "delete": "删除分区…",
+        "delete_title": "删除 {name}？",
+        "delete_body": "仅在所有设备上删除此分区。其中的项目和对话会回到“项目”列表。"
       },
       "you": "你",
       "filter": {
@@ -2835,8 +2841,9 @@
         "rename": "重命名…",
         "remove": "移除…",
         "edit_project": "编辑项目…",
-        "profiles": "配置",
-        "new_profile": "用此项目新建配置…"
+        "move_to_section": "移至分区",
+        "remove_from_section": "移出分区",
+        "new_project_section": "用此项目新建分区…"
       },
       "project": {
         "rename_title": "重命名项目",

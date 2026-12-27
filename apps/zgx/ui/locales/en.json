@@ -468,8 +468,12 @@
       "pinned": "Pinned",
       "drop_to_pin": "Drop here to pin",
       "drop_sessions": "Drop sessions here",
+      "drop_projects": "Drop projects here",
+      "drop_to_unsection": "Drop here to move out of section",
       "archived": "Archived",
       "section_options": "Section options",
+      "edit_section": "Edit section…",
+      "new_project_section": "New section",
       "rename": "Rename",
       "archive_all": "Archive all",
       "delete": "Delete",
@@ -496,6 +500,7 @@
         "sort": "Sort",
         "show": "Show",
         "compact": "Compact",
+        "create_project_section": "New project section…",
         "create_section": "Create section",
         "keep_active": "Active when collapsed",
         "devices_first": "Devices first",
@@ -2762,28 +2767,29 @@
         "label": "Environment",
         "all": "All",
         "this_device": "This device",
-        "manage": "Manage devices",
-        "new_profile": "New profile…",
-        "edit_profile": "Edit profile…"
+        "manage": "Manage devices"
       },
-      "profile": {
-        "about": "A profile is a group of projects. Choose it at the foot of the sidebar to see only its projects. Your other devices get it too.",
-        "new_title": "New profile",
-        "edit_title": "Edit profile",
+      "section_editor": {
+        "about": "Sections group your projects in the sidebar and sync across your devices.",
+        "new_title": "New section",
+        "edit_title": "Edit section",
         "name": "Name",
         "name_placeholder": "Work, Clients, Side projects…",
-        "need_name": "Give the profile a name.",
-        "outdated": "Zeronium on this computer needs an update to save profiles. Update it, then save again.",
-        "projects": "{n, plural, =0 {Projects} one {Projects · # chosen} other {Projects · # chosen}}",
-        "search": "Search projects…",
-        "all_shown": "{n, plural, one {The # project shown} other {All # projects shown}}",
-        "none_found": "No projects match.",
-        "more": "{n, plural, one {# more project: search to narrow} other {# more projects: search to narrow}}",
+        "need_name": "Give the section a name.",
+        "outdated": "Zeronium on this computer needs an update to save sections. Update it, then save again.",
+        "icon": "Icon",
+        "preview": "The section's round icon",
+        "kind": {
+          "generated": "Generated",
+          "icon": "Icon",
+          "emoji": "Emoji"
+        },
+        "generated_hint": "A round generated pattern, in the color you choose.",
         "create": "Create",
         "save": "Save",
-        "delete": "Delete profile…",
+        "delete": "Delete section…",
         "delete_title": "Delete {name}?",
-        "delete_body": "Only the profile goes, on every device. Its projects and chats stay as they are."
+        "delete_body": "Only the section goes, on every device. Its projects and chats move back to Projects."
       },
       "you": "You",
       "filter": {
@@ -2835,8 +2841,9 @@
         "rename": "Rename…",
         "remove": "Remove…",
         "edit_project": "Edit project…",
-        "profiles": "Profiles",
-        "new_profile": "New profile with this project…"
+        "move_to_section": "Move to section",
+        "remove_from_section": "Remove from section",
+        "new_project_section": "New section with this project…"
       },
       "project": {
         "rename_title": "Rename project",

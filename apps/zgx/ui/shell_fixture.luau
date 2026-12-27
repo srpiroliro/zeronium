@@ -239,7 +239,14 @@ local no_engine = false
 local function profiles_of(list: { any }?): { any }
 	local out = {}
 	for _, prof in list or {} do
-		table.insert(out, { id = prof.id, name = prof.name, projects = table.clone(prof.projects) })
+		local ic = if type(prof.icon) == "table" then { emoji = prof.icon.emoji, icon = prof.icon.icon, hue = prof.icon.hue } else nil
+		table.insert(out, {
+			id = prof.id,
+			name = prof.name,
+			projects = table.clone(prof.projects),
+			collapsed = prof.collapsed == true,
+			icon = ic,
+		})
 	end
 	return out
 end
@@ -338,24 +345,88 @@ local change_profile = stub.change_profile
 ui.command { id = "fixture.profiles_outdated", title = "Fixture: an app without profiles", menu = "Fixture", run = function()
 	stub.change_profile = change_profile
 end }
--- A profile's change, kept as the engine would: the sidebar's picker and editor go through it.
+-- A project section's change, kept as the engine would: the sidebar's sections and editor go through it.
 stub.change_profile = function(change: any): boolean
-	note(`profile:{change.action}:{change.id}`)
+	if change.action == "assign" then
+		note(`profile:assign:{change.spaceId}:{change.profileId or "none"}`)
+	else
+		note(`profile:{change.action}:{change.id}`)
+	end
 	local list = model.places.profiles or {}
+	local function place_in(arr: { any }, item: any, key_of: (any) -> string, after_id: string?, before_id: string?)
+		local at: number? = nil
+		if after_id then
+			for i, v in arr do
+				if key_of(v) == after_id then
+					at = i + 1
+					break
+				end
+			end
+		end
+		if not at and before_id then
+			for i, v in arr do
+				if key_of(v) == before_id then
+					at = i
+					break
+				end
+			end
+		end
+		table.insert(arr, at or (#arr + 1), item)
+	end
 	local at: number? = nil
-	for i, prof in list do
-		if prof.id == change.id then
-			at = i
+	if change.id then
+		for i, prof in list do
+			if prof.id == change.id then
+				at = i
+			end
 		end
 	end
 	if change.action == "create" then
 		if not at then
-			table.insert(list, { id = change.id, name = change.name, projects = table.clone(change.spaceIds or {}) })
+			local spaces = table.clone(change.spaceIds or {})
+			if #spaces > 0 then
+				local taken: { [string]: boolean } = {}
+				for _, sid in spaces do
+					taken[sid] = true
+				end
+				for _, other in list do
+					local kept: { string } = {}
+					for _, sid in other.projects do
+						if not taken[sid] then
+							table.insert(kept, sid)
+						end
+					end
+					other.projects = kept
+				end
+			end
+			local ic = if type(change.icon) == "table" then { emoji = change.icon.emoji, icon = change.icon.icon, hue = change.icon.hue } else nil
+			table.insert(list, { id = change.id, name = change.name, projects = spaces, collapsed = false, icon = ic })
+		end
+	elseif change.action == "assign" then
+		for _, other in list do
+			local idx = table.find(other.projects, change.spaceId)
+			if idx then
+				table.remove(other.projects, idx)
+			end
+		end
+		if change.profileId then
+			for _, other in list do
+				if other.id == change.profileId then
+					place_in(other.projects, change.spaceId, function(s: string): string
+						return s
+					end, change.after, change.before)
+					break
+				end
+			end
 		end
 	elseif at then
 		local prof = list[at]
 		if change.action == "rename" then
 			prof.name = change.name
+		elseif change.action == "set_icon" then
+			prof.icon = if type(change.icon) == "table" then { emoji = change.icon.emoji, icon = change.icon.icon, hue = change.icon.hue } else nil
+		elseif change.action == "collapse" then
+			prof.collapsed = change.collapsed == true
 		elseif change.action == "delete" then
 			table.remove(list, at)
 		elseif change.action == "add" and not table.find(prof.projects, change.spaceId) then
@@ -365,6 +436,11 @@ stub.change_profile = function(change: any): boolean
 			if i then
 				table.remove(prof.projects, i)
 			end
+		elseif change.action == "move" then
+			table.remove(list, at)
+			place_in(list, prof, function(p: any): string
+				return p.id
+			end, change.after, change.before)
 		end
 	end
 	model.places.profiles = list
@@ -1351,13 +1427,49 @@ ui.command {
 }
 ui.command {
 	id = "profiles",
-	title = "Two profiles: Work (Borealis) and Home (Atlas)",
+	title = "Two migrated sections: Work (Borealis) and Home (Atlas)",
 	run = function()
 		model.places.profiles = {
 			{ id = "work", name = "Work", projects = { "borealis" } },
 			{ id = "home", name = "Home", projects = { "atlas" } },
 		}
 		publish()
+	end,
+}
+ui.command {
+	id = "project_sections",
+	title = "Three styled project sections (icon, emoji, generated)",
+	run = function()
+		model.places.profiles = {
+			{ id = "devstudios", name = "DevStudios", projects = { "borealis" }, icon = { icon = "terminal", hue = "indigo" } },
+			{ id = "infopros", name = "Infopros - GHL", projects = { "atlas" }, icon = { emoji = "🚀", hue = "emerald" } },
+			{ id = "clients", name = "Client Labs", projects = { "cobalt" }, collapsed = true, icon = { hue = "amber" } },
+		}
+		publish()
+	end,
+}
+ui.command {
+	id = "fixture.section_editor_new",
+	title = "Fixture: open New section dialog (generated)",
+	menu = "Fixture",
+	run = function()
+		require("@app/screens/shell/sidebar").edit_project_section(nil, nil, { kind = "generated", hue = "violet" })
+	end,
+}
+ui.command {
+	id = "fixture.section_editor_icon",
+	title = "Fixture: open Edit section dialog (icon)",
+	menu = "Fixture",
+	run = function()
+		require("@app/screens/shell/sidebar").edit_project_section("devstudios", nil, { kind = "icon" })
+	end,
+}
+ui.command {
+	id = "fixture.section_editor_emoji",
+	title = "Fixture: open Edit section dialog (emoji)",
+	menu = "Fixture",
+	run = function()
+		require("@app/screens/shell/sidebar").edit_project_section("infopros", nil, { kind = "emoji" })
 	end,
 }
 ui.command {

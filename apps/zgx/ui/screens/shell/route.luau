@@ -568,9 +568,8 @@ local function placed(project: string?, device: string): (string?, string)
 end
 
 -- What the sidebar's foot picker shows, when not everything: an environment (device), where a new
--- chat starts; or a profile's projects, a new chat starting in one of them (`first`: the one last
--- worked in, else its first).
-export type Narrowed = { device: string?, projects: { string }?, first: string? }
+-- chat starts.
+export type Narrowed = { device: string? }
 local narrowed_on: () -> Narrowed? = function(): Narrowed?
 	return nil
 end
@@ -580,16 +579,11 @@ end
 
 -- A new chat with no place of its own (the sidebar's New chat, cmd+N, the palette's) starts outside
 -- any project, on this device or the environment the sidebar's foot shows, whatever chat or project
--- was open last. A project's own `+` (and every "New chat in…") passes its project. A profile shows
--- no projectless chats, so there it starts in the profile's project instead.
+-- was open last. A project's own `+` (and every "New chat in…") passes its project.
 function M.new_chat(project: string?, device: string?)
 	if project == nil and device == nil then
 		local only = narrowed_on()
-		if only and only.projects and only.first then
-			project = only.first
-		else
-			project, device = "none", (if only then only.device else nil) or sessions.here:peek()
-		end
+		project, device = "none", (if only then only.device else nil) or sessions.here:peek()
 	end
 	local on: string? = nil
 	local unchosen = false

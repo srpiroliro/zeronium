@@ -41,7 +41,9 @@ export type Session = {
 }
 export type PullRequest = { number: number, state: ("open" | "merged" | "closed" | "draft")?, title: string? }
 -- `device` names the one device a project lives on when that isn't this one.
-export type Project = { id: string, name: string, device: string?, hue: string?, seed: string?, src: string?, emoji: string?, icon: string?, empty: boolean?, unused: boolean?, sessions: { Session } }
+export type Project = { id: string, name: string, device: string?, hue: string?, seed: string?, src: string?, emoji: string?, icon: string?, empty: boolean?, unused: boolean?, sectionable: boolean?, sessions: { Session } }
+export type ProjectSectionIcon = { emoji: string?, icon: string?, hue: string? }
+export type ProjectSection = { id: string, name: string, projects: { string }, collapsed: boolean?, icon: ProjectSectionIcon? }
 export type User = { id: string?, name: string, avatar: string? }
 export type Organize = string
 export type Details = {
@@ -110,12 +112,20 @@ export type Props = {
 	marked: State<{ [string]: boolean }>?,
 	menu_many: ((ids: { string }) -> { ContextMenu.Entry }?)?,
 	project_menu: ((id: string) -> { ContextMenu.Entry }?)?,
+	project_sections: Live<{ ProjectSection }>?,
+	on_new_project_section: (() -> ())?,
+	on_edit_project_section: ((id: string) -> ())?,
+	on_delete_project_section: ((id: string) -> ())?,
+	on_toggle_project_section: ((id: string, collapsed: boolean) -> ())?,
+	on_move_project_section: ((id: string, after: string?, before: string?) -> ())?,
+	on_assign_project: ((project_id: string, section_id: string?, after: string?, before: string?) -> ())?,
 }
 
 local WIDE, PAD, SLOT = 256, 8, 30
 local MIN_W, MAX_W = 242, 400
 local TALL = 46
 local TITLE = 24
+local PSEC_TITLE = 28
 local OPTICAL = -0.5
 local FLY_ROW = WIDE - PAD * 2
 local UNKNOWN = "Unknown device"
@@ -244,10 +254,14 @@ type Group = {
 	children: { Group }?,
 	empty: boolean?,
 	unused: boolean?,
+	sectionable: boolean?,
 }
 type Anim = { from: number, to: number, at: number, dur: number, delay: number, on_done: (() -> ())?, css: boolean? }
 type Fold = { key: string, is_open: () -> boolean, write: (boolean) -> (), h: Anim, o: Anim, present: boolean, together: boolean, dur: number? }
 type Gap = { list: string, index: number, h: number, a: Anim, closing: boolean }
+type ProjectDrag = { id: string, from_section: string? }
+type ProjectOver = { target: string, index: number, indicator_key: string?, indicator_edge: ("top" | "bottom")?, on_header: boolean? }
+type PsecOver = { target: string, after: boolean, indicator_key: string, indicator_edge: ("top" | "bottom") }
 type Item = {
 	kind: string,
 	key: string,
@@ -262,6 +276,9 @@ type Item = {
 	trunk: (() -> number)?,
 	g: Group?,
 	sec: Section?,
+	psec: ProjectSection?,
+	psec_id: string?,
+	psec_index: number?,
 	n: number?,
 	title: string?,
 	text: string?,
@@ -787,6 +804,10 @@ return ui.component(function(props: Props): Node
 		slides = {} :: { [string]: Anim },
 		slid = ui.use_state(0),
 		starting = nil :: Drag?,
+		project_drag = ui.use_state(nil :: ProjectDrag?),
+		project_over = ui.use_state(nil :: ProjectOver?),
+		psec_drag = ui.use_state(nil :: string?),
+		psec_over = ui.use_state(nil :: PsecOver?),
 	}
 	local renaming = ui.use_state(nil :: string?)
 	local session_renaming: State<string?> = props.renaming_session or ui.use_state(nil :: string?)
@@ -1551,18 +1572,26 @@ return ui.component(function(props: Props): Node
 		return false
 	end
 
-	local function section(title: Message, open: State<boolean>?, count: (() -> number)?): Node
+	local function section(title: Message, open: State<boolean>?, count: (() -> number)?, trail: Node?, trail_shown: (() -> boolean)?, highlighted: (() -> boolean)?): Node
 		local foldable = open ~= nil
 		return ui.div(folds({
 			class = "section-header",
 			w_full = true,
 			relative = true,
+			rounded = "$radius.md",
+			bg = if highlighted
+				then function(): string
+					return if highlighted() then "$zeronium.tone.accent.wash" else "#00000000"
+				end
+				else nil,
 			SessionRow.Section {
 				title = title,
 				open = if foldable then function(): boolean
 					return (open :: State<boolean>):get()
 				end else nil,
 				count = count,
+				trail = trail,
+				trail_shown = trail_shown,
 				on_toggle = if foldable
 					then function()
 						(open :: State<boolean>):set(not (open :: State<boolean>):peek())
@@ -1712,6 +1741,7 @@ return ui.component(function(props: Props): Node
 						where = if outer then nil else p.device,
 						empty = if subset_list == nil and p.empty == true and #p.sessions == 0 then true else nil,
 						unused = if subset_list == nil and p.unused == true and #p.sessions == 0 then true else nil,
+						sectionable = p.sectionable,
 						shows_tile = function(): boolean
 							return details.project_icon:get()
 						end,
@@ -2099,8 +2129,13 @@ return ui.component(function(props: Props): Node
 				local id = string.match(key, "^sec:(.*)$")
 				if id and (one.h.to == 1) == (f[id] == true) then
 					fold_set(one, not f[id])
-				elseif key == "empties" and (one.h.to == 1) ~= (f[EMPTIES] == true) then
-					fold_set(one, f[EMPTIES] == true)
+				else
+					local pid = string.match(key, "^psec:(.*)$")
+					if pid and (one.h.to == 1) == (f[`psec:{pid}`] == true) then
+						fold_set(one, not f[`psec:{pid}`])
+					elseif key == "empties" and (one.h.to == 1) ~= (f[EMPTIES] == true) then
+						fold_set(one, f[EMPTIES] == true)
+					end
 				end
 			end
 		end)
@@ -2176,6 +2211,16 @@ return ui.component(function(props: Props): Node
 					f[id] = if on then nil else true
 					folded:set(f)
 				end)
+			end,
+			psec = function(id: string): Fold
+				local k = `psec:{id}`
+				return fold_of(k, function(): boolean
+					return not folded:peek()[k]
+				end, function(on: boolean)
+					local f = table.clone(folded:peek())
+					f[k] = if on then nil else true
+					folded:set(f)
+				end, true)
 			end,
 			more = function(key: string): Fold
 				return fold_of(`more:{key}`, function(): boolean
@@ -2567,10 +2612,201 @@ return ui.component(function(props: Props): Node
 			end
 		end
 		local all_groups, title = groups_of(by, placed)
+		local by_projects = SessionRow.levels(by)[1] == "project"
+		local psecs: { ProjectSection } = if by_projects then follow(props.project_sections, {} :: { ProjectSection }) else {}
+		local dragging_project = dnd.project_drag:get()
+		local function emit_group(g: Group, chain: { Fold }, only_peeks: boolean, outer: (() -> number)?, psec_id: string?, psec_index: number?)
+			local f = fold.group(g.key)
+			add({ kind = "group", key = `group:{g.key}`, place = "regular", psec_id = psec_id, psec_index = psec_index, chain = chain, g = g, trunk = outer, base = function(): number
+				return SLOT + gap_after
+			end })
+			local function trunk(): number
+				local from = if outer then outer() + SessionRow.BEND + SessionRow.REACH else 0
+				return from + (if g.shows_tile == nil or g.shows_tile() then SLOT / 2 else 12.5)
+			end
+			local inside = table.clone(chain)
+			table.insert(inside, f)
+			local open_now = f.present and not only_peeks
+			if g.children then
+				local spans: { { from: number, to: number } } = {}
+				local within: { [Group]: boolean } = {}
+				local past = 0
+				local peeking: { [Group]: boolean } = {}
+				for i, c in g.children do
+					local holds_open = false
+					for _, sess in listed(c.sessions) do
+						if peeks(sess) then
+							peeking[c] = true
+						end
+						if sess.id == open_id then
+							holds_open = true
+						end
+					end
+					if i <= GROUP_FIRST or holds_open or peeking[c] then
+						within[c] = true
+					else
+						past += 1
+					end
+				end
+				local pkey = `{g.key}/groups`
+				local xf = if past > 0 then fold.more(pkey) else nil
+				local paged = past > 0 and open_now
+				local more_chain = table.clone(inside)
+				if xf then
+					table.insert(more_chain, xf)
+				end
+				for _, c in g.children do
+					if open_now and within[c] then
+						local from = #items + 1
+						emit_group(c, inside, false, trunk, psec_id, nil)
+						table.insert(spans, { from = from, to = #items })
+					elseif open_now and xf and xf.present then
+						local from = #items + 1
+						emit_group(c, more_chain, false, trunk, psec_id, nil)
+						table.insert(spans, { from = from, to = #items })
+					elseif not open_now and peeking[c] then
+						local from = #items + 1
+						emit_group(c, chain, true, trunk, psec_id, nil)
+						table.insert(spans, { from = from, to = #items })
+					end
+				end
+				if paged then
+					add({ kind = "pager", key = `more:{pkey}`, pkey = pkey, place = "regular", psec_id = psec_id, chain = inside, g = g, n = past, trunk = trunk, last = true, base = function(): number
+						return SLOT + gap_after
+					end })
+				end
+				for i, span in spans do
+					local head = items[span.from]
+					local final = i == #spans and not paged
+					head.last = final
+					if not final then
+						for j = span.from + 1, span.to do
+							local it = items[j]
+							local was = it.through
+							it.through = function(): { number }
+								local out = if was then table.clone(was()) else {}
+								table.insert(out, trunk())
+								return out
+							end
+						end
+					end
+				end
+				return
+			end
+			local all = listed(g.sessions)
+			local within: { [string]: boolean } = {}
+			local past = 0
+			for i, sess in all do
+				if i <= GROUP_FIRST or sess.id == open_id or peeks(sess) or sess.draft == true or (sess.terminals or 0) > 0 then
+					within[sess.id] = true
+				else
+					past += 1
+				end
+			end
+			local xf = if past > 0 then fold.more(g.key) else nil
+			local paged = past > 0 and open_now
+			local shown = folding(chain, f)
+			local before_sessions = #items
+			sessions_rows(g.key, all, by, inside, "regular", trunk, function(sess: Session): { Fold }?
+				local c = shown(sess)
+				if only_peeks and not peeks(sess) then
+					return nil
+				end
+				if c ~= nil and c ~= chain then
+					c = inside
+				end
+				if c == nil or within[sess.id] then
+					return c
+				end
+				if xf and xf.present then
+					local more = table.clone(c)
+					table.insert(more, xf)
+					return more
+				end
+				return nil
+			end, paged)
+			if psec_id then
+				for k = before_sessions + 1, #items do
+					items[k].psec_id = psec_id
+				end
+			end
+			if paged then
+				add({ kind = "pager", key = `more:{g.key}`, place = "regular", psec_id = psec_id, chain = inside, g = g, n = past, trunk = trunk, last = true, base = function(): number
+					return SLOT + gap_after
+				end })
+			end
+		end
+		local claimed: { [string]: boolean } = {}
+		if by_projects and #psecs > 0 then
+			local by_pid: { [string]: Group } = {}
+			for _, g in all_groups do
+				if g.project then
+					by_pid[g.project] = g
+				end
+			end
+			for _, psec in psecs do
+				local own: { Group } = {}
+				for _, pid in psec.projects do
+					local g = by_pid[pid]
+					if g and not claimed[pid] then
+						claimed[pid] = true
+						table.insert(own, g)
+					end
+				end
+				if narrow and #own == 0 and dragging_project == nil then
+					continue
+				end
+				local pf = fold.psec(psec.id)
+				add({
+					kind = "psec",
+					key = `psec:{psec.id}`,
+					place = "regular",
+					psec_id = psec.id,
+					psec = psec,
+					n = #own,
+					chain = {},
+					base = function(): number
+						return PSEC_TITLE + gap_after
+					end,
+				})
+				if pf.present then
+					local pchain = { pf }
+					for idx, g in own do
+						emit_group(g, pchain, false, nil, psec.id, idx)
+					end
+					if #own == 0 then
+						add({
+							kind = "psec_drop",
+							key = `psec_drop:{psec.id}`,
+							place = "regular",
+							psec_id = psec.id,
+							chain = pchain,
+							text = "ds.sidebar.drop_projects",
+							base = function(): number
+								return 34 + gap_after
+							end,
+						})
+					end
+				end
+				add({
+					kind = "psec_room",
+					key = `room:psec:{psec.id}`,
+					place = "regular",
+					psec_id = psec.id,
+					chain = {},
+					base = function(): number
+						return 6
+					end,
+				})
+			end
+		end
 		local gs: { Group } = {}
 		local empties: { Group } = {}
 		local show_empties = fold.empties_shown()
 		for _, g in all_groups do
+			if g.project and claimed[g.project] then
+				continue
+			end
 			if g.unused and not show_empties then
 				continue
 			end
@@ -2581,131 +2817,28 @@ return ui.component(function(props: Props): Node
 			end
 		end
 		local gf = fold.groups()
-		local count = if by == "none" then #listed(gs[1].sessions) else #gs + #empties
+		local count = if by == "none" then (if gs[1] then #listed(gs[1].sessions) else 0) else #gs + #empties
 		add({ kind = "title", key = "title:groups", place = "regular", chain = {}, title = title, n = count, fold = fold.groups, open = fold.groups_open, base = title_h })
 		if gf.present then
 			local base = { gf }
-			local function emit_group(g: Group, chain: { Fold }, only_peeks: boolean, outer: (() -> number)?)
-				local f = fold.group(g.key)
-				add({ kind = "group", key = `group:{g.key}`, place = "regular", chain = chain, g = g, trunk = outer, base = function(): number
-					return SLOT + gap_after
-				end })
-				local function trunk(): number
-					local from = if outer then outer() + SessionRow.BEND + SessionRow.REACH else 0
-					return from + (if g.shows_tile == nil or g.shows_tile() then SLOT / 2 else 12.5)
-				end
-				local inside = table.clone(chain)
-				table.insert(inside, f)
-				local open_now = f.present and not only_peeks
-				if g.children then
-					local spans: { { from: number, to: number } } = {}
-					local within: { [Group]: boolean } = {}
-					local past = 0
-					local peeking: { [Group]: boolean } = {}
-					for i, c in g.children do
-						local holds_open = false
-						for _, sess in listed(c.sessions) do
-							if peeks(sess) then
-								peeking[c] = true
-							end
-							if sess.id == open_id then
-								holds_open = true
-							end
-						end
-						if i <= GROUP_FIRST or holds_open or peeking[c] then
-							within[c] = true
-						else
-							past += 1
-						end
-					end
-					local pkey = `{g.key}/groups`
-					local xf = if past > 0 then fold.more(pkey) else nil
-					local paged = past > 0 and open_now
-					local more_chain = table.clone(inside)
-					if xf then
-						table.insert(more_chain, xf)
-					end
-					for _, c in g.children do
-						if open_now and within[c] then
-							local from = #items + 1
-							emit_group(c, inside, false, trunk)
-							table.insert(spans, { from = from, to = #items })
-						elseif open_now and xf and xf.present then
-							local from = #items + 1
-							emit_group(c, more_chain, false, trunk)
-							table.insert(spans, { from = from, to = #items })
-						elseif not open_now and peeking[c] then
-							local from = #items + 1
-							emit_group(c, base, true, trunk)
-							table.insert(spans, { from = from, to = #items })
-						end
-					end
-					if paged then
-						add({ kind = "pager", key = `more:{pkey}`, pkey = pkey, place = "regular", chain = inside, g = g, n = past, trunk = trunk, last = true, base = function(): number
-							return SLOT + gap_after
-						end })
-					end
-					for i, span in spans do
-						local head = items[span.from]
-						local final = i == #spans and not paged
-						head.last = final
-						if not final then
-							for j = span.from + 1, span.to do
-								local it = items[j]
-								local was = it.through
-								it.through = function(): { number }
-									local out = if was then table.clone(was()) else {}
-									table.insert(out, trunk())
-									return out
-								end
-							end
-						end
-					end
-					return
-				end
-				local all = listed(g.sessions)
-				local within: { [string]: boolean } = {}
-				local past = 0
-				for i, sess in all do
-					if i <= GROUP_FIRST or sess.id == open_id or peeks(sess) or sess.draft == true or (sess.terminals or 0) > 0 then
-						within[sess.id] = true
-					else
-						past += 1
-					end
-				end
-				local xf = if past > 0 then fold.more(g.key) else nil
-				local paged = past > 0 and open_now
-				local shown = folding(base, f)
-				sessions_rows(g.key, all, by, inside, "regular", trunk, function(sess: Session): { Fold }?
-					local c = shown(sess)
-					if only_peeks and not peeks(sess) then
-						return nil
-					end
-					if c ~= nil and c ~= base then
-						c = inside
-					end
-					if c == nil or within[sess.id] then
-						return c
-					end
-					if xf and xf.present then
-						local more = table.clone(c)
-						table.insert(more, xf)
-						return more
-					end
-					return nil
-				end, paged)
-				if paged then
-					add({ kind = "pager", key = `more:{g.key}`, place = "regular", chain = inside, g = g, n = past, trunk = trunk, last = true, base = function(): number
-						return SLOT + gap_after
-					end })
-				end
-			end
 			for _, g in gs do
 				if by == "none" then
 					sessions_rows(g.key, listed(g.sessions), by, base, "regular")
 				else
-					emit_group(g, base, false, nil)
+					emit_group(g, base, false, nil, nil, nil)
 				end
+			end
+			if by_projects and #gs == 0 and #empties == 0 and dragging_project ~= nil and dragging_project.from_section ~= nil then
+				add({
+					kind = "unsection_drop",
+					key = "drop:unsectioned",
+					place = "regular",
+					chain = base,
+					text = "ds.sidebar.drop_to_unsection",
+					base = function(): number
+						return 34 + gap_after
+					end,
+				})
 			end
 			if #empties > 0 then
 				local ef = fold.empties()
@@ -2715,7 +2848,7 @@ return ui.component(function(props: Props): Node
 				if ef.present then
 					local inner = { gf, ef }
 					for _, g in empties do
-						emit_group(g, inner, false, nil)
+						emit_group(g, inner, false, nil, nil, nil)
 					end
 				end
 			end
@@ -2822,6 +2955,198 @@ return ui.component(function(props: Props): Node
 			end
 			return rest
 		end)
+	end
+
+	local function project_hover_at(sh: Shape, heights: { number }, top_y: number, y: number): ProjectOver?
+		local cy = y - top_y + list_offset:peek()
+		type PsecBlock = {
+			id: string,
+			header_key: string,
+			from: number,
+			to: number,
+			groups: { { id: string, key: string, from: number, to: number } },
+		}
+		local blocks: { PsecBlock } = {}
+		local block_by: { [string]: PsecBlock } = {}
+		local unsec_from: number? = nil
+		local top = 0
+		for i, it in sh.items do
+			local h = heights[i] or 0
+			if it.kind == "psec" and it.psec_id then
+				local b: PsecBlock = { id = it.psec_id, header_key = it.key, from = top, to = top + h, groups = {} }
+				table.insert(blocks, b)
+				block_by[it.psec_id] = b
+			elseif it.psec_id and block_by[it.psec_id] then
+				local b = block_by[it.psec_id]
+				b.to = top + h
+				if it.kind == "group" and it.g and it.g.project then
+					table.insert(b.groups, { id = it.g.project, key = it.key, from = top, to = top + h })
+				elseif #b.groups > 0 and it.kind ~= "psec_room" and it.kind ~= "psec_drop" then
+					b.groups[#b.groups].to = top + h
+				end
+			elseif it.key == "title:groups" then
+				unsec_from = top
+			end
+			top += h
+		end
+		local hit: ProjectOver? = nil
+		for _, b in blocks do
+			if cy >= b.from and cy < b.to then
+				if #b.groups == 0 then
+					hit = { target = b.id, index = 1, on_header = true }
+				elseif cy < b.groups[1].from then
+					hit = { target = b.id, index = 1, indicator_key = b.groups[1].key, indicator_edge = "top", on_header = true }
+				else
+					local placed_g = false
+					for idx, grp in b.groups do
+						if cy < grp.to or idx == #b.groups then
+							local mid = (grp.from + grp.to) / 2
+							if cy < mid then
+								hit = { target = b.id, index = idx, indicator_key = grp.key, indicator_edge = "top" }
+							else
+								local next_g = b.groups[idx + 1]
+								if next_g then
+									hit = { target = b.id, index = idx + 1, indicator_key = next_g.key, indicator_edge = "top" }
+								else
+									hit = { target = b.id, index = idx + 1, indicator_key = grp.key, indicator_edge = "bottom" }
+								end
+							end
+							placed_g = true
+							break
+						end
+					end
+					if not placed_g then
+						hit = { target = b.id, index = #b.groups + 1, on_header = true }
+					end
+				end
+				break
+			end
+		end
+		if not hit and unsec_from ~= nil and cy >= unsec_from then
+			hit = { target = "__unsectioned__", index = 1, on_header = true }
+		end
+		local prev = dnd.project_over:peek()
+		local same_hit = (prev == nil and hit == nil)
+			or (
+				prev ~= nil
+				and hit ~= nil
+				and prev.target == hit.target
+				and prev.index == hit.index
+				and prev.indicator_key == hit.indicator_key
+				and prev.indicator_edge == hit.indicator_edge
+				and prev.on_header == hit.on_header
+			)
+		if not same_hit then
+			dnd.project_over:set(hit)
+		end
+		return hit
+	end
+
+	local function project_drop(sh: Shape, heights: { number }, top_y: number, y: number, project_id: string, from_section: string?)
+		local over = project_hover_at(sh, heights, top_y, y)
+		dnd.project_drag:set(nil)
+		dnd.project_over:set(nil)
+		dnd.held:set(false)
+		dnd.drag_y = nil
+		if not over or not props.on_assign_project then
+			return
+		end
+		if over.target == "__unsectioned__" then
+			if from_section ~= nil then
+				props.on_assign_project(project_id, nil, nil, nil)
+			end
+			return
+		end
+		local target_sec = over.target
+		local visible: { string } = {}
+		for _, it in sh.items do
+			if it.kind == "group" and it.psec_id == target_sec and it.g and it.g.project then
+				table.insert(visible, it.g.project)
+			end
+		end
+		local old_pos = table.find(visible, project_id)
+		local others: { string } = {}
+		for _, pid in visible do
+			if pid ~= project_id then
+				table.insert(others, pid)
+			end
+		end
+		local pos = over.index
+		if old_pos and old_pos < pos then
+			pos -= 1
+		end
+		pos = math.clamp(pos, 1, #others + 1)
+		if old_pos and from_section == target_sec and old_pos == pos then
+			return
+		end
+		local after_id = if pos > 1 then others[pos - 1] else nil
+		local before_id = if pos <= #others then others[pos] else nil
+		props.on_assign_project(project_id, target_sec, after_id, before_id)
+	end
+
+	local function psec_hover_at(sh: Shape, heights: { number }, top_y: number, y: number, moving_id: string): PsecOver?
+		local cy = y - top_y + list_offset:peek()
+		local blocks: { { id: string, first_key: string, last_key: string, from: number, to: number } } = {}
+		local top = 0
+		for i, it in sh.items do
+			local h = heights[i] or 0
+			if it.kind == "psec" and it.psec_id then
+				table.insert(blocks, { id = it.psec_id, first_key = it.key, last_key = it.key, from = top, to = top + h })
+			elseif #blocks > 0 and it.psec_id == blocks[#blocks].id then
+				blocks[#blocks].to = top + h
+				if it.kind ~= "psec_room" then
+					blocks[#blocks].last_key = it.key
+				end
+			end
+			top += h
+		end
+		local hit: PsecOver? = nil
+		for _, b in blocks do
+			if cy < b.to or b == blocks[#blocks] then
+				if b.id ~= moving_id then
+					local after = cy > (b.from + b.to) / 2
+					hit = {
+						target = b.id,
+						after = after,
+						indicator_key = if after then b.last_key else b.first_key,
+						indicator_edge = if after then "bottom" else "top",
+					}
+				end
+				break
+			end
+		end
+		local prev = dnd.psec_over:peek()
+		local same_hit = (prev == nil and hit == nil)
+			or (prev ~= nil and hit ~= nil and prev.target == hit.target and prev.after == hit.after and prev.indicator_key == hit.indicator_key)
+		if not same_hit then
+			dnd.psec_over:set(hit)
+		end
+		return hit
+	end
+
+	local function psec_drop(sh: Shape, heights: { number }, top_y: number, y: number, moving_id: string)
+		local hit = psec_hover_at(sh, heights, top_y, y, moving_id)
+		dnd.psec_drag:set(nil)
+		dnd.psec_over:set(nil)
+		dnd.held:set(false)
+		dnd.drag_y = nil
+		if not hit or not props.on_move_project_section then
+			return
+		end
+		local all = follow(props.project_sections, {} :: { ProjectSection })
+		local rest: { string } = {}
+		for _, sec in all do
+			if sec.id ~= moving_id then
+				table.insert(rest, sec.id)
+			end
+		end
+		local target_idx = table.find(rest, hit.target)
+		if not target_idx then
+			return
+		end
+		local after_id = if hit.after then hit.target elseif target_idx > 1 then rest[target_idx - 1] else nil
+		local before_id = if hit.after then rest[target_idx + 1] else hit.target
+		props.on_move_project_section(moving_id, after_id, before_id)
 	end
 
 	local function pin_icon(pins: Sessions): Node
@@ -3037,7 +3362,200 @@ return ui.component(function(props: Props): Node
 		}
 	end
 
-	local function group_head(g: Group, now: () -> Group, tree_of: (() -> Tree?)?): Node
+	local function psec_head(id: string, now: () -> (ProjectSection, number)): Node
+		local function sec_now(): ProjectSection
+			return (now())
+		end
+		local function open(): boolean
+			return not folded:get()[`psec:{id}`]
+		end
+		local hovered = ui.use_state(false)
+		local menu_open = ui.use_state(false)
+		local function is_drop_target(): boolean
+			local po = dnd.project_over:get()
+			return po ~= nil and po.target == id
+		end
+		local function is_dragging_self(): boolean
+			return dnd.psec_drag:get() == id
+		end
+		local function round_icon(size: number): Node
+			return Tile {
+				round = true,
+				size = size,
+				label = function(): string?
+					return sec_now().name
+				end,
+				seed = id,
+				hue = function(): string?
+					local ic = sec_now().icon
+					return if ic then ic.hue else nil
+				end,
+				emoji = function(): string?
+					local ic = sec_now().icon
+					return if ic then ic.emoji else nil
+				end,
+				icon = function(): string?
+					local ic = sec_now().icon
+					return if ic then ic.icon else nil
+				end,
+			}
+		end
+		local dots = IconButton {
+			icon = "more-horizontal",
+			label = locale.t("ds.sidebar.section_options"),
+			tooltip = locale.s("ds.sidebar.section_options"),
+			size = "sm",
+			tone = "quiet",
+			lit = menu_open,
+			on_click = function()
+				menu_open:set(true)
+			end,
+		}
+		local menu = ui.popover(Glass.style({
+			open = menu_open,
+			anchor = dots,
+			placement = { side = "bottom", align = "end", offset = 4 },
+			w = 180,
+			p = 0,
+			gap = 0,
+			rounded = "$radius.lg",
+			build = function()
+				return Menu.Group {
+					menu_item("pen", locale.s("ds.sidebar.edit_section"), function()
+						menu_open:set(false)
+						if props.on_edit_project_section then
+							props.on_edit_project_section(id)
+						end
+					end),
+					menu_item("trash-bin-minimalistic", locale.s("ds.sidebar.delete"), function()
+						menu_open:set(false)
+						if props.on_delete_project_section then
+							props.on_delete_project_section(id)
+						end
+					end, true),
+				}
+			end,
+		}, "menu"))
+		local header: Node = ui.row {
+			class = "project-section-header",
+			role = "button",
+			label = function(): string
+				return sec_now().name
+			end,
+			w_full = true,
+			h = PSEC_TITLE,
+			shrink = 0,
+			pl = ui.raw((SLOT - 18) / 2, "align round section icon with 18px project tiles"),
+			pr = "$space.1",
+			gap = ui.raw((SLOT - 18) / 2, "align section title with project names"),
+			items = "center",
+			rounded = "$radius.md",
+			bg = function(): string
+				if is_drop_target() then
+					return "$zeronium.tone.accent.wash"
+				end
+				return if hovered:get() or menu_open:get() then "$hover" else "#00000000"
+			end,
+			opacity = function(): number
+				return if is_dragging_self() then 0.4 else 1
+			end,
+			color = function(): string
+				return if is_drop_target() or hovered:get() or menu_open:get() then "$text.primary" else "$text.secondary"
+			end,
+			cursor = "pointer",
+			on_hover = function(inside: boolean)
+				hovered:set(inside)
+			end,
+			on_click = function()
+				local will_open = not open()
+				fold.set(fold.psec(id), will_open)
+				if props.on_toggle_project_section then
+					props.on_toggle_project_section(id, not will_open)
+				end
+			end,
+			on_drag = if props.on_move_project_section
+				then function()
+					dnd.psec_drag:set(id)
+					dnd.held:set(true)
+					return { project_section = id }
+				end
+				else nil,
+			on_drag_end = if props.on_move_project_section
+				then function()
+					dnd.psec_drag:set(nil)
+					dnd.psec_over:set(nil)
+					dnd.held:set(false)
+					dnd.drag_y = nil
+				end
+				else nil,
+			drag_preview = if props.on_move_project_section
+				then function()
+					return lifted(
+						PSEC_TITLE,
+						round_icon(18),
+						FadeText { sec_now().name, literal = true, grow = 1, text_size = "$font.size.xs", weight = "$font.weight.semibold", color = "$text.primary" }
+					)
+				end
+				else nil,
+			round_icon(18),
+			FadeText {
+				function(): string
+					return sec_now().name
+				end,
+				grow = 1,
+				text_size = "$font.size.xs",
+				weight = "$font.weight.semibold",
+			},
+			ui.show(function(): boolean
+				return not open() and not hovered:get() and not menu_open:get()
+			end, ui.row {
+				shrink = 0,
+				pr = "$space.1",
+				hint(function(): string
+					local _, n = now()
+					return tostring(n)
+				end),
+			}),
+			ui.show(function(): boolean
+				return hovered:get() or menu_open:get()
+			end, menu),
+		}
+		if props.on_edit_project_section or props.on_delete_project_section then
+			header = ContextMenu {
+				label = locale.t("ds.sidebar.section_options"),
+				ring = "$radius.md",
+				w_full = true,
+				shrink = 0,
+				items = function()
+					local entries: { ContextMenu.Entry } = {}
+					if props.on_edit_project_section then
+						table.insert(entries, {
+							label = locale.s("ds.sidebar.edit_section"),
+							icon = "pen",
+							on_select = function()
+								(props.on_edit_project_section :: (string) -> ())(id)
+							end,
+						})
+					end
+					if props.on_delete_project_section then
+						table.insert(entries, {
+							label = locale.s("ds.sidebar.delete"),
+							icon = "trash-bin-minimalistic",
+							danger = true,
+							on_select = function()
+								(props.on_delete_project_section :: (string) -> ())(id)
+							end,
+						})
+					end
+					return entries
+				end,
+				header,
+			}
+		end
+		return header
+	end
+
+	local function group_head(g: Group, now: () -> Group, tree_of: (() -> Tree?)?, psec_of: (() -> string?)?, row_by: Organize?): Node
 		local function sessions(): { Session }
 			return listed(now().sessions)
 		end
@@ -3098,6 +3616,49 @@ return ui.component(function(props: Props): Node
 			header = SessionRow.on_tree(header, tree_of, function(): number
 				return if g.shows_tile == nil or g.shows_tile() then (SLOT - 18) / 2 else words_inset()
 			end, list_gap())
+		end
+		if project and g.sectionable and row_by ~= nil and SessionRow.levels(row_by)[1] == "project" and props.on_assign_project then
+			header = ui.div {
+				w_full = true,
+				shrink = 0,
+				opacity = function(): number
+					local pd = dnd.project_drag:get()
+					return if pd and pd.id == project then 0.35 else 1
+				end,
+				on_drag = function(): any
+					local from_sec = if psec_of then psec_of() else nil
+					dnd.project_drag:set({ id = project, from_section = from_sec })
+					dnd.held:set(true)
+					return { project = project, from_section = from_sec }
+				end,
+				drag_preview = function()
+					local cur = now()
+					return lifted(
+						SLOT,
+						cur.tile(function(): boolean
+							return false
+						end, cur.sessions),
+						FadeText {
+							name(),
+							literal = true,
+							grow = 1,
+							text_size = "$font.size.md",
+							weight = "$font.weight.medium",
+							color = "$text.primary",
+						},
+						if cur.where
+							then FadeText { cur.where, literal = true, shrink = 0, max_w = 88, text_size = "$font.size.xs", color = "$text.tertiary" }
+							else ui.div {}
+					)
+				end,
+				on_drag_end = function()
+					dnd.project_drag:set(nil)
+					dnd.project_over:set(nil)
+					dnd.held:set(false)
+					dnd.drag_y = nil
+				end,
+				header,
+			}
 		end
 		return header
 	end
@@ -3700,18 +4261,47 @@ fn layer(input:LayerInput)->vec4<f32> {
 				end
 			end
 			if it.kind == "title" then
-				node = section(locale.t(it.title :: string), fold.switch(it.fold :: () -> Fold, it.open :: State<boolean>), function(): number
-					return now().n or 0
-				end)
+				local new_psec_btn: Node? = nil
+				local show_trail: (() -> boolean)? = nil
+				local highlighted: (() -> boolean)? = nil
+				if it.key == "title:groups" and SessionRow.levels(by)[1] == "project" then
+					if props.on_new_project_section then
+						new_psec_btn = corner("ds.sidebar.new_project_section", "plus", props.on_new_project_section)
+						show_trail = function(): boolean
+							return not railed() and (it.open == nil or (it.open :: State<boolean>):get())
+						end
+					end
+					highlighted = function(): boolean
+						local po = dnd.project_over:get()
+						return po ~= nil and po.target == "__unsectioned__"
+					end
+				end
+				node = section(
+					locale.t(it.title :: string),
+					fold.switch(it.fold :: () -> Fold, it.open :: State<boolean>),
+					function(): number
+						return now().n or 0
+					end,
+					new_psec_btn,
+					show_trail,
+					highlighted
+				)
 			elseif it.kind == "own" then
 				node = own_title((it.sec :: Section).id, function(): (Section, number)
 					local cur = now()
 					return cur.sec :: Section, cur.n or 0
 				end)
+			elseif it.kind == "psec" then
+				node = psec_head((it.psec :: ProjectSection).id, function(): (ProjectSection, number)
+					local cur = now()
+					return cur.psec :: ProjectSection, cur.n or 0
+				end)
 			elseif it.kind == "group" then
 				node = group_head(it.g :: Group, function(): Group
 					return now().g :: Group
-				end, tree_at())
+				end, tree_at(), function(): string?
+					return now().psec_id
+				end, by)
 			elseif it.kind == "session" then
 				local s = it.s :: Session
 				local function at(): number
@@ -3731,7 +4321,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 					at = at,
 					tree_of = tree_at(),
 				})
-			elseif it.kind == "drop" then
+			elseif it.kind == "drop" or it.kind == "psec_drop" or it.kind == "unsection_drop" then
 				node = drop_here(it.text :: string)
 			elseif it.kind == "pager" then
 				local gkey = it.pkey or (it.g :: Group).key
@@ -3779,7 +4369,16 @@ fn layer(input:LayerInput)->vec4<f32> {
 			else
 				node = ui.div {}
 			end
+			local function drop_edge(edge: "top" | "bottom"): boolean
+				local po = dnd.project_over:get()
+				if po and po.indicator_key == key and po.indicator_edge == edge then
+					return true
+				end
+				local so = dnd.psec_over:get()
+				return so ~= nil and so.indicator_key == key and so.indicator_edge == edge
+			end
 			return ui.div {
+				relative = true,
 				w_full = true,
 				h = function(): number
 					local s = sh:get()
@@ -3805,6 +4404,30 @@ fn layer(input:LayerInput)->vec4<f32> {
 					return o
 				end,
 				node,
+				ui.show(function(): boolean
+					return drop_edge("top")
+				end, ui.div {
+					absolute = true,
+					left = "$space.2",
+					right = "$space.2",
+					top = 0,
+					h = 2,
+					rounded = "$radius.full",
+					bg = "$accent",
+					pointer_events = "none",
+				}),
+				ui.show(function(): boolean
+					return drop_edge("bottom")
+				end, ui.div {
+					absolute = true,
+					left = "$space.2",
+					right = "$space.2",
+					bottom = 0,
+					h = 2,
+					rounded = "$radius.full",
+					bg = "$accent",
+					pointer_events = "none",
+				}),
 			}
 		end
 		local function positions(): { [string]: number }
@@ -3879,24 +4502,47 @@ fn layer(input:LayerInput)->vec4<f32> {
 				return math.max(0, list_total - (list_view.height or 0))
 			end),
 			drop_when = function(payload: any): boolean
-				return type(payload) == "table" and (payload.session ~= nil or payload.section ~= nil)
+				return type(payload) == "table" and (payload.session ~= nil or payload.section ~= nil or payload.project ~= nil or payload.project_section ~= nil)
 			end,
 			on_drag_over = function(payload: any, e)
 				dnd.drag_y = e.y
 				local el = list_view:peek()
 				local top_y = if el then el.y else nil
-				if payload.session and top_y then
+				if not top_y then
+					return
+				end
+				if payload.session then
 					hover_at(sh:peek(), heights:peek(), top_y, e.y)
+				elseif payload.project then
+					project_hover_at(sh:peek(), heights:peek(), top_y, e.y)
+				elseif payload.project_section then
+					psec_hover_at(sh:peek(), heights:peek(), top_y, e.y, payload.project_section)
 				end
 			end,
 			on_drag_leave = function(payload: any)
 				if payload.session then
 					dnd.set_over(nil)
+				elseif payload.project then
+					dnd.project_over:set(nil)
+				elseif payload.project_section then
+					dnd.psec_over:set(nil)
 				end
 			end,
 			on_drop = function(payload: any, e)
 				local el = list_view:peek()
 				local top_y = if el then el.y else nil
+				if payload.project then
+					if top_y then
+						project_drop(sh:peek(), heights:peek(), top_y, e.y, payload.project, payload.from_section)
+					end
+					return
+				end
+				if payload.project_section then
+					if top_y then
+						psec_drop(sh:peek(), heights:peek(), top_y, e.y, payload.project_section)
+					end
+					return
+				end
 				if payload.section then
 					if top_y then
 						section_drop(sh:peek(), heights:peek(), top_y, e.y, payload.section)
@@ -4034,7 +4680,29 @@ fn layer(input:LayerInput)->vec4<f32> {
 					end
 					table.insert(out, { key = `section:{sec.id}`, name = sec.name, sessions = own })
 				end
-				for _, g in (groups_of(by, placed_in(p))) do
+				local all_g = groups_of(by, placed_in(p))
+				local claimed_rail: { [string]: boolean } = {}
+				if SessionRow.levels(by)[1] == "project" then
+					local by_pid: { [string]: Group } = {}
+					for _, g in all_g do
+						if g.project then
+							by_pid[g.project] = g
+						end
+					end
+					for _, psec in follow(props.project_sections, {} :: { ProjectSection }) do
+						for _, pid in psec.projects do
+							local g = by_pid[pid]
+							if g and not claimed_rail[pid] then
+								claimed_rail[pid] = true
+								table.insert(out, { key = g.key, name = g.name :: string, sessions = listed(g.sessions) })
+							end
+						end
+					end
+				end
+				for _, g in all_g do
+					if g.project and claimed_rail[g.project] then
+						continue
+					end
 					if not g.empty and not (g.unused and not fold.empties_shown()) then
 						table.insert(out, { key = g.key, name = g.name :: string, sessions = listed(g.sessions) })
 					end
@@ -4341,6 +5009,21 @@ fn layer(input:LayerInput)->vec4<f32> {
 							active = {},
 							trail = { Switch { value = compact, label = locale.s("ds.sidebar.view.compact") } },
 						},
+						if props.on_new_project_section
+							then Menu.Row {
+								icon = "folder-with-files",
+								label = locale.s("ds.sidebar.view.create_project_section"),
+								role = "menuitem",
+								disabled = act,
+								on_click = function()
+									view_open:set(false)
+									local on_new = props.on_new_project_section
+									if on_new then
+										on_new()
+									end
+								end,
+							}
+							else nil,
 						Menu.Row {
 							icon = "plus",
 							label = locale.s("ds.sidebar.view.create_section"),
@@ -4384,8 +5067,14 @@ fn layer(input:LayerInput)->vec4<f32> {
 			local to = math.clamp(from + step, 0, most)
 			if to ~= from then
 				list_offset:set(to)
-				if dnd.drag:peek() and live.shape then
-					hover_at(live.shape :: Shape, live.heights, view_y, y)
+				if live.shape then
+					if dnd.drag:peek() then
+						hover_at(live.shape :: Shape, live.heights, view_y, y)
+					elseif dnd.project_drag:peek() then
+						project_hover_at(live.shape :: Shape, live.heights, view_y, y)
+					elseif dnd.psec_drag:peek() then
+						psec_hover_at(live.shape :: Shape, live.heights, view_y, y, dnd.psec_drag:peek() :: string)
+					end
 				end
 			end
 			return true

@@ -44,8 +44,10 @@ export type ProjectIcon = { emoji: string?, image: string?, hue: string? }
 export type Project = { id: string, name: string, device: string, path: string, git: boolean, github: string?, repository: string?, created: number?, icon: ProjectIcon?, kind: string? }
 export type Device = { id: string, name: string, platform: string, here: boolean, online: boolean?, seen: number?, version: string? }
 export type Section = { id: string, name: string, sessions: { string }, collapsed: boolean? }
--- A profile: a named group of projects the sidebar can show alone, shared with the person's devices.
-export type Profile = { id: string, name: string, projects: { string } }
+-- A sidebar project section: a named, collapsible, reorderable group of projects with a
+-- customizable round icon, shared across devices (stored on the `profiles` registry rows).
+export type ProjectSectionIcon = { emoji: string?, icon: string?, hue: string? }
+export type Profile = { id: string, name: string, projects: { string }, collapsed: boolean?, icon: ProjectSectionIcon? }
 export type Places = { pinned: { string }, sections: { Section }, profiles: { Profile }? }
 export type Now = {
 	state: string,
@@ -211,38 +213,125 @@ function M.place(places: Places)
 end
 
 export type ProfileChange = {
-	action: "create" | "rename" | "delete" | "add" | "remove",
-	id: string,
+	action: "create" | "rename" | "set_icon" | "collapse" | "delete" | "add" | "remove" | "move" | "assign",
+	id: string?,
 	name: string?,
+	icon: ProjectSectionIcon?,
+	collapsed: boolean?,
 	spaceId: string?,
 	spaceIds: { string }?,
+	profileId: string?,
+	after: string?,
+	before: string?,
 }
 
--- A profile's change, shown at once; the engine keeps it and shares it with the other devices.
--- False, with nothing changed, when this app predates profiles (its UI newer than it, as a
--- build left running while its screens reload from a newer checkout).
+local function insert_index(ids: { string }, after: string?, before: string?): number
+	if before then
+		local i = table.find(ids, before)
+		if i then
+			return i
+		end
+	end
+	if after then
+		local i = table.find(ids, after)
+		if i then
+			return i + 1
+		end
+	end
+	return #ids + 1
+end
+
+local function clone_icon(icon: ProjectSectionIcon?): ProjectSectionIcon?
+	if not icon then
+		return nil
+	end
+	local out: ProjectSectionIcon = {
+		emoji = if icon.emoji and icon.emoji ~= "" then icon.emoji else nil,
+		icon = if icon.icon and icon.icon ~= "" then icon.icon else nil,
+		hue = if icon.hue and icon.hue ~= "" then icon.hue else nil,
+	}
+	return if out.emoji or out.icon or out.hue then out else nil
+end
+
+-- A project section's change, shown at once; the engine keeps it and shares it with the other
+-- devices. False, with nothing changed, when this app predates `sessions.profile`.
 function M.change_profile(change: ProfileChange): boolean
 	local now = M.now:peek()
 	local was: Places = now.places or { pinned = {}, sections = {} }
 	local list: { Profile } = {}
 	for _, p in was.profiles or {} do
-		table.insert(list, { id = p.id, name = p.name, projects = table.clone(p.projects) })
+		table.insert(list, {
+			id = p.id,
+			name = p.name,
+			projects = table.clone(p.projects),
+			collapsed = p.collapsed == true,
+			icon = clone_icon(p.icon),
+		})
 	end
 	local at: number? = nil
-	for i, p in list do
-		if p.id == change.id then
-			at = i
+	if change.id then
+		for i, p in list do
+			if p.id == change.id then
+				at = i
+				break
+			end
 		end
 	end
-	if change.action == "create" then
+	if change.action == "create" and change.id then
 		if not at then
-			table.insert(list, { id = change.id, name = change.name or "", projects = table.clone(change.spaceIds or {}) })
+			local space_ids = table.clone(change.spaceIds or {})
+			if #space_ids > 0 then
+				for _, existing in list do
+					for _, space in space_ids do
+						local idx = table.find(existing.projects, space)
+						if idx then
+							table.remove(existing.projects, idx)
+						end
+					end
+				end
+			end
+			table.insert(list, {
+				id = change.id,
+				name = change.name or "",
+				projects = space_ids,
+				collapsed = false,
+				icon = clone_icon(change.icon),
+			})
+		end
+	elseif change.action == "assign" and change.spaceId then
+		local space = change.spaceId
+		local target = change.profileId
+		local target_exists = target == nil
+		if target then
+			for _, p in list do
+				if p.id == target then
+					target_exists = true
+					break
+				end
+			end
+		end
+		if target_exists then
+			for _, p in list do
+				local idx = table.find(p.projects, space)
+				if idx then
+					table.remove(p.projects, idx)
+				end
+				if target and p.id == target then
+					local pos = insert_index(p.projects, change.after, change.before)
+					table.insert(p.projects, pos, space)
+					p.collapsed = false
+				end
+			end
 		end
 	elseif at then
 		local p = list[at]
 		local space = change.spaceId
 		if change.action == "rename" and change.name then
 			p.name = change.name
+		elseif change.action == "set_icon" then
+			p.icon = clone_icon(change.icon)
+		elseif change.action == "collapse" then
+			p.collapsed = change.collapsed == true
 		elseif change.action == "delete" then
 			table.remove(list, at)
 		elseif change.action == "add" and space and not table.find(p.projects, space) then
@@ -251,6 +340,15 @@ function M.change_profile(change: ProfileChange): boolean
 			local i = table.find(p.projects, space)
 			if i then
 				table.remove(p.projects, i)
+			end
+		elseif change.action == "move" then
+			local moved = table.remove(list, at)
+			if moved then
+				local ids: { string } = {}
+				for _, other in list do
+					table.insert(ids, other.id)
+				end
+				table.insert(list, insert_index(ids, change.after, change.before), moved)
 			end
 		end
 	end

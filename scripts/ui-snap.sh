@@ -29,6 +29,7 @@ Presets:
   context     Composer context panel: the ring, the open panel, on-demand/in-context servers, skills, nearly full, loading, failed
   citations   Claim-to-tool-call citation underlines and hover evidence cards (diff, exec, website quote, PDF document quote)
   drafts      Draft chats on the welcome screen and differentiated in the sidebar project list
+  sections    Customizable sidebar project sections (round icons, collapsed count, device-only foot picker, section editor tabs)
   all         Every preset above
 
 Options:
@@ -55,7 +56,7 @@ EOF
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
-		devices|question|secret|bots|context|updates|citations|drafts|all)
+		devices|question|secret|bots|context|updates|citations|drafts|sections|all)
 			PRESETS+=("$1")
 			shift
 			;;
@@ -192,6 +193,15 @@ add_preset() {
 				'shell@1240x820|!fixture.drafts|+200|!fixture.draft_to_session|+400|#shell-sidebar|~4-sidebar-unselected'
 			)
 			;;
+		sections)
+			SPECS+=(
+				'shell@1240x860|!empty_projects|!project_sections|+400|#shell-sidebar|~1-sidebar-sections'
+				'shell@1240x860|!empty_projects|!project_sections|^#shell-sidebar >> role:button "Environment"|+300|#shell-sidebar|~2-foot-picker'
+				'shell@1240x860|!empty_projects|!project_sections|!fixture.section_editor_new|+400|~3-editor-generated'
+				'shell@1240x860|!empty_projects|!project_sections|!fixture.section_editor_icon|+400|~4-editor-icon'
+				'shell@1240x860|!empty_projects|!project_sections|!fixture.section_editor_emoji|+400|~5-editor-emoji'
+			)
+			;;
 		all)
 			add_preset devices
 			add_preset updates
@@ -201,6 +211,7 @@ add_preset() {
 			add_preset context
 			add_preset citations
 			add_preset drafts
+			add_preset sections
 			;;
 	esac
 }
