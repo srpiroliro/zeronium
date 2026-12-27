@@ -769,6 +769,8 @@ struct CreatePairingParams {
     ttl_secs: Option<u64>,
     #[serde(default)]
     label: Option<String>,
+    #[serde(default)]
+    access: zeronium_peer::PeerAccess,
 }
 
 #[derive(Debug, Deserialize)]
@@ -781,6 +783,8 @@ struct RevokePairingParams {
 #[serde(rename_all = "camelCase")]
 struct RedeemPairingParams {
     uri: String,
+    #[serde(default)]
+    access: zeronium_peer::PeerAccess,
 }
 
 #[derive(Debug, Deserialize)]
@@ -791,10 +795,25 @@ struct PeerDeviceParams {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct StartLanPairingParams {
+    device_id: String,
+    #[serde(default)]
+    access: zeronium_peer::PeerAccess,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RenamePeerParams {
     device_id: String,
     #[serde(default)]
     name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetPeerAccessParams {
+    device_id: String,
+    access: zeronium_peer::PeerAccess,
 }
 
 #[derive(Debug, Deserialize)]
@@ -826,6 +845,8 @@ struct LanPairingSessionParams {
 struct SubmitLanPairingCodeParams {
     session_id: String,
     code: String,
+    #[serde(default)]
+    access: Option<zeronium_peer::PeerAccess>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1740,6 +1761,51 @@ impl EngineRpc {
         self.sessions
             .take_voice_bridge(chat)
             .ok_or(VoiceRejection::Unsupported)
+    }
+
+    /// The owning device of a `Mutate` op, if it targets a single device's resource
+    /// (`None` for controller-local operations like sidebar pins/profiles or device removal).
+    fn mutate_target_device(&self, params: &MutateParams) -> Option<String> {
+        match params {
+            MutateParams::CreateChat {
+                space_id,
+                device_id,
+                ..
+            } => {
+                if let Some(space_id) = space_id.as_deref()
+                    && let Ok(Some(space)) = self.workspace.space(space_id)
+                {
+                    return Some(space.device_id);
+                }
+                device_id.clone()
+            }
+            MutateParams::CreateSpace { device_id, .. }
+            | MutateParams::SetChatHost { device_id, .. }
+            | MutateParams::RenameDevice { device_id, .. } => Some(device_id.clone()),
+            MutateParams::RenameSpace { space_id, .. }
+            | MutateParams::SetSpaceIcon { space_id, .. }
+            | MutateParams::DeleteSpace { space_id } => self
+                .workspace
+                .space(space_id)
+                .ok()
+                .flatten()
+                .map(|space| space.device_id),
+            MutateParams::RenameChat { chat_id, .. }
+            | MutateParams::SetChatBranch { chat_id, .. }
+            | MutateParams::SetChatCwd { chat_id, .. }
+            | MutateParams::SetChatActivity { chat_id, .. }
+            | MutateParams::SetChatArchived { chat_id, .. }
+            | MutateParams::SetChatConfig { chat_id, .. }
+            | MutateParams::DeleteChat { chat_id }
+            | MutateParams::SetChatSleep { chat_id, .. }
+            | MutateParams::MarkChatSeen { chat_id, .. } => self
+                .workspace
+                .chat(chat_id)
+                .ok()
+                .flatten()
+                .map(|chat| chat.device_id),
+            MutateParams::ChangeSidebarPin { .. } | MutateParams::RemoveDevice { .. } => None,
+        }
     }
 
     fn mutate(&self, params: MutateParams) -> Result<(), RpcError> {
@@ -3939,12 +4005,42 @@ impl RpcService for EngineRpc {
                 RpcReply::value(&self.harness_updates()?.set_policy(p.harness, p.policy))
             }
             methods::MUTATE => {
-                let p: MutateParams = parse_params(params)?;
+                let mut p: MutateParams = parse_params(params.clone())?;
                 let sidebar_pins = matches!(&p, MutateParams::ChangeSidebarPin { .. });
                 let created = match &p {
                     MutateParams::CreateChat { chat_id, .. } => Some(chat_id.clone()),
                     _ => None,
                 };
+                if let Some(target) = self.mutate_target_device(&p)
+                    && target != self.doc_host.device_id()
+                    && self
+                        .peer_node()
+                        .ok()
+                        .is_some_and(|n| n.is_outbound_only(&target))
+                {
+                    // Registry sync toward an OutboundOnly peer is strictly receive-only, so
+                    // controller mutations targeting that worker's own resources are sent over
+                    // outbound StreamKind::Rpc (never exposing controller-local rows or chat IDs).
+                    let mut forward_params = params;
+                    if let Some(obj) = forward_params.as_object_mut() {
+                        obj.remove("targetDeviceId");
+                        if matches!(&p, MutateParams::CreateChat { .. }) {
+                            obj.remove("parentChatId");
+                            obj.remove("childKind");
+                        }
+                    }
+                    let reply = self.forward(&target, methods::MUTATE, forward_params).await?;
+                    if let (
+                        MutateParams::CreateChat { cwd, .. },
+                        RpcReply::Value(val),
+                    ) = (&mut p, &reply)
+                        && cwd.is_none()
+                        && let Some(worker_cwd) = val.get("cwd").and_then(|v| v.as_str())
+                        && !worker_cwd.is_empty()
+                    {
+                        *cwd = Some(worker_cwd.to_string());
+                    }
+                }
                 self.mutate(p)?;
                 if let Some(chat_id) = created
                     && let Ok(Some(chat)) = self.workspace.chat(&chat_id)
@@ -5660,7 +5756,7 @@ impl RpcService for EngineRpc {
                 let node = self.peer_node()?.clone();
                 let ttl = p.ttl_secs.map(Duration::from_secs);
                 let bundle = node
-                    .create_pairing(ttl, p.label)
+                    .create_pairing_with_access(ttl, p.label, p.access)
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&bundle)
@@ -5676,7 +5772,7 @@ impl RpcService for EngineRpc {
                     .map_err(|e| RpcError::BadParams(format!("invalid pairing URI: {e}")))?;
                 let node = self.peer_node()?.clone();
                 let peer = node
-                    .redeem_pairing(&bundle)
+                    .redeem_pairing_with_access(&bundle, p.access)
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "peer": peer }))
@@ -5757,6 +5853,17 @@ impl RpcService for EngineRpc {
                 })?;
                 RpcReply::value(&serde_json::json!({ "peer": peer }))
             }
+            methods::SET_PEER_ACCESS => {
+                let p: SetPeerAccessParams = parse_params(params)?;
+                let updated = self
+                    .peer_node()?
+                    .set_peer_access(&p.device_id, p.access)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let peer = updated.ok_or_else(|| {
+                    RpcError::Failed(format!("peer `{}` not found", p.device_id))
+                })?;
+                RpcReply::value(&serde_json::json!({ "peer": peer }))
+            }
             methods::WATCH_NEARBY_PEERS => {
                 let rx = self.peer_node()?.watch_nearby_peers();
                 Ok(RpcReply::Stream(watch_stream(rx)))
@@ -5766,10 +5873,10 @@ impl RpcService for EngineRpc {
                 RpcReply::value(&serde_json::json!({ "ok": true }))
             }
             methods::START_LAN_PAIRING => {
-                let p: PeerDeviceParams = parse_params(params)?;
+                let p: StartLanPairingParams = parse_params(params)?;
                 let node = self.peer_node()?.clone();
                 let session = node
-                    .start_lan_pairing(&p.device_id)
+                    .start_lan_pairing_with_access(&p.device_id, p.access)
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&session)
@@ -5778,7 +5885,7 @@ impl RpcService for EngineRpc {
                 let p: SubmitLanPairingCodeParams = parse_params(params)?;
                 let node = self.peer_node()?.clone();
                 let outcome = node
-                    .submit_lan_pairing_code(&p.session_id, &p.code)
+                    .submit_lan_pairing_code_with_access(&p.session_id, &p.code, p.access)
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&outcome)

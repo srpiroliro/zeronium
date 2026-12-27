@@ -37,7 +37,8 @@ pub use workspace::{
     SectionView, SessionRow, WorkspaceSnapshot, project_color_index, relative_time_label,
 };
 pub use zeronium_peer::{
-    LocalPeerInfo, PairingBundle, PeerRoute, PeerSnapshot, PeerStatus, RouteKind, TrustedPeer,
+    LocalPeerInfo, PairingBundle, PeerAccess, PeerRoute, PeerSnapshot, PeerStatus, RouteKind,
+    TrustedPeer,
 };
 pub use zeronium_term_link::remote::TerminalPath;
 

@@ -2504,3 +2504,848 @@ async fn e2e_desktop_prewarm_and_hover_prefetch_sync_deflated_remote_chats() {
     rt_a.shutdown().await;
     rt_b.shutdown().await;
 }
+
+/// Helper: pair `controller` -> `worker` with explicit `PeerAccess` on the controller side.
+async fn pair_engines_with_access(
+    ctrl: &RpcClient,
+    worker: &RpcClient,
+    access: &str,
+) -> (String, String) {
+    let info_ctrl = ctrl.call(methods::PEER_INFO, json!({})).await.unwrap();
+    let info_work = worker.call(methods::PEER_INFO, json!({})).await.unwrap();
+    let id_ctrl = info_ctrl["deviceId"].as_str().unwrap().to_string();
+    let id_work = info_work["deviceId"].as_str().unwrap().to_string();
+
+    let bundle = worker
+        .call(methods::CREATE_PAIRING, json!({ "ttlSecs": 120 }))
+        .await
+        .expect("CreatePairing on worker");
+    let uri = bundle["uri"].as_str().expect("pairing uri");
+
+    let redeem = ctrl
+        .call(
+            methods::REDEEM_PAIRING,
+            json!({ "uri": uri, "access": access }),
+        )
+        .await
+        .expect("RedeemPairing on controller");
+    assert_eq!(redeem["peer"]["access"], access);
+
+    wait_for("controller sees worker online", || async {
+        let peers = ctrl.call(methods::LIST_PEERS, json!({})).await.unwrap();
+        peers.as_array().is_some_and(|arr| {
+            arr.iter()
+                .any(|p| p["deviceId"] == id_work && p["status"]["state"] == "online")
+        })
+    })
+    .await;
+
+    wait_for("worker sees controller online", || async {
+        let peers = worker.call(methods::LIST_PEERS, json!({})).await.unwrap();
+        peers.as_array().is_some_and(|arr| {
+            arr.iter()
+                .any(|p| p["deviceId"] == id_ctrl && p["status"]["state"] == "online")
+        })
+    })
+    .await;
+
+    (id_ctrl, id_work)
+}
+
+/// 12. One-way / asymmetric peer access:
+///     Controller pairs with Worker in `outboundOnly` mode.
+///     - Controller -> Worker: registry sync, forwarded RPCs (`ListHarnesses`, `DeviceStats`,
+///       `RunCommand`, `ReadWorkspaceFile`), `createChat` + `QueueCommand` + `StreamKind::Doc`
+///       transcript sync, `StreamKind::Blob`, `StreamKind::Terminal`, and `StreamKind::Preview`
+///       all work end to end.
+///     - Worker -> Controller: every reverse vector (`Rpc`, `Registry` export & poisoning,
+///       `Doc`, `WakeDoc`, `Blob`, `Terminal`, `Preview` catalog & tunnel) is strictly rejected.
+///     - Live `SetPeerAccess` toggles seamlessly between `full` and `outboundOnly`.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_one_way_peer_full_control_and_strict_reverse_isolation() {
+    let dir_ctrl = tempfile::tempdir().unwrap();
+    let dir_work = tempfile::tempdir().unwrap();
+    let project_ctrl = tempfile::tempdir().unwrap();
+    let project_work = tempfile::tempdir().unwrap();
+
+    std::fs::write(project_ctrl.path().join("SECRET.txt"), "controller-top-secret").unwrap();
+    std::fs::write(project_work.path().join("WORKER.txt"), "worker-file-ok").unwrap();
+
+    // Start real HTTP preview servers on BOTH controller and worker.
+    let start_http = |body: &'static str| async move {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let _ = sock.read(&mut buf).await;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        (addr, task)
+    };
+    let (ctrl_http_addr, ctrl_http_task) = start_http("CONTROLLER_SECRET_PREVIEW").await;
+    let (work_http_addr, work_http_task) = start_http("WORKER_PREVIEW_OK").await;
+
+    let (rt_ctrl, rpc_ctrl) = start_peer_engine(dir_ctrl.path(), "Imperium", 0, false, "CTRL").await;
+    let (rt_work, rpc_work) = start_peer_engine(dir_work.path(), "work-1", 0, false, "WORKER").await;
+
+    let ctrl_id = rt_ctrl.core().device_id.clone();
+    let work_id = rt_work.core().device_id.clone();
+
+    // Seed Controller with private project, private chat + transcript, blob, terminal, and preview.
+    let ctrl_space = "space-ctrl-private";
+    let ctrl_chat = "chat-ctrl-secret";
+    rpc_ctrl
+        .call(
+            methods::MUTATE,
+            json!({
+                "op": "createSpace",
+                "spaceId": ctrl_space,
+                "deviceId": ctrl_id,
+                "path": project_ctrl.path().to_string_lossy(),
+                "name": "Private Controller Repo",
+                "gitDetected": false,
+            }),
+        )
+        .await
+        .unwrap();
+    rpc_ctrl
+        .call(
+            methods::MUTATE,
+            json!({
+                "op": "createChat",
+                "chatId": ctrl_chat,
+                "spaceId": ctrl_space,
+                "config": { "harness": "mock", "sandbox": "workspace-write" },
+            }),
+        )
+        .await
+        .unwrap();
+    let ctrl_doc_handle = rt_ctrl.core().doc_host.open(ctrl_chat).unwrap();
+    ctrl_doc_handle
+        .doc_ref()
+        .push_message(&make_text_entry(
+            "ctrl-secret-msg",
+            zeronium_doc::MessageRole::Assistant,
+            "TOP_SECRET_CONTROLLER_TRANSCRIPT",
+            1_700_000_000_000,
+        ))
+        .unwrap();
+    let ctrl_blob_ref = format!("{ctrl_chat}/secret-blob");
+    rt_ctrl
+        .core()
+        .doc_host
+        .store_local_sidecar(&ctrl_blob_ref, b"SECRET_CONTROLLER_BLOB".to_vec());
+
+    let ctrl_term = rpc_ctrl
+        .call(
+            methods::OPEN_TERMINAL,
+            json!({
+                "chatId": ctrl_chat,
+                "cols": 80,
+                "rows": 24,
+                "cwd": project_ctrl.path().to_string_lossy(),
+            }),
+        )
+        .await
+        .expect("open local terminal on controller");
+    let ctrl_term_id = ctrl_term["id"].as_str().unwrap().to_string();
+
+    let pid = std::process::id();
+    let started_at = zeronium_preview::discovery::process_started_at(pid).unwrap();
+    let make_listener = |cwd: &Path, addr: std::net::SocketAddr, chat: &str| {
+        zeronium_preview::discovery::Listener {
+            pid,
+            parent: 0,
+            cwd: cwd.to_path_buf(),
+            args: vec!["vite".into()],
+            started_at,
+            address: addr,
+            zeronium_owned: true,
+            origin: Some(format!("chat:{chat}")),
+            chat_id: Some(chat.to_string()),
+            signing_in: false,
+            test_run: false,
+        }
+    };
+
+    // Seed Worker with its own project and blob.
+    let work_space = "space-work-1";
+    rpc_work
+        .call(
+            methods::MUTATE,
+            json!({
+                "op": "createSpace",
+                "spaceId": work_space,
+                "deviceId": work_id,
+                "path": project_work.path().to_string_lossy(),
+                "name": "Worker Sandbox",
+                "gitDetected": false,
+            }),
+        )
+        .await
+        .unwrap();
+    let work_blob_ref = "chat-work-blob/part-1";
+    rt_work
+        .core()
+        .doc_host
+        .store_local_sidecar(work_blob_ref, b"WORKER_BLOB_OK".to_vec());
+
+    // Pair Controller -> Worker in ONE-WAY (`outboundOnly`) mode.
+    let (id_ctrl, id_work) = pair_engines_with_access(&rpc_ctrl, &rpc_work, "outboundOnly").await;
+    assert_eq!(id_ctrl, ctrl_id);
+    assert_eq!(id_work, work_id);
+
+    // =========================================================================
+    // PART A: Controller -> Worker (ALL ALLOWED)
+    // =========================================================================
+
+    // A1. Registry sync: Controller receives Worker's device & space rows.
+    wait_for("controller receives worker device and project", || async {
+        let has_dev = rt_ctrl
+            .core()
+            .workspace
+            .read_devices()
+            .unwrap_or_default()
+            .iter()
+            .any(|d| d.id == work_id);
+        let has_space = rt_ctrl
+            .core()
+            .workspace
+            .read_spaces()
+            .unwrap_or_default()
+            .iter()
+            .any(|s| s.id == work_space && s.device_id == work_id);
+        has_dev && has_space
+    })
+    .await;
+
+    // A2. Forwarded RPCs: ListHarnesses, DeviceStats, RunCommand, ReadWorkspaceFile on Worker.
+    let harnesses = rpc_ctrl
+        .call(methods::LIST_HARNESSES, with_target(json!({}), &work_id))
+        .await
+        .expect("controller -> worker ListHarnesses");
+    assert!(harnesses.as_array().is_some_and(|a| !a.is_empty()));
+
+    let stats = rpc_ctrl
+        .call(methods::DEVICE_STATS, with_target(json!({}), &work_id))
+        .await
+        .expect("controller -> worker DeviceStats");
+    assert!(stats.is_object());
+
+    let cmd_out = rpc_ctrl
+        .call(
+            methods::RUN_COMMAND,
+            with_target(
+                json!({
+                    "command": "echo WORKER_CMD_OK",
+                    "cwd": project_work.path().to_string_lossy(),
+                }),
+                &work_id,
+            ),
+        )
+        .await
+        .expect("controller -> worker RunCommand");
+    assert!(
+        cmd_out.to_string().contains("WORKER_CMD_OK"),
+        "expected WORKER_CMD_OK, got: {cmd_out}"
+    );
+
+    let read_req = ReadWorkspaceFileRequest {
+        target: WorkspaceTarget {
+            chat_id: None,
+            space_id: Some(work_space.into()),
+            checkout_path: Some(project_work.path().to_string_lossy().into_owned()),
+        },
+        path: "WORKER.txt".into(),
+    };
+    let mut read_params = serde_json::to_value(read_req).unwrap();
+    read_params["targetDeviceId"] = json!(work_id);
+    let file_reply = rpc_ctrl
+        .call(methods::READ_WORKSPACE_FILE, read_params)
+        .await
+        .expect("controller -> worker ReadWorkspaceFile");
+    assert!(file_reply.to_string().contains("worker-file-ok"));
+
+    // A3. Create a chat on Worker from Controller (with a controller parentChatId to verify it
+    //     is stripped before forwarding!) + send message + receive synced transcript over Doc!
+    let work_chat = "chat-managed-on-worker";
+    rpc_ctrl
+        .call(
+            methods::MUTATE,
+            json!({
+                "op": "createChat",
+                "chatId": work_chat,
+                "spaceId": work_space,
+                "parentChatId": ctrl_chat,
+                "childKind": "subagent",
+                "config": { "harness": "mock", "sandbox": "workspace-write" },
+            }),
+        )
+        .await
+        .expect("controller createChat on one-way worker");
+
+    // Verify Worker received the chat row WITHOUT Controller's parentChatId!
+    let worker_chat_row = rt_work
+        .core()
+        .workspace
+        .chat(work_chat)
+        .unwrap()
+        .expect("worker must have the forwarded chat row");
+    assert_eq!(worker_chat_row.device_id, work_id);
+    assert_eq!(worker_chat_row.space_id.as_deref(), Some(work_space));
+    assert_eq!(
+        worker_chat_row.parent_chat_id, None,
+        "controller parentChatId must not leak to outbound-only worker"
+    );
+
+    // Send a Run command from Controller -> Worker executes MockHarness -> streams reply back.
+    let run_req = make_run_request("run task on worker", project_work.path(), vec![]);
+    rpc_ctrl
+        .call(
+            methods::QUEUE_COMMAND,
+            json!({
+                "chatId": work_chat,
+                "command": SessionCommandPayload::Run {
+                    request: run_req,
+                    message_id: "msg-ctrl-to-work".into(),
+                },
+            }),
+        )
+        .await
+        .expect("controller QueueCommand on worker chat");
+
+    wait_for("controller receives worker assistant reply over StreamKind::Doc", || async {
+        rt_ctrl
+            .core()
+            .doc_host
+            .open(work_chat)
+            .ok()
+            .and_then(|h| h.doc_ref().read_entries().ok())
+            .is_some_and(|entries| {
+                entries.iter().any(|e| {
+                    e.role == zeronium_doc::MessageRole::Assistant
+                        && e.parts.iter().any(|p| match p {
+                            zeronium_doc::MessagePart::Text { text, .. } => {
+                                text.contains("WORKER: direct-p2p-ok")
+                            }
+                            _ => false,
+                        })
+                })
+            })
+    })
+    .await;
+
+    // A4. StreamKind::Blob: Controller fetches Worker's sidecar blob.
+    let fetched_work_blob = rt_ctrl
+        .core()
+        .peer_mesh()
+        .unwrap()
+        .fetch_blob(&work_id, work_blob_ref)
+        .await
+        .expect("controller -> worker StreamKind::Blob");
+    assert_eq!(fetched_work_blob, b"WORKER_BLOB_OK");
+
+    // A5. StreamKind::Terminal: Controller opens & interacts with Worker's PTY.
+    let work_term = rpc_ctrl
+        .call(
+            methods::OPEN_TERMINAL,
+            with_target(
+                json!({
+                    "chatId": work_chat,
+                    "cols": 80,
+                    "rows": 24,
+                    "cwd": project_work.path().to_string_lossy(),
+                }),
+                &work_id,
+            ),
+        )
+        .await
+        .expect("controller -> worker OpenTerminal");
+    let work_term_id = work_term["id"].as_str().unwrap().to_string();
+    let mut term_sub = rpc_ctrl
+        .subscribe(
+            methods::SUBSCRIBE_TERMINAL,
+            with_target(json!({ "terminalId": work_term_id }), &work_id),
+        )
+        .await
+        .expect("controller -> worker SubscribeTerminal");
+    let term_buf = Arc::new(std::sync::Mutex::new(String::new()));
+    let term_buf_bg = term_buf.clone();
+    let term_reader = tokio::spawn(async move {
+        while let Some(ev) = term_sub.recv().await {
+            if ev["type"] == "data"
+                && let Some(b64) = ev["data"].as_str()
+                && let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64)
+            {
+                term_buf_bg
+                    .lock()
+                    .unwrap()
+                    .push_str(&String::from_utf8_lossy(&bytes));
+            }
+        }
+    });
+    rpc_ctrl
+        .call(
+            methods::WRITE_TERMINAL,
+            with_target(
+                json!({ "terminalId": work_term_id, "data": "echo ONE_WAY_TERM_OK\n" }),
+                &work_id,
+            ),
+        )
+        .await
+        .expect("controller -> worker WriteTerminal");
+    wait_for("controller receives worker PTY output", || async {
+        term_buf.lock().unwrap().contains("ONE_WAY_TERM_OK")
+    })
+    .await;
+    term_reader.abort();
+
+    // A6. StreamKind::Preview: Register local previews on both engines right before checking
+    //     (so background discovery does not sweep synthetic listeners), then verify Controller
+    //     receives Worker's PreviewCatalog & proxies HTTP GET, while Worker never receives
+    //     Controller's PreviewCatalog.
+    rt_ctrl
+        .core()
+        .previews
+        .catalog()
+        .replace_local(vec![(
+            project_ctrl.path().to_path_buf(),
+            make_listener(project_ctrl.path(), ctrl_http_addr, ctrl_chat),
+        )])
+        .unwrap();
+    let ctrl_preview_id = rt_ctrl
+        .core()
+        .previews
+        .catalog()
+        .local_services()
+        .first()
+        .expect("controller local preview")
+        .id
+        .clone();
+    rt_work
+        .core()
+        .previews
+        .catalog()
+        .replace_local(vec![(
+            project_work.path().to_path_buf(),
+            make_listener(project_work.path(), work_http_addr, "chat-work-preview"),
+        )])
+        .unwrap();
+
+    let mut work_preview_host = String::new();
+    let mut ctrl_proxy_port = 0u16;
+    wait_for("controller receives worker preview catalog", || {
+        let snap = rt_ctrl.core().previews.catalog().snapshot();
+        if let Some(svc) = snap.services.iter().find(|s| s.device_id == work_id)
+            && snap.proxy_port > 0
+            && snap.error.is_none()
+        {
+            work_preview_host = svc.hostname.clone();
+            ctrl_proxy_port = snap.proxy_port;
+            return std::future::ready(true);
+        }
+        std::future::ready(false)
+    })
+    .await;
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", ctrl_proxy_port))
+        .await
+        .unwrap();
+    tcp.write_all(
+        format!(
+            "GET / HTTP/1.1\r\nHost: {work_preview_host}:{ctrl_proxy_port}\r\nConnection: close\r\n\r\n"
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    let mut preview_resp = String::new();
+    tcp.read_to_string(&mut preview_resp).await.unwrap();
+    assert!(
+        preview_resp.contains("WORKER_PREVIEW_OK"),
+        "expected worker preview body, got: {preview_resp}"
+    );
+
+    // =========================================================================
+    // PART B: Worker -> Controller (EVERY VECTOR STRICTLY DENIED)
+    // =========================================================================
+
+    // B1. StreamKind::Rpc: Worker CANNOT call ANY RPC on Controller.
+    assert!(
+        rpc_work
+            .call(methods::LIST_HARNESSES, with_target(json!({}), &ctrl_id))
+            .await
+            .is_err(),
+        "worker -> controller ListHarnesses RPC must be rejected"
+    );
+    assert!(
+        rpc_work
+            .call(methods::DEVICE_STATS, with_target(json!({}), &ctrl_id))
+            .await
+            .is_err(),
+        "worker -> controller DeviceStats RPC must be rejected"
+    );
+    assert!(
+        rpc_work
+            .call(
+                methods::RUN_COMMAND,
+                with_target(
+                    json!({
+                        "command": "echo PWNED",
+                        "cwd": project_ctrl.path().to_string_lossy(),
+                    }),
+                    &ctrl_id,
+                ),
+            )
+            .await
+            .is_err(),
+        "worker -> controller RunCommand RPC must be rejected"
+    );
+    let mut evil_read = serde_json::to_value(ReadWorkspaceFileRequest {
+        target: WorkspaceTarget {
+            chat_id: None,
+            space_id: Some(ctrl_space.into()),
+            checkout_path: Some(project_ctrl.path().to_string_lossy().into_owned()),
+        },
+        path: "SECRET.txt".into(),
+    })
+    .unwrap();
+    evil_read["targetDeviceId"] = json!(ctrl_id);
+    assert!(
+        rpc_work
+            .call(methods::READ_WORKSPACE_FILE, evil_read)
+            .await
+            .is_err(),
+        "worker -> controller ReadWorkspaceFile RPC must be rejected"
+    );
+
+    // B2. StreamKind::Registry: Worker NEVER receives Controller's device, space, or chat rows!
+    assert!(
+        !rt_work
+            .core()
+            .workspace
+            .read_devices()
+            .unwrap()
+            .iter()
+            .any(|d| d.id == ctrl_id),
+        "worker must never receive controller device row"
+    );
+    assert!(
+        !rt_work
+            .core()
+            .workspace
+            .read_spaces()
+            .unwrap()
+            .iter()
+            .any(|s| s.id == ctrl_space || s.device_id == ctrl_id),
+        "worker must never receive controller project/space rows"
+    );
+    assert!(
+        !rt_work
+            .core()
+            .workspace
+            .read_chats()
+            .unwrap()
+            .iter()
+            .any(|c| c.id == ctrl_chat || c.device_id == ctrl_id),
+        "worker must never receive controller chat rows"
+    );
+
+    // B3. StreamKind::Doc + CtrlMessage::WakeDoc: Worker CANNOT pull Controller's secret chat!
+    let work_node = rt_work.core().peer_node().unwrap().clone();
+    if let Ok(mut evil_doc) = work_node
+        .open_stream(&ctrl_id, zeronium_peer::StreamKind::Doc, ctrl_chat)
+        .await
+    {
+        let vv = zeronium_peer::encode_doc_vv_frame(&[]);
+        let _ = zeronium_peer::write_frame(&mut evil_doc, &vv).await;
+        let res = tokio::time::timeout(
+            Duration::from_secs(2),
+            zeronium_peer::read_frame(&mut evil_doc),
+        )
+        .await;
+        assert!(
+            matches!(res, Ok(Err(_))),
+            "worker -> controller StreamKind::Doc must be rejected, got: {:?}",
+            res
+        );
+    }
+    // Even if Worker sends CtrlMessage::WakeDoc for Controller's secret chat, Controller ignores it!
+    work_node.send_wake_doc(&ctrl_id, ctrl_chat);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !rt_work.core().doc_host.has_local_snapshot(ctrl_chat),
+        "worker must never receive controller doc after WakeDoc"
+    );
+
+    // B4. StreamKind::Blob: Worker CANNOT fetch Controller's blob!
+    assert!(
+        rt_work
+            .core()
+            .peer_mesh()
+            .unwrap()
+            .fetch_blob(&ctrl_id, &ctrl_blob_ref)
+            .await
+            .is_err(),
+        "worker -> controller StreamKind::Blob must be rejected"
+    );
+
+    // B5. StreamKind::Terminal: Worker CANNOT attach to Controller's live PTY!
+    if let Ok(mut evil_term) = work_node
+        .open_stream(&ctrl_id, zeronium_peer::StreamKind::Terminal, &ctrl_term_id)
+        .await
+    {
+        let _ = evil_term.write_all(b"{\"type\":\"attach\"}\n").await;
+        let mut buf = [0u8; 64];
+        let res = tokio::time::timeout(Duration::from_secs(2), evil_term.read(&mut buf)).await;
+        assert!(
+            matches!(res, Ok(Ok(0)) | Ok(Err(_))),
+            "worker -> controller StreamKind::Terminal must close with 0 bytes or error, got: {:?}",
+            res
+        );
+    }
+
+    // B6. StreamKind::Preview: Worker NEVER received Controller's PreviewCatalog AND cannot tunnel!
+    assert!(
+        !rt_work
+            .core()
+            .previews
+            .catalog()
+            .snapshot()
+            .services
+            .iter()
+            .any(|s| s.device_id == ctrl_id),
+        "worker must never receive controller PreviewCatalog"
+    );
+    if let Ok(mut evil_prev) = work_node
+        .open_stream(&ctrl_id, zeronium_peer::StreamKind::Preview, &ctrl_preview_id)
+        .await
+    {
+        let _ = evil_prev
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await;
+        let mut resp = String::new();
+        let _ = tokio::time::timeout(Duration::from_secs(2), evil_prev.read_to_string(&mut resp)).await;
+        assert!(
+            !resp.contains("CONTROLLER_SECRET_PREVIEW"),
+            "worker -> controller StreamKind::Preview must not return preview body, got: {resp}"
+        );
+    }
+
+    // =========================================================================
+    // PART C: Live SetPeerAccess toggle (outboundOnly -> full -> outboundOnly)
+    // =========================================================================
+    let upgraded = rpc_ctrl
+        .call(
+            methods::SET_PEER_ACCESS,
+            json!({ "deviceId": work_id, "access": "full" }),
+        )
+        .await
+        .expect("SetPeerAccess full");
+    assert_eq!(upgraded["peer"]["access"], "full");
+
+    wait_for("worker can call ListHarnesses after upgrade to full", || async {
+        rpc_work
+            .call(methods::LIST_HARNESSES, with_target(json!({}), &ctrl_id))
+            .await
+            .is_ok()
+    })
+    .await;
+
+    let downgraded = rpc_ctrl
+        .call(
+            methods::SET_PEER_ACCESS,
+            json!({ "deviceId": work_id, "access": "outboundOnly" }),
+        )
+        .await
+        .expect("SetPeerAccess outboundOnly");
+    assert_eq!(downgraded["peer"]["access"], "outboundOnly");
+
+    wait_for("controller reconnects in outboundOnly mode", || async {
+        let peers = rpc_ctrl.call(methods::LIST_PEERS, json!({})).await.unwrap();
+        peers.as_array().is_some_and(|arr| {
+            arr.iter().any(|p| {
+                p["deviceId"] == work_id
+                    && p["access"] == "outboundOnly"
+                    && p["status"]["state"] == "online"
+            })
+        })
+    })
+    .await;
+
+    assert!(
+        rpc_work
+            .call(methods::LIST_HARNESSES, with_target(json!({}), &ctrl_id))
+            .await
+            .is_err(),
+        "worker -> controller RPC must be rejected again after downgrade"
+    );
+
+    ctrl_http_task.abort();
+    work_http_task.abort();
+    rt_ctrl.shutdown().await;
+    rt_work.shutdown().await;
+}
+
+/// 13. Mobile / thin `zeronium-client` paired with a Worker in `OutboundOnly` mode:
+///     Client sees Worker's project, creates a session, runs a chat turn, and fetches blobs,
+///     while Worker never receives Client's local registry rows or inbound streams.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_mobile_client_one_way_peer_controls_worker_without_leaking_registry() {
+    struct NoopListener;
+    impl zeronium_client::ClientListener for NoopListener {
+        fn on_event(&self, _event: zeronium_client::ClientEvent) {}
+    }
+
+    let dir_work = tempfile::tempdir().unwrap();
+    let work_dir = tempfile::tempdir().unwrap();
+    let dir_client = tempfile::tempdir().unwrap();
+
+    let (rt_work, rpc_work) = start_peer_engine(dir_work.path(), "Worker-Box", 0, false, "WORK").await;
+    let work_id = rt_work.core().device_id.clone();
+
+    let work_space = "space-client-one-way";
+    rpc_work
+        .call(
+            methods::MUTATE,
+            json!({
+                "op": "createSpace",
+                "spaceId": work_space,
+                "deviceId": work_id,
+                "path": work_dir.path().to_string_lossy(),
+                "name": "Client One-Way Repo",
+                "gitDetected": false,
+            }),
+        )
+        .await
+        .unwrap();
+
+    let mut cfg = zeronium_client::ClientConfig::peer(dir_client.path());
+    cfg.device_name = "iPhone-Controller".into();
+    let client = zeronium_client::Client::new(
+        cfg,
+        zeronium_client::Credentials::Peer,
+        Arc::new(NoopListener),
+    )
+    .expect("create mobile client");
+    let client_device_id = client.peer_info().await.expect("peer_info").device_id;
+
+    let bundle = rpc_work
+        .call(methods::CREATE_PAIRING, json!({ "ttlSecs": 120 }))
+        .await
+        .unwrap();
+    let uri = bundle["uri"].as_str().unwrap();
+
+    let paired = client
+        .redeem_pairing_with_access(uri, zeronium_peer::PeerAccess::OutboundOnly)
+        .await
+        .expect("client redeem_pairing_with_access");
+    assert_eq!(paired.access, zeronium_peer::PeerAccess::OutboundOnly);
+
+    wait_for("mobile client receives worker project", || {
+        let ws = client.workspace();
+        let ok = ws.projects.iter().any(|p| p.id == work_space);
+        std::future::ready(ok)
+    })
+    .await;
+
+    // Create a session on Worker via Client (forwarded over StreamKind::Rpc) and run a turn!
+    let chat_id = client
+        .create_session(zeronium_client::NewSession {
+            target: zeronium_client::SessionTarget::Project {
+                space_id: work_space.into(),
+            },
+            config: Some(ChatConfig {
+                harness: HarnessId::Mock,
+                model: None,
+                reasoning: None,
+                model_options: Default::default(),
+                sandbox: SandboxLevel::WorkspaceWrite,
+                access: AccessMode::FullAccess,
+                plan: false,
+            }),
+            branch: None,
+            cwd: None,
+            title: Some("Client One-Way Chat".into()),
+        })
+        .expect("client create_session");
+    let handle = client.open_session(&chat_id).expect("client open_session");
+
+    wait_for("worker receives client-created chat via forwarded Mutate", || async {
+        rt_work.core().workspace.chat(&chat_id).ok().flatten().is_some()
+    })
+    .await;
+
+    handle
+        .send(zeronium_client::SendRequest::text("hello worker from one-way client"))
+        .expect("client handle.send");
+
+    wait_for("client receives worker reply", || {
+        let snap = handle.snapshot();
+        let has_reply = snap.entries.iter().any(|e| {
+            e.role() == zeronium_doc::MessageRole::Assistant
+                && e.parts().iter().any(|p| match p {
+                    zeronium_doc::MessagePart::Text { text, .. } => {
+                        text.contains("WORK: direct-p2p-ok")
+                    }
+                    _ => false,
+                })
+        });
+        std::future::ready(has_reply)
+    })
+    .await;
+
+    // Worker must NEVER receive Client's device row in its registry.
+    assert!(
+        !rt_work
+            .core()
+            .workspace
+            .read_devices()
+            .unwrap_or_default()
+            .iter()
+            .any(|d| d.id == client_device_id),
+        "worker must never receive outbound-only client's device row"
+    );
+
+    // Worker cannot open any inbound stream to Client.
+    let work_node = rt_work.core().peer_node().unwrap().clone();
+    if let Ok(mut rev) = work_node
+        .open_stream(&client_device_id, zeronium_peer::StreamKind::Doc, &chat_id)
+        .await
+    {
+        let _ = zeronium_peer::write_frame(&mut rev, &zeronium_peer::encode_doc_vv_frame(&[])).await;
+        let res = tokio::time::timeout(
+            Duration::from_secs(2),
+            zeronium_peer::read_frame(&mut rev),
+        )
+        .await;
+        assert!(matches!(res, Ok(Err(_))), "worker -> client inbound Doc must be rejected");
+    }
+    if let Ok(mut rev_rpc) = work_node
+        .open_stream(&client_device_id, zeronium_peer::StreamKind::Rpc, "ListHarnesses")
+        .await
+    {
+        let _ = zeronium_peer::write_frame(&mut rev_rpc, b"{}").await;
+        let res = tokio::time::timeout(
+            Duration::from_secs(2),
+            zeronium_peer::read_frame(&mut rev_rpc),
+        )
+        .await;
+        assert!(matches!(res, Ok(Err(_))), "worker -> client inbound Rpc must be rejected");
+    }
+
+    drop(handle);
+    drop(client);
+    rt_work.shutdown().await;
+}

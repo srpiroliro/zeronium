@@ -795,7 +795,52 @@ impl Client {
         if let Some(live) = self.inner.live() {
             live.note_local_chat(&id);
         }
+        self.forward_outbound_only_mutate(&chat.device_id, {
+            let mut m = serde_json::json!({
+                "op": "createChat",
+                "chatId": id,
+                "deviceId": chat.device_id,
+            });
+            if let Some(space_id) = &chat.space_id {
+                m["spaceId"] = serde_json::json!(space_id);
+            }
+            if let Some(config) = &chat.config {
+                m["config"] = serde_json::json!(config);
+            }
+            if let Some(branch) = &chat.branch {
+                m["branch"] = serde_json::json!(branch);
+            }
+            if let Some(cwd) = &chat.cwd {
+                m["cwd"] = serde_json::json!(cwd);
+            }
+            m
+        });
+        if let Some(title) = &chat.title {
+            self.forward_outbound_only_mutate(
+                &chat.device_id,
+                serde_json::json!({ "op": "renameChat", "chatId": id, "title": title }),
+            );
+        }
         Ok(id)
+    }
+
+    fn forward_outbound_only_mutate(&self, device_id: &str, params: serde_json::Value) {
+        let Some(live) = self.inner.live() else {
+            return;
+        };
+        if !live.peer_mesh().node().is_outbound_only(device_id) {
+            return;
+        }
+        let inner = self.inner.clone();
+        let target = device_id.to_owned();
+        crate::runtime::shared().spawn(async move {
+            if let Err(err) = inner
+                .host_rpc(&target, zeronium_rpc::methods::MUTATE, params)
+                .await
+            {
+                tracing::debug!(peer = %target, error = %err, "outbound-only mutate forward failed");
+            }
+        });
     }
 
     pub fn create_side_chat(&self, parent_id: &str) -> Result<String> {
@@ -822,6 +867,32 @@ impl Client {
         self.inner.registry_write(|doc| doc.upsert_chat(&chat))?;
         if let Some(live) = self.inner.live() {
             live.note_local_chat(&id);
+        }
+        self.forward_outbound_only_mutate(&chat.device_id, {
+            let mut m = serde_json::json!({
+                "op": "createChat",
+                "chatId": id,
+                "deviceId": chat.device_id,
+            });
+            if let Some(space_id) = &chat.space_id {
+                m["spaceId"] = serde_json::json!(space_id);
+            }
+            if let Some(config) = &chat.config {
+                m["config"] = serde_json::json!(config);
+            }
+            if let Some(branch) = &chat.branch {
+                m["branch"] = serde_json::json!(branch);
+            }
+            if let Some(cwd) = &chat.cwd {
+                m["cwd"] = serde_json::json!(cwd);
+            }
+            m
+        });
+        if let Some(title) = &chat.title {
+            self.forward_outbound_only_mutate(
+                &chat.device_id,
+                serde_json::json!({ "op": "renameChat", "chatId": id, "title": title }),
+            );
         }
         Ok(id)
     }
@@ -873,11 +944,27 @@ impl Client {
     }
 
     pub fn archive_session(&self, chat_id: &str) -> Result<()> {
-        self.chat_write(chat_id, |doc| doc.set_chat_archived(chat_id, true))
+        let device_id = self.inner.workspace.chat(chat_id).map(|c| c.device_id);
+        self.chat_write(chat_id, |doc| doc.set_chat_archived(chat_id, true))?;
+        if let Some(device_id) = device_id {
+            self.forward_outbound_only_mutate(
+                &device_id,
+                serde_json::json!({ "op": "setChatArchived", "chatId": chat_id, "archived": true }),
+            );
+        }
+        Ok(())
     }
 
     pub fn unarchive_session(&self, chat_id: &str) -> Result<()> {
-        self.chat_write(chat_id, |doc| doc.set_chat_archived(chat_id, false))
+        let device_id = self.inner.workspace.chat(chat_id).map(|c| c.device_id);
+        self.chat_write(chat_id, |doc| doc.set_chat_archived(chat_id, false))?;
+        if let Some(device_id) = device_id {
+            self.forward_outbound_only_mutate(
+                &device_id,
+                serde_json::json!({ "op": "setChatArchived", "chatId": chat_id, "archived": false }),
+            );
+        }
+        Ok(())
     }
 
     pub fn sleep_session(&self, chat_id: &str, until_ms: Option<i64>) -> Result<()> {
@@ -889,7 +976,15 @@ impl Client {
             ),
             None => None,
         };
-        self.chat_write(chat_id, |doc| doc.set_chat_sleep(chat_id, until, Utc::now()))
+        let device_id = self.inner.workspace.chat(chat_id).map(|c| c.device_id);
+        self.chat_write(chat_id, |doc| doc.set_chat_sleep(chat_id, until, Utc::now()))?;
+        if let Some(device_id) = device_id {
+            self.forward_outbound_only_mutate(
+                &device_id,
+                serde_json::json!({ "op": "setChatSleep", "chatId": chat_id, "until": until_ms }),
+            );
+        }
+        Ok(())
     }
 
     pub async fn stop_waiting(&self, chat_id: &str) -> Result<bool> {
@@ -933,7 +1028,16 @@ impl Client {
     }
 
     pub fn rename_session(&self, chat_id: &str, title: &str) -> Result<()> {
-        self.chat_write(chat_id, |doc| doc.rename_chat(chat_id, title.trim()))
+        let device_id = self.inner.workspace.chat(chat_id).map(|c| c.device_id);
+        let trimmed = title.trim();
+        self.chat_write(chat_id, |doc| doc.rename_chat(chat_id, trimmed))?;
+        if let Some(device_id) = device_id {
+            self.forward_outbound_only_mutate(
+                &device_id,
+                serde_json::json!({ "op": "renameChat", "chatId": chat_id, "title": trimmed }),
+            );
+        }
+        Ok(())
     }
 
     pub fn mark_seen(&self, chat_id: &str) {
@@ -941,6 +1045,7 @@ impl Client {
     }
 
     pub fn set_session_config(&self, chat_id: &str, config: &ChatConfig) -> Result<()> {
+        let device_id = self.inner.workspace.chat(chat_id).map(|c| c.device_id);
         if let Some(chat) = self.inner.workspace.chat(chat_id)
             && chat
                 .config
@@ -955,12 +1060,26 @@ impl Client {
                 "This chat's computer needs a newer Zeronium to switch provider.".into(),
             ));
         }
-        self.chat_write(chat_id, |doc| doc.set_chat_config(chat_id, config))
+        self.chat_write(chat_id, |doc| doc.set_chat_config(chat_id, config))?;
+        if let Some(device_id) = device_id {
+            self.forward_outbound_only_mutate(
+                &device_id,
+                serde_json::json!({ "op": "setChatConfig", "chatId": chat_id, "config": config }),
+            );
+        }
+        Ok(())
     }
 
     pub fn delete_session(&self, chat_id: &str) -> Result<()> {
+        let device_id = self.inner.workspace.chat(chat_id).map(|c| c.device_id);
         self.chat_write(chat_id, |doc| doc.delete_chat(chat_id))?;
         self.forget_local_session(chat_id);
+        if let Some(device_id) = device_id {
+            self.forward_outbound_only_mutate(
+                &device_id,
+                serde_json::json!({ "op": "deleteChat", "chatId": chat_id }),
+            );
+        }
         Ok(())
     }
 
@@ -1182,11 +1301,26 @@ impl Client {
     }
 
     pub fn rename_project(&self, space_id: &str, name: Option<&str>) -> Result<()> {
+        let device_id = self
+            .inner
+            .workspace
+            .state()
+            .0
+            .spaces
+            .iter()
+            .find(|s| s.id == space_id)
+            .map(|s| s.device_id.clone());
         let name = name.map(str::trim).filter(|n| !n.is_empty());
         if self
             .inner
             .registry_write(|doc| doc.rename_space(space_id, name))?
         {
+            if let Some(device_id) = device_id {
+                self.forward_outbound_only_mutate(
+                    &device_id,
+                    serde_json::json!({ "op": "renameSpace", "spaceId": space_id, "name": name }),
+                );
+            }
             Ok(())
         } else {
             Err(ClientError::NotFound(space_id.to_owned()))
@@ -1194,10 +1328,25 @@ impl Client {
     }
 
     pub fn delete_project(&self, space_id: &str) -> Result<()> {
+        let device_id = self
+            .inner
+            .workspace
+            .state()
+            .0
+            .spaces
+            .iter()
+            .find(|s| s.id == space_id)
+            .map(|s| s.device_id.clone());
         let deleted = self.inner.registry_write(|doc| doc.delete_space(space_id))?;
         let mut sessions = lock(&self.inner.sessions);
         for chat_id in deleted.chat_ids {
             sessions.remove(&chat_id);
+        }
+        if let Some(device_id) = device_id {
+            self.forward_outbound_only_mutate(
+                &device_id,
+                serde_json::json!({ "op": "deleteSpace", "spaceId": space_id }),
+            );
         }
         Ok(())
     }
@@ -1671,19 +1820,49 @@ impl Client {
         ttl_secs: Option<u64>,
         label: Option<String>,
     ) -> Result<zeronium_peer::PairingBundle> {
+        self.create_pairing_with_access(ttl_secs, label, zeronium_peer::PeerAccess::Full)
+            .await
+    }
+
+    pub async fn create_pairing_with_access(
+        &self,
+        ttl_secs: Option<u64>,
+        label: Option<String>,
+        access: zeronium_peer::PeerAccess,
+    ) -> Result<zeronium_peer::PairingBundle> {
         let node = self.peer_node()?;
-        node.create_pairing(ttl_secs.map(Duration::from_secs), label)
+        node.create_pairing_with_access(ttl_secs.map(Duration::from_secs), label, access)
             .await
             .map_err(|e| ClientError::Internal(e.to_string()))
     }
 
     pub async fn redeem_pairing(&self, uri: &str) -> Result<zeronium_peer::TrustedPeer> {
+        self.redeem_pairing_with_access(uri, zeronium_peer::PeerAccess::Full)
+            .await
+    }
+
+    pub async fn redeem_pairing_with_access(
+        &self,
+        uri: &str,
+        access: zeronium_peer::PeerAccess,
+    ) -> Result<zeronium_peer::TrustedPeer> {
         let bundle = zeronium_peer::PairingBundle::parse_uri(uri)
             .map_err(|e| ClientError::InvalidArgument(format!("invalid pairing URI: {e}")))?;
         let node = self.peer_node()?;
-        node.redeem_pairing(&bundle)
+        node.redeem_pairing_with_access(&bundle, access)
             .await
             .map_err(|e| ClientError::Network(e.to_string()))
+    }
+
+    pub fn set_peer_access(
+        &self,
+        device_id: &str,
+        access: zeronium_peer::PeerAccess,
+    ) -> Result<zeronium_peer::TrustedPeer> {
+        let node = self.peer_node()?;
+        node.set_peer_access(device_id, access)
+            .map_err(|e| ClientError::Storage(e.to_string()))?
+            .ok_or_else(|| ClientError::NotFound(format!("peer `{device_id}` not found")))
     }
 
     pub fn list_peers(&self) -> Vec<zeronium_peer::PeerSnapshot> {

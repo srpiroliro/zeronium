@@ -652,6 +652,7 @@ mod synced_name_tests {
             paired_at_ms: 0,
             last_seen_ms: None,
             enabled: true,
+            access: zeronium_client::PeerAccess::Full,
             status: zc::PeerStatus::Disabled,
         }
     }

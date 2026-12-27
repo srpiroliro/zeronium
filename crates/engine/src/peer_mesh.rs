@@ -340,12 +340,34 @@ impl PeerMesh {
         self.inner.node.shutdown();
     }
 
+    /// For an `OutboundOnly` peer, never open a `StreamKind::Doc` stream unless the chat
+    /// is genuinely owned by that peer (prevents leaking controller or third-party chats).
+    fn doc_sync_allowed(&self, peer_id: &str, chat_id: &str) -> bool {
+        if self.inner.node.allows_inbound_from(peer_id) {
+            return true;
+        }
+        self.inner
+            .workspace
+            .chat(chat_id)
+            .ok()
+            .flatten()
+            .is_some_and(|chat| chat.device_id == peer_id)
+    }
+
     pub fn ensure_doc_sync(&self, target_device_id: &str, chat_id: &str) {
         self.ensure_doc_sync_with(target_device_id, chat_id, false);
     }
 
     pub fn ensure_doc_sync_with(&self, target_device_id: &str, chat_id: &str, force: bool) {
         if target_device_id == self.inner.node.device_id() || chat_id.is_empty() {
+            return;
+        }
+        if !self.doc_sync_allowed(target_device_id, chat_id) {
+            tracing::warn!(
+                peer = %target_device_id,
+                chat = %chat_id,
+                "refused doc sync to outbound-only peer for chat not hosted by that peer"
+            );
             return;
         }
         if force {
@@ -495,7 +517,7 @@ impl PeerMesh {
         let key = (peer_id.clone(), chat_id.clone());
 
         loop {
-            if stop.is_cancelled() {
+            if stop.is_cancelled() || !self.doc_sync_allowed(&peer_id, &chat_id) {
                 break;
             }
             let active = self.inner.doc_host.is_chat_active(&chat_id);
@@ -749,6 +771,16 @@ impl PeerMesh {
         tag: String,
         stream: PeerStream,
     ) {
+        if !self.inner.node.allows_inbound_from(&peer_id) {
+            tracing::warn!(
+                peer = %peer_id,
+                ?kind,
+                tag = %tag,
+                "mesh dispatcher rejected inbound stream from outbound-only peer"
+            );
+            drop(stream);
+            return;
+        }
         match kind {
             StreamKind::Rpc => {
                 let rpc = self.inner.rpc_service.clone();
@@ -796,12 +828,14 @@ impl PeerMesh {
             }
         }
         let mesh = self.clone();
+        let receive_only = !mesh.inner.node.allows_inbound_from(&peer_id);
         tokio::spawn(async move {
             run_registry_sync_stream(
                 mesh.inner.workspace.clone(),
                 peer_id.clone(),
                 stream,
                 token.clone(),
+                receive_only,
             )
             .await;
             let mut map = lock(&mesh.inner.registry_streams);
@@ -821,6 +855,7 @@ impl PeerMesh {
             }
         }
         let mesh = self.clone();
+        let receive_only = !mesh.inner.node.allows_inbound_from(&peer_id);
         tokio::spawn(async move {
             let stream = tokio::select! {
                 _ = token.cancelled() => None,
@@ -840,6 +875,7 @@ impl PeerMesh {
                     peer_id.clone(),
                     stream,
                     token.clone(),
+                    receive_only,
                 )
                 .await;
             }
@@ -952,9 +988,10 @@ impl PeerMesh {
     fn on_peer_connected(&self, device_id: &str) {
         self.inner.workspace.refresh_local_device();
         self.inner.workspace.note_peer_online(device_id);
-        // Lexicographically smaller device_id opens StreamKind::Registry immediately;
-        // the larger device waits briefly and falls back to opening if none arrived.
-        if self.inner.node.device_id() < device_id {
+        // Outbound-only peers cannot open inbound streams to us, so we always open
+        // StreamKind::Registry outbound immediately in receive-only mode.
+        // Otherwise, lexicographically smaller device_id opens immediately; the larger waits briefly.
+        if self.inner.node.is_outbound_only(device_id) || self.inner.node.device_id() < device_id {
             self.start_outbound_registry_stream(device_id.to_owned());
         } else {
             let mesh = self.clone();
@@ -1106,7 +1143,9 @@ impl PeerMesh {
                         }
                     }
                     Ok(PeerEvent::WakeDoc { device_id, chat_id }) => {
-                        self.ensure_doc_sync(&device_id, &chat_id);
+                        if self.inner.node.allows_inbound_from(&device_id) {
+                            self.ensure_doc_sync(&device_id, &chat_id);
+                        }
                     }
                     Ok(PeerEvent::LanPairingRequested(prompt)) => {
                         if crate::desktop_notify::enabled() {
@@ -1147,6 +1186,7 @@ async fn run_registry_sync_stream(
     peer_id: String,
     stream: PeerStream,
     stop: CancellationToken,
+    receive_only: bool,
 ) {
     let (mut rx, mut tx) = tokio::io::split(stream);
     let mut local_changed = workspace.watch_peer_changed();
@@ -1154,7 +1194,11 @@ async fn run_registry_sync_stream(
     let _ = local_changed.borrow_and_update();
 
     let initial_digest = RegistrySyncMsg::Digest {
-        clocks: workspace.peer_clock_digest(),
+        clocks: if receive_only {
+            workspace.peer_clock_digest_for_device(&peer_id)
+        } else {
+            workspace.peer_clock_digest()
+        },
     };
     let Ok(encoded) = serde_json::to_vec(&initial_digest) else {
         return;
@@ -1188,6 +1232,9 @@ async fn run_registry_sync_stream(
                                     merge_peer_clock(&mut peer_known, k, v);
                                 }
                                 got_digest = true;
+                                if receive_only {
+                                    continue;
+                                }
                                 let (seq, ops) = workspace.export_rows_all_with_seq(&peer_known);
                                 sync_cursor = seq;
                                 if !ops.is_empty() {
@@ -1201,6 +1248,10 @@ async fn run_registry_sync_stream(
                                 }
                             }
                             RegistrySyncMsg::Ops { ops } => {
+                                if receive_only {
+                                    let _ = workspace.apply_peer_ops_scoped_from(&peer_id, &ops);
+                                    continue;
+                                }
                                 record_ops_in_known(&mut peer_known, &ops);
                                 let outcome = workspace.apply_peer_ops_from(Some(&peer_id), &ops);
                                 if got_digest
@@ -1234,7 +1285,7 @@ async fn run_registry_sync_stream(
                     }
                 }
             }
-            changed = local_changed.changed(), if got_digest => {
+            changed = local_changed.changed(), if got_digest && !receive_only => {
                 if changed.is_err() {
                     break;
                 }

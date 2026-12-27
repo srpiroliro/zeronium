@@ -274,6 +274,13 @@ impl WorkspaceHost {
         self.read(|doc| doc.peer_clock_digest())
     }
 
+    pub fn peer_clock_digest_for_device(
+        &self,
+        device_id: &str,
+    ) -> std::collections::HashMap<String, String> {
+        self.read(|doc| doc.peer_clock_digest_for_device(device_id))
+    }
+
     pub fn export_rows_newer_than(
         &self,
         known_digest: &std::collections::HashMap<String, String>,
@@ -309,6 +316,25 @@ impl WorkspaceHost {
         source_peer: Option<&str>,
         ops: &[zeronium_doc::RowOp],
     ) -> PeerApplyOutcome {
+        self.apply_peer_ops_internal(source_peer, ops, false)
+    }
+
+    /// Apply incoming registry ops from an `OutboundOnly` peer, strictly scoped to rows
+    /// owned by `source_peer`.
+    pub fn apply_peer_ops_scoped_from(
+        &self,
+        source_peer: &str,
+        ops: &[zeronium_doc::RowOp],
+    ) -> PeerApplyOutcome {
+        self.apply_peer_ops_internal(Some(source_peer), ops, true)
+    }
+
+    fn apply_peer_ops_internal(
+        &self,
+        source_peer: Option<&str>,
+        ops: &[zeronium_doc::RowOp],
+        scoped: bool,
+    ) -> PeerApplyOutcome {
         if ops.is_empty() {
             let seq = self.read(|doc| doc.peer_sync_seq());
             return PeerApplyOutcome {
@@ -321,7 +347,10 @@ impl WorkspaceHost {
         let outcome = {
             let mut doc = lock(&self.inner.reg);
             let before_seq = doc.peer_sync_seq();
-            let applied = doc.apply_peer_ops(ops);
+            let applied = match (scoped, source_peer) {
+                (true, Some(peer_id)) => doc.apply_peer_ops_scoped(peer_id, ops),
+                _ => doc.apply_peer_ops(ops),
+            };
             // Never let a stale remote tombstone from a previous unpair delete this
             // device's own row when two devices re-pair.
             let (changed, local_write) = if doc.device_deleted(&self.inner.config.device_id) {

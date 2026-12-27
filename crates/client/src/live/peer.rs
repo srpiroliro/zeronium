@@ -501,12 +501,32 @@ impl ClientPeerMesh {
         lock(&self.registered_docs).contains_key(chat_id)
     }
 
+    /// For an `OutboundOnly` peer, never open a `StreamKind::Doc` stream unless the chat
+    /// is genuinely owned by that peer.
+    fn doc_sync_allowed(&self, peer_id: &str, chat_id: &str) -> bool {
+        if self.node.allows_inbound_from(peer_id) {
+            return true;
+        }
+        self.weak_inner
+            .upgrade()
+            .and_then(|inner| inner.workspace.chat(chat_id))
+            .is_some_and(|chat| chat.device_id == peer_id)
+    }
+
     pub(crate) fn ensure_doc_sync(self: &Arc<Self>, host_device: &str, chat_id: &str) {
         self.ensure_doc_sync_with(host_device, chat_id, false);
     }
 
     fn ensure_doc_sync_with(self: &Arc<Self>, host_device: &str, chat_id: &str, force: bool) {
         if !lock(&self.registered_docs).contains_key(chat_id) {
+            return;
+        }
+        if !self.doc_sync_allowed(host_device, chat_id) {
+            tracing::warn!(
+                peer = %host_device,
+                chat = %chat_id,
+                "client refused doc sync to outbound-only peer for chat not hosted by that peer"
+            );
             return;
         }
         if force {
@@ -601,7 +621,10 @@ impl ClientPeerMesh {
         let key = (peer_id.clone(), chat_id.clone());
 
         loop {
-            if stop.is_cancelled() || !lock(&self.registered_docs).contains_key(&chat_id) {
+            if stop.is_cancelled()
+                || !lock(&self.registered_docs).contains_key(&chat_id)
+                || !self.doc_sync_allowed(&peer_id, &chat_id)
+            {
                 break;
             }
             let forced = force_resync.swap(false, Ordering::AcqRel);
@@ -785,6 +808,16 @@ impl ClientPeerMesh {
         tag: String,
         stream: PeerStream,
     ) {
+        if !self.node.allows_inbound_from(&peer_id) {
+            tracing::warn!(
+                peer = %peer_id,
+                ?kind,
+                tag = %tag,
+                "client mesh rejected inbound stream from outbound-only peer"
+            );
+            drop(stream);
+            return;
+        }
         match kind {
             StreamKind::Registry => {
                 self.accept_registry_stream(peer_id, stream);
@@ -946,7 +979,7 @@ impl ClientPeerMesh {
             inner.recompute_workspace();
             inner.recompute_connectivity();
         }
-        if self.node.device_id() < device_id {
+        if self.node.is_outbound_only(device_id) || self.node.device_id() < device_id {
             self.start_outbound_registry_stream(device_id.to_owned());
         } else {
             let mesh = self.clone();
@@ -1009,7 +1042,9 @@ impl ClientPeerMesh {
                         }
                     }
                     Ok(PeerEvent::WakeDoc { device_id, chat_id }) => {
-                        self.ensure_doc_sync(&device_id, &chat_id);
+                        if self.node.allows_inbound_from(&device_id) {
+                            self.ensure_doc_sync(&device_id, &chat_id);
+                        }
                     }
                     Ok(PeerEvent::PreviewCatalog { device_id, services }) => {
                         lock(&self.remote_previews).insert(device_id, services);
@@ -1045,8 +1080,15 @@ impl ClientPeerMesh {
         let mut local_changed = self.registry_changed.subscribe();
         let _ = *local_changed.borrow_and_update();
 
+        let receive_only = !self.node.allows_inbound_from(&peer_id);
         let digest = RegistrySyncMsg::Digest {
-            clocks: inner.workspace.mutate(|doc| doc.peer_clock_digest()),
+            clocks: inner.workspace.mutate(|doc| {
+                if receive_only {
+                    doc.peer_clock_digest_for_device(&peer_id)
+                } else {
+                    doc.peer_clock_digest()
+                }
+            }),
         };
         let Ok(encoded) = serde_json::to_vec(&digest) else {
             return;
@@ -1076,6 +1118,9 @@ impl ClientPeerMesh {
                                     merge_peer_clock(&mut peer_known, k, v);
                                 }
                                 got_digest = true;
+                                if receive_only {
+                                    continue;
+                                }
                                 let (seq, ops) = inner
                                     .workspace
                                     .mutate(|doc| doc.export_rows_all_with_seq(&peer_known));
@@ -1090,14 +1135,20 @@ impl ClientPeerMesh {
                                 }
                             }
                             RegistrySyncMsg::Ops { ops } => {
-                                record_ops_in_known(&mut peer_known, &ops);
+                                if !receive_only {
+                                    record_ops_in_known(&mut peer_known, &ops);
+                                }
                                 let (before_seq, changed, after_seq) = inner.workspace.mutate(|doc| {
                                     let before = doc.peer_sync_seq();
-                                    let changed = doc.apply_peer_ops(&ops);
+                                    let changed = if receive_only {
+                                        doc.apply_peer_ops_scoped(&peer_id, &ops)
+                                    } else {
+                                        doc.apply_peer_ops(&ops)
+                                    };
                                     (before, changed, doc.peer_sync_seq())
                                 });
                                 if changed {
-                                    if got_digest && sync_cursor == before_seq {
+                                    if !receive_only && got_digest && sync_cursor == before_seq {
                                         sync_cursor = after_seq;
                                     }
                                     if let Some(live) = inner.live() {
@@ -1113,7 +1164,7 @@ impl ClientPeerMesh {
                         break;
                     }
                 },
-                changed = local_changed.changed(), if got_digest => {
+                changed = local_changed.changed(), if got_digest && !receive_only => {
                     if changed.is_err() {
                         break;
                     }
