@@ -72,7 +72,7 @@ M.Terminal = ui.component(function(props: Props): Node
 			local dev = control.value(props.device)
 			if dev == nil then
 				local did = state.draft_id(key)
-				local drafts = require("@app/screens/shell/drafts")
+				local drafts = require("@app/screens/chat/drafts")
 				local d = if did then drafts.peek(did) else nil
 				dev = if d then d.device else nil
 			end

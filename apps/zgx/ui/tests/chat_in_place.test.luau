@@ -112,7 +112,7 @@ test("each chat keeps its own draft; the composer stays one node with the keys",
 	settle(app)
 	open(app, "s2")
 	expect(app:text('role:textbox "Message"')).to_be("Draft for two")
-	app:command("go_home")
+	app:command("go_draft")
 	settle(app)
 	expect(app:text('role:textbox "Message"')).to_be("A new idea")
 	open(app, "s2")

@@ -22,6 +22,7 @@ export type Choices = {
 	active: () -> boolean,
 	slot: string?,
 	remember: boolean?,
+	keep_branch: (() -> boolean)?,
 }
 
 export type Plan = {
@@ -276,7 +277,8 @@ function M.bind(c: Choices)
 		if id ~= project_was then
 			local moved = project_was ~= nil
 			project_was = id
-			if moved and c.branch:peek() ~= nil then
+			local keep = c.keep_branch ~= nil and c.keep_branch()
+			if moved and not keep and c.branch:peek() ~= nil then
 				c.branch:set(nil)
 			end
 		end

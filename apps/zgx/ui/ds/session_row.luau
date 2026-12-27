@@ -21,6 +21,7 @@ M.SLOT, M.TALL, M.OPTICAL = 30, 46, -0.5
 export type Session = {
 	id: string,
 	title: string,
+	draft: boolean?,
 	status: status.Kind?,
 	time: (number | string)?,
 	agent: Mark.Name?,
@@ -30,7 +31,6 @@ export type Session = {
 	branch: string?,
 	subagents: number?,
 	terminals: number?,
-	draft: boolean?,
 	pr: { number: number, state: string?, title: string? }?,
 }
 
@@ -52,12 +52,13 @@ function M.line(text: Node, ...: Node?): Node
 	return ui.row(parts)
 end
 
-function M.label(text: string | () -> string, strong: (() -> boolean)?, weight: string?, class: string?, ink: string?): Node
+function M.label(text: string | () -> string, strong: (() -> boolean)?, weight: string?, class: string?, ink: string?, italic: (boolean | () -> boolean)?): Node
 	return FadeText {
 		text,
 		class = class,
 		grow = 1,
 		text_size = "$font.size.md",
+		italic = italic,
 		weight = function()
 			if weight then
 				return weight
@@ -88,42 +89,43 @@ function M.mark(cur: () -> Session, strong: () -> boolean): Node
 	end
 	return ui.div {
 		opacity = function(): number
+			if cur().draft then
+				return if strong() then 1 else 0.85
+			end
 			return if strong() then 0.9 else 0.5
 		end,
 		ui.show(
 			function(): boolean
 				return cur().draft == true
 			end,
-			ui.div { color = "$text.secondary", Icon { name = "pen-new-square", size = 13 } },
-			ui.div {
-				ui.show(
-					function(): boolean
-						return registry() ~= ""
-					end,
-					ui.presence(registry, function(key: string): Node
-						if key == "" then
-							return ui.div {}
-						end
-						local harness = string.match(key, "^[^%z]+") or key
-						return AgentMark { label = harness, seed = harness, icon = cur().agent_icon, size = 14, bare = true }
-					end)
-				),
-				ui.show(
-					function(): boolean
-						return registry() == "" and (cur().agent or "") ~= ""
-					end,
-					Mark {
-						name = function(): Mark.Name
-							return (cur().agent or "claude") :: Mark.Name
-						end :: any,
-						size = 14,
-						bare = true,
-					},
-					ui.show(function(): boolean
-						return registry() == ""
-					end, ui.div { w = 5, h = 5, rounded = "$radius.full", bg = "$text.disabled" })
-				),
-			}
+			ui.div { color = "$zeronium.tone.accent.ink", Icon { name = "pen-new-square", size = 14 } }
+		),
+		ui.show(
+			function(): boolean
+				return not cur().draft and registry() ~= ""
+			end,
+			ui.presence(registry, function(key: string): Node
+				if key == "" then
+					return ui.div {}
+				end
+				local harness = string.match(key, "^[^%z]+") or key
+				return AgentMark { label = harness, seed = harness, icon = cur().agent_icon, size = 14, bare = true }
+			end)
+		),
+		ui.show(
+			function(): boolean
+				return not cur().draft and registry() == "" and (cur().agent or "") ~= ""
+			end,
+			Mark {
+				name = function(): Mark.Name
+					return (cur().agent or "claude") :: Mark.Name
+				end :: any,
+				size = 14,
+				bare = true,
+			},
+			ui.show(function(): boolean
+				return not cur().draft and registry() == ""
+			end, ui.div { w = 5, h = 5, rounded = "$radius.full", bg = "$text.disabled" })
 		),
 	}
 end
@@ -144,9 +146,6 @@ function M.state(kind: status.Kind): Node
 end
 
 function M.when(s: Session): string
-	if s.draft then
-		return locale.s("ds.sidebar.draft")
-	end
 	local t = s.time
 	if type(t) == "number" then
 		return status.ago(status.since(t))
@@ -154,10 +153,40 @@ function M.when(s: Session): string
 	return t or ""
 end
 
+function M.draft_badge(): Node
+	return ui.row {
+		class = "draft-badge",
+		shrink = 0,
+		h = 16,
+		px = "$space.1",
+		items = "center",
+		rounded = "$radius.sm",
+		bg = "$zeronium.tone.accent.wash",
+		border = 1,
+		border_color = "$zeronium.tone.accent.edge",
+		ui.text {
+			function(): string
+				return locale.s("ds.sidebar.draft")
+			end,
+			literal = true,
+			text_size = "$font.size.xs",
+			weight = "$font.weight.medium",
+			color = "$zeronium.tone.accent.ink",
+		},
+	}
+end
+
 function M.standing(cur: () -> Session): Node
 	return ui.presence(function(): string
-		return cur().status or "time"
+		local c = cur()
+		if c.draft then
+			return "draft"
+		end
+		return c.status or "time"
 	end, function(kind: string): Node
+		if kind == "draft" then
+			return M.draft_badge()
+		end
 		if kind == "time" then
 			return M.hint(function(): string
 				return M.when(cur())
@@ -274,15 +303,11 @@ function M.terminals(n: () -> number): Node
 			px = "$space.1",
 			gap = "$zeronium.space.hair",
 			items = "center",
-			justify = "center",
 			rounded = "$radius.sm",
 			tooltip = Tooltip { tip },
 			label = tip,
 			ui.div { absolute = true, left = 0, right = 0, top = 0, bottom = 0, rounded = "$radius.sm", bg = "$text.primary", opacity = 0.08 },
-			ui.div {
-				color = "$text.secondary",
-				Icon { name = "terminal", size = 11 },
-			},
+			ui.div { color = "$text.secondary", opacity = 0.9, Icon { name = "terminal", size = 11 } },
 			ui.show(
 				function(): boolean
 					return n() > 1
@@ -807,11 +832,11 @@ function M.Row(props: RowProps): Node
 					items = "center",
 					title,
 				},
-				M.terminals(function(): number
-					return cur().terminals or 0
-				end),
 				M.subagents(function(): number
 					return cur().subagents or 0
+				end),
+				M.terminals(function(): number
+					return cur().terminals or 0
 				end),
 				M.Corner { cur = cur, hovered = hovered, jump = props.jump, action = props.action }
 			),

@@ -2,9 +2,6 @@ local ds = require("@ds")
 local material = require("@ds/material")
 local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
-local drafts = require("@app/screens/shell/drafts")
-local panel_state = require("@app/screens/panel/state")
-local locale = require("@ds/locale")
 local boundary = require("@app/screens/shell/boundary")
 local view = require("@app/screens/shell/view")
 local Links = require("@ds/links")
@@ -84,8 +81,8 @@ return function(): Node
 		fit.toggle_sidebar()
 	end
 	runs["shell.toggle_files"] = function()
-		local c = route.current:peek()
-		if c.name == "session" or c.name == "plugin" or (c.name == "home" and c.draft ~= nil) then
+		local name = route.current:peek().name
+		if name == "session" or name == "plugin" then
 			fit.toggle_panel()
 		end
 	end
@@ -109,7 +106,7 @@ return function(): Node
 		local cur = route.current:peek()
 		local at = table.find(ids, cur.session or cur.draft or "")
 		local i = if at then (at - 1 + by) % #ids + 1 elseif by > 0 then 1 else #ids
-		route.open_entry(ids[i])
+		route.open(ids[i])
 	end
 	runs["shell.next_session"] = function()
 		step(1)
@@ -177,7 +174,7 @@ return function(): Node
 			local sidebar: any = boundary.load("@app/screens/shell/sidebar")
 			local id = sidebar and sidebar.order:peek()[i]
 			if id then
-				route.open_entry(id)
+				route.open(id)
 			end
 		end
 	end
@@ -387,21 +384,6 @@ return function(): Node
 					return ui.div {}
 				end
 				local function chat(): any
-					if drafts.is_draft(id) then
-						local d = drafts.get(id)
-						if not d then
-							return nil
-						end
-						return {
-							id = d.id,
-							title = drafts.title_of(d, locale.s("shell.sidebar.draft.title")),
-							updated = d.updated,
-							device = d.device or sessions.here:get(),
-							project = d.project,
-							branch = d.branch,
-							draft = true,
-						}
-					end
 					local now = sessions.now:get()
 					for _, list in { now.chats, now.archived or {} } do
 						for _, c in list do
@@ -472,11 +454,8 @@ return function(): Node
 								return if c then c.branch else nil
 							end,
 							terminals = function(): number
-								local pkey = if drafts.is_draft(id) then panel_state.draft_key(id) else `chat:{id}`
-								return panel_state.terminal_count(pkey)
-							end,
-							draft = function(): boolean
-								return drafts.is_draft(id)
+								local pstate: any = boundary.load("@app/screens/panel/state")
+								return if pstate and pstate.terminal_counts then (pstate.terminal_counts:get()[`chat:{id}`] or 0) else 0
 							end,
 						},
 					},

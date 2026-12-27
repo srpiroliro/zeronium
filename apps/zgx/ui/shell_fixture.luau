@@ -489,35 +489,30 @@ stub.seen = function(id: string)
 		publish()
 	end
 end
-local created_chats = 0
+local created_seq = 0
 stub.create = function(req: any): any
-	local r = if type(req) == "table" then req else {}
-	created_chats += 1
-	local id = if type(r.id) == "string" and r.id ~= "" then r.id else `new-{created_chats}`
-	local dev = r.device
-	if not dev and r.project then
-		for _, p in model.projects do
-			if p.id == r.project then
-				dev = p.device
-				break
-			end
-		end
-	end
+	created_seq += 1
+	local id = `new-{created_seq}`
 	local now = os.time()
 	table.insert(model.chats, 1, {
 		id = id,
 		title = "New session",
-		project = r.project,
-		device = dev or model.here,
-		branch = r.branch,
-		cwd = r.cwd,
+		project = if type(req) == "table" then req.project else nil,
+		device = (if type(req) == "table" and req.device then req.device else nil) or model.here,
+		branch = if type(req) == "table" then req.branch else nil,
 		updated = now,
 		created = now,
 		agent = "claude",
 	})
-	note(`create:{id}`)
 	publish()
-	return answered(id)
+	note(`create:{id}`)
+	return {
+		after = function(_, ok: (any) -> ())
+			ui.after(0, function()
+				ok(id)
+			end)
+		end,
+	}
 end
 stub.rename_project = function(id: string, name: string)
 	note(`rename_project:{id}:{name}`)
@@ -554,21 +549,40 @@ ui.command {
 	menu = "Fixture",
 	run = function()
 		local pstate = require("@app/screens/panel/state")
-		local drafts = require("@app/screens/shell/drafts")
+		local drafts = require("@app/screens/chat/drafts")
 		local route = require("@app/screens/shell/route")
 		local view = require("@app/screens/shell/view")
-		-- Open 1 terminal on "Fix the build" (working) and 2 terminals on "Write the docs"
 		pstate.open("chat:a1", "terminal")
 		pstate.open("chat:a2", "terminal")
 		pstate.open("chat:a2", "terminal")
-		-- Create a draft with 1 terminal in Atlas (with draft prompt preview) and a projectless draft with 1 terminal
-		local d1 = drafts.create({ project = "atlas", device = "mac", preview = "Investigate terminal sync" })
-		require("@app/screens/chat/shared").set_draft_of(d1.id, "text", "Investigate terminal sync")
+		local d1 = drafts.upsert({
+			id = "draft-term-1",
+			project = "atlas",
+			device = "mac",
+			checkout = "worktree",
+			text = "Investigate terminal sync",
+			atoms = {},
+			cargo = {},
+			quotes = {},
+			created = NOW - 60,
+			updated = NOW - 60,
+		}, false)
 		pstate.open(pstate.draft_key(d1.id), "terminal")
-		local d2 = drafts.create({ project = nil, device = "mac" })
+		local d2 = drafts.upsert({
+			id = "draft-term-2",
+			project = nil,
+			device = "mac",
+			checkout = "worktree",
+			text = "",
+			atoms = {},
+			cargo = {},
+			quotes = {},
+			created = NOW - 30,
+			updated = NOW - 30,
+		}, false)
 		pstate.open(pstate.draft_key(d2.id), "terminal")
 		view.set_files_for(pstate.draft_key(d1.id), true)
-		route.open_draft(d1.id, true)
+		route.replace_draft(d1.id)
 	end,
 }
 ui.command {
@@ -1635,6 +1649,48 @@ ui.command { id = "fixture.project_icons", title = "Fixture: projects with icons
 		end
 	end
 	publish()
+end }
+ui.command { id = "fixture.drafts", title = "Fixture: draft chats in sidebar", menu = "Fixture", run = function()
+	local drafts = require("@app/screens/chat/drafts")
+	local route = require("@app/screens/shell/route")
+	local now = os.time()
+	drafts.upsert({
+		id = "draft-atlas-1",
+		project = "atlas",
+		device = "mac",
+		checkout = "worktree",
+		branch = "main",
+		model = "opus",
+		access = "full",
+		plan = false,
+		text = "Make sure every unsent message becomes a draft chat in its project",
+		atoms = {},
+		cargo = {},
+		quotes = {},
+		created = now - 30,
+		updated = now - 5,
+	}, true)
+	drafts.upsert({
+		id = "draft-borealis-1",
+		project = "borealis",
+		device = "box",
+		checkout = "worktree",
+		branch = "main",
+		model = "opus",
+		access = "full",
+		plan = false,
+		text = "Check deployment logs on devbox before tagging",
+		atoms = {},
+		cargo = {},
+		quotes = {},
+		created = now - 120,
+		updated = now - 60,
+	}, true)
+	route.open_draft("draft-atlas-1")
+end }
+ui.command { id = "fixture.draft_to_session", title = "Fixture: open session beside drafts", menu = "Fixture", run = function()
+	local route = require("@app/screens/shell/route")
+	route.open_session("a1")
 end }
 
 publish()

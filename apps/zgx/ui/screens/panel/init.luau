@@ -38,7 +38,7 @@ end
 local drafts: any = nil
 do
 	local ok, found = pcall(function()
-		return (require :: any)("@app/screens/shell/drafts")
+		return (require :: any)("@app/screens/chat/drafts")
 	end)
 	if ok then
 		drafts = found
@@ -221,20 +221,34 @@ local function promote_new_chat(from_key: string?): string?
 	local ok_sh, chat_shared = pcall(function(): any
 		return (require :: any)("@app/screens/chat/shared")
 	end)
-	local preview = if ok_sh and chat_shared and chat_shared.peek_text_of then chat_shared.peek_text_of("") else nil
-	local d = drafts.create({
+	local defaults = ui.persist("chat_new_defaults", {} :: any):peek()
+	local new_id = drafts.new_id()
+	local now_ts = os.time()
+	drafts.upsert({
+		id = new_id,
 		project = proj_id,
 		device = dev_id,
+		checkout = checkout or (if type(defaults) == "table" then defaults.checkout else nil),
 		branch = branch,
-		checkout = checkout,
-		preview = preview,
-	})
-	local dst = state.draft_key(d.id)
+		model = if type(defaults) == "table" then defaults.model else nil,
+		effort = if type(defaults) == "table" then defaults.effort else nil,
+		fast = if type(defaults) == "table" then defaults.fast == true else false,
+		options = if type(defaults) == "table" and type(defaults.options) == "table" then table.clone(defaults.options) else {},
+		access = if type(defaults) == "table" and type(defaults.access) == "string" then defaults.access else "full",
+		plan = if type(defaults) == "table" then defaults.plan == true else false,
+		text = "",
+		atoms = {},
+		cargo = {},
+		quotes = {},
+		created = now_ts,
+		updated = now_ts,
+	}, false)
+	local dst = state.draft_key(new_id)
 	if from_key and from_key ~= dst then
 		state.migrate(from_key, dst)
 	end
-	if ok_sh and chat_shared and chat_shared.move_draft then
-		chat_shared.move_draft("", d.id)
+	if ok_sh and chat_shared and chat_shared.rekey then
+		chat_shared.rekey("", new_id)
 	end
 	if shell_view and shell_view.set_files_for then
 		shell_view.set_files_for(dst, true)
@@ -246,7 +260,7 @@ local function promote_new_chat(from_key: string?): string?
 	if route.keep_keys then
 		route.keep_keys()
 	end
-	route.open_draft(d.id, true)
+	route.replace_draft(new_id)
 	if shell_fit and shell_fit.record then
 		shell_fit.record("right")
 	end
@@ -738,43 +752,53 @@ M.Panel = ui.component(function(props: Props): Node
 		local draft_id = state.draft_id(k)
 		if draft_id and drafts and state.peek_terminal_count(k) == 0 then
 			local d = drafts.peek(draft_id)
-			local tabs_left = #state.of(k).tabs > 0
-			let_go(tab)
 			local route_mod = shell_route()
 			local viewing = route_mod ~= nil and route_mod.draft ~= nil and route_mod.draft:peek() == draft_id
-			if tabs_left and d then
-				local back_key = if d.project then `project:{d.project}` else state.no_project_key(d.device, sessions.here:peek())
-				state.migrate(k, back_key)
-				if viewing and shell_view and shell_view.set_files_for then
-					shell_view.set_files_for("home", true)
-				end
-			else
-				state.clear(k)
-				if viewing and shell_view and shell_view.set_files_for then
-					shell_view.set_files_for("home", false)
-				end
-			end
 			local sh_ok, chat_shared = pcall(function(): any
 				return (require :: any)("@app/screens/chat/shared")
 			end)
-			if sh_ok and chat_shared then
-				if viewing and chat_shared.move_draft then
-					chat_shared.move_draft(draft_id, "")
-				elseif not viewing and chat_shared.clear_draft then
-					chat_shared.clear_draft(draft_id)
+			local has_content = false
+			if viewing and sh_ok and chat_shared then
+				has_content = drafts.has_content(chat_shared.text:peek(), chat_shared.cargo:peek())
+			elseif d then
+				has_content = drafts.has_content(d.text, d.cargo)
+			end
+			if not has_content then
+				local tabs_left = #state.of(k).tabs > 0
+				let_go(tab)
+				if tabs_left and d then
+					local back_key = if d.project then `project:{d.project}` else state.no_project_key(d.device, sessions.here:peek())
+					state.migrate(k, back_key)
+					if viewing and shell_view and shell_view.set_files_for then
+						shell_view.set_files_for("home", true)
+					end
+				else
+					state.clear(k)
+					if viewing and shell_view and shell_view.set_files_for then
+						shell_view.set_files_for("home", false)
+					end
 				end
+				if shell_view and shell_view.clear_panel then
+					shell_view.clear_panel(k)
+				end
+				if shell_fit and shell_fit.clear_panel then
+					shell_fit.clear_panel(k)
+				end
+				ui.batch(function()
+					drafts.remove(draft_id)
+					if sh_ok and chat_shared then
+						if viewing and chat_shared.rekey then
+							chat_shared.rekey(draft_id, "")
+						elseif not viewing and chat_shared.drop_draft then
+							chat_shared.drop_draft(draft_id)
+						end
+					end
+					if viewing and route_mod and route_mod.replace_home then
+						route_mod.replace_home()
+					end
+				end)
+				return
 			end
-			if shell_view and shell_view.clear_panel then
-				shell_view.clear_panel(k)
-			end
-			if shell_fit and shell_fit.clear_panel then
-				shell_fit.clear_panel(k)
-			end
-			drafts.remove(draft_id)
-			if viewing and route_mod and route_mod.leave_draft then
-				route_mod.leave_draft(draft_id, if d then { project = d.project, device = d.device } else nil)
-			end
-			return
 		end
 		local close_with_last = require("@app/screens/settings/prefs").close_panel_with_last_tab:peek() == true
 		if close_with_last and #state.of(k).tabs == 0 then

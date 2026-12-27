@@ -1102,7 +1102,7 @@ M.Page = ui.component(function(props: Props): Node
 		if not did then
 			return nil
 		end
-		local drafts = require("@app/screens/shell/drafts")
+		local drafts = require("@app/screens/chat/drafts")
 		local d = drafts.get(did)
 		return if d then d.project else nil
 	end

@@ -1,8 +1,13 @@
 -- A new chat's agent started while its first message is still being written (the engine's warm start, src/chat.rs `warm`), so Enter has it answering at once inste
 
 local store = require("@app/screens/chat/store")
+local drafts = require("@app/screens/chat/drafts")
 
 local M = {}
+
+local function is_new_owner(on: string?): boolean
+	return on == "" or drafts.is_draft(on)
+end
 
 local RENEW_MS = 10000
 
@@ -67,7 +72,15 @@ function M.bind(b: Bind): Warm
 		local on = b.owner()
 		local n = length(b.text)
 		if on ~= seen_on then
-			if id ~= nil and seen_on == "" and seen_len == 0 then
+			if is_new_owner(seen_on) and is_new_owner(on) then
+				seen_on, seen_len = on, n
+				if n > 0 and id == nil then
+					typed = true
+					ask(b.request(), true)
+				end
+				return
+			end
+			if id ~= nil and is_new_owner(seen_on) and seen_len == 0 then
 				stop()
 			end
 			seen_on, seen_len = on, n
@@ -77,7 +90,7 @@ function M.bind(b: Bind): Warm
 			return
 		end
 		seen_len = n
-		if on ~= "" then
+		if not is_new_owner(on) then
 			if id ~= nil then
 				stop()
 			end

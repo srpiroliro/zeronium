@@ -28,6 +28,7 @@ Presets:
   updates     Zeronium updates: the sidebar notice (restart here, other devices) and the updates panel
   context     Composer context panel: the ring, the open panel, on-demand/in-context servers, skills, nearly full, loading, failed
   citations   Claim-to-tool-call citation underlines and hover evidence cards (diff, exec, website quote, PDF document quote)
+  drafts      Draft chats on the welcome screen and differentiated in the sidebar project list
   all         Every preset above
 
 Options:
@@ -54,7 +55,7 @@ EOF
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
-		devices|question|secret|bots|context|updates|citations|all)
+		devices|question|secret|bots|context|updates|citations|drafts|all)
 			PRESETS+=("$1")
 			shift
 			;;
@@ -183,6 +184,14 @@ add_preset() {
 				'citations@780x520|!hover_msa|~5-doc-quote'
 			)
 			;;
+		drafts)
+			SPECS+=(
+				'shell@1240x820|!fixture.drafts|+400|~1-welcome-draft'
+				'shell@1240x820|!fixture.drafts|+400|#shell-sidebar|~2-sidebar-list'
+				'shell@1240x820|!fixture.drafts|+300|*#shell-sidebar >> role:button "Check deployment logs on devbox before tagging"|+200|#shell-sidebar|~3-sidebar-hover-discard'
+				'shell@1240x820|!fixture.drafts|+200|!fixture.draft_to_session|+400|#shell-sidebar|~4-sidebar-unselected'
+			)
+			;;
 		all)
 			add_preset devices
 			add_preset updates
@@ -191,6 +200,7 @@ add_preset() {
 			add_preset bots
 			add_preset context
 			add_preset citations
+			add_preset drafts
 			;;
 	esac
 }

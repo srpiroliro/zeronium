@@ -22,7 +22,18 @@ local function sidebar_tree(app: any): string
 end
 
 local function drafts_list(app: any): { any }
-	return (app:state("screens/shell/drafts.luau::shell_drafts") :: any) or {}
+	local map = (app:state("chat.draft_chats") :: any) or {}
+	local out = {}
+	for _, d in map do
+		table.insert(out, d)
+	end
+	table.sort(out, function(a: any, b: any): boolean
+		if a.updated ~= b.updated then
+			return a.updated > b.updated
+		end
+		return a.id < b.id
+	end)
+	return out
 end
 
 local function panel_sessions(app: any): { [string]: any }
@@ -228,7 +239,7 @@ test("sending a message from a draft graduates it into a real chat while keeping
 	expect(app:error()).to_be_nil()
 end)
 
-test("closing the last terminal on a draft removes the draft entry and preserves composer text", function()
+test("closing the last terminal on a draft removes a terminal-only draft, but keeps one that still has composer text", function()
 	local app = mount_shell()
 	app:command("shell.new_chat")
 	app:frames(20)
@@ -238,22 +249,35 @@ test("closing the last terminal on a draft removes the draft entry and preserves
 		return #drafts_list(app) == 1 and app:has('#panel-strip >> role:tab "Terminal 1"')
 	end)).to_be(true)
 
+	-- With composer text typed, closing the last terminal keeps the text draft alive and drops the terminal badge
 	app:fill('role:textbox "Message"', "Keep this note")
-	app:frames(10)
+	app:frames(15)
 	app:click('#panel-strip >> role:tab "Terminal 1"')
 	app:frames(5)
 	app:key("cmd+w")
 	expect(eventually(app, function(): boolean
 		app:frames(3)
-		return #drafts_list(app) == 0
+		return sidebar_tree(app):find("Terminal open", 1, true) == nil and app:state("fixture_term_closed") == "term-1"
 	end)).to_be(true)
-
-	expect(eventually(app, function(): boolean
-		app:frames(5)
-		return sidebar_tree(app):find('text "Draft"', 1, true) == nil
-	end)).to_be(true)
+	expect(#drafts_list(app)).to_be(1)
 	expect(app:text('role:textbox "Message"')).to_be("Keep this note")
-	expect(app:state("fixture_term_closed")).to_be("term-1")
+
+	-- On a fresh terminal-only draft (no text), closing its last terminal removes the draft entry cleanly
+	app:command("shell.new_chat")
+	app:frames(20)
+	app:command("shell.toggle_terminal")
+	expect(eventually(app, function(): boolean
+		app:frames(3)
+		return #drafts_list(app) == 2 and app:has('#panel-strip >> role:tab "Terminal 1"')
+	end)).to_be(true)
+	app:click('#panel-strip >> role:tab "Terminal 1"')
+	app:frames(5)
+	app:key("cmd+w")
+	expect(eventually(app, function(): boolean
+		app:frames(3)
+		return #drafts_list(app) == 1
+	end)).to_be(true)
+	expect(app:state("shell_route_path")).to_be("/")
 	expect(app:error()).to_be_nil()
 end)
 
@@ -314,37 +338,28 @@ test("discarding an idle draft closes its terminal immediately without a dialog"
 	expect(app:error()).to_be_nil()
 end)
 
-test("renaming a draft in the sidebar keeps that title when graduating on send", function()
+test("clearing text in a draft with an open terminal keeps the draft alive while the terminal stays open", function()
 	local app = mount_shell()
 	app:hover('#shell-sidebar >> role:button "Atlas"')
 	app:frames(5)
 	app:click('#shell-sidebar >> role:button "New chat in Atlas"')
 	app:frames(20)
+	app:type('#chat-composer >> role:textbox', "Initial draft prompt")
+	app:frames(25)
+	expect(#drafts_list(app)).to_be(1)
+
+	-- Opening a terminal on an existing text draft reuses that same draft without duplicating it
 	app:command("shell.toggle_terminal")
 	expect(eventually(app, function(): boolean
 		app:frames(3)
-		return #drafts_list(app) == 1
+		return sidebar_tree(app):find("Terminal open", 1, true) ~= nil
 	end)).to_be(true)
+	expect(#drafts_list(app)).to_be(1)
 
-	app:right_click('#shell-sidebar >> .session-row >> role:button "New chat"')
-	app:frames(20)
-	app:click('role:menuitem "Rename"')
-	app:frames(20)
-	app:fill('#shell-sidebar >> role:textbox "Session name"', "Deploy shell")
-	app:key("Enter")
-	expect(eventually(app, function(): boolean
-		app:frames(3)
-		return sidebar_tree(app):find('button "Deploy shell"', 1, true) ~= nil
-	end)).to_be(true)
-
-	app:fill('role:textbox "Message"', "Run the deploy script")
-	app:frames(10)
-	app:key("Enter")
-	expect(eventually(app, function(): boolean
-		app:frames(3)
-		return #drafts_list(app) == 0 and app:state("calls"):find("rename:new-1:Deploy shell", 1, true) ~= nil
-	end)).to_be(true)
-	expect(sidebar_tree(app):find('button "Deploy shell"', 1, true) ~= nil).to_be(true)
+	-- Clearing composer text keeps the draft alive because the terminal is still open
+	app:fill('#chat-composer >> role:textbox', "")
+	app:frames(25)
+	expect(#drafts_list(app)).to_be(1)
 	expect(sidebar_tree(app):find("Terminal open", 1, true) ~= nil).to_be(true)
 	expect(app:error()).to_be_nil()
 end)

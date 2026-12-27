@@ -98,21 +98,44 @@ test("the new page's project, picked there, gives way to where New chat or a pro
 	expect(app:state("chat_project")).to_be("atlas")
 end)
 
-test("the new page's draft and what it carries come back after visiting a chat", function()
+local function saved_draft(app: any): any
+	local saved = app:state("chat_draft_chats")
+	if type(saved) ~= "table" then
+		return nil
+	end
+	local newest: any = nil
+	for _, d in saved do
+		if type(d) == "table" and (newest == nil or (d.updated or 0) >= (newest.updated or 0)) then
+			newest = d
+		end
+	end
+	return newest
+end
+
+local function saved_text(app: any): string?
+	local d = saved_draft(app)
+	return if d then d.text else nil
+end
+
+test("a draft chat and what it carries come back after visiting a chat, while New chat starts fresh", function()
 	local app = open()
 	app:type('role:textbox "Message"', "Half a thought")
 	app:command("attach_passage")
 	settle(app)
 	local cargo = #(app:state("chat.composer.cargo") or {})
 	expect(cargo > 0).to_be(true)
+	expect(app:state("shell_route_path")).to_contain("/draft/draft-")
 	go(app, "go_s1")
 	expect(app:text('role:textbox "Message"')).to_be("")
 	go(app, "go_new")
+	expect(app:text('role:textbox "Message"')).to_be("")
+	expect(#(app:state("chat.composer.cargo") or {})).to_be(0)
+	go(app, "go_draft")
 	expect(app:text('role:textbox "Message"')).to_be("Half a thought")
 	expect(#(app:state("chat.composer.cargo") or {})).to_be(cargo)
 end)
 
-test("the new page's settings, draft and what it carries survive a relaunch", function()
+test("a draft chat's settings, text and what it carries survive a relaunch", function()
 	local first = open()
 	pick(first)
 	local mine = shown(first)
@@ -121,33 +144,28 @@ test("the new page's settings, draft and what it carries survive a relaunch", fu
 	settle(first)
 	local cargo = #(first:state("chat.composer.cargo") or {})
 	go(first, "go_s1")
-	go(first, "go_new")
+	go(first, "go_draft")
 
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
-	go(app, "go_new")
-	expect(shown(app)).to_be((mine:gsub("|notes|local|%-$", "|none|local|-")))
+	settle(app)
+	go(app, "go_draft")
+	expect(shown(app)).to_be(mine)
 	expect(app:text('role:textbox "Message"')).to_be("Half a thought")
 	expect(#(app:state("chat.composer.cargo") or {})).to_be(cargo)
 end)
 
-local function saved_text(app: any): string?
-	local saved = app:state("chat_new_draft")
-	return if type(saved) == "table" then saved.text else nil
-end
-
-test("the new page's last keystrokes are saved as the window closes", function()
+test("the draft chat's last keystrokes are saved as the window closes", function()
 	local app = open()
 	app:fill('role:textbox "Message"', "Half")
 	settle(app)
 	expect(saved_text(app)).to_be("Half")
 	app:fill('role:textbox "Message"', "Half a thought")
-	expect(saved_text(app)).to_be("Half")
 	app:set_state("app.closing", true)
 	expect(saved_text(app)).to_be("Half a thought")
 end)
 
-test("a message sent from the new page is no longer its saved draft, at once", function()
+test("a message sent from a draft chat is no longer its saved draft, at once", function()
 	local app = open()
 	app:fill('role:textbox "Message"', "Start something")
 	settle(app)

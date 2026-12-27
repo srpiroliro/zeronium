@@ -212,7 +212,11 @@ fn keys_typed_right_after_command_n_land_in_the_new_chat_in_its_first_frame() {
         w.app.ui.dispatch(InputEvent::Text("ad".into()));
         w.app.settle();
         w.app.frame();
-        assert_eq!(w.route(), "/", "{at:?}: a new chat");
+        assert!(
+            w.route().starts_with("/draft/draft-"),
+            "{at:?}: typing on a new chat creates a draft route: {}",
+            w.route()
+        );
         assert!(w.app.find("#chat-session").is_none(), "{at:?}: the session's page is gone in the first frame");
         assert!(w.app.find("#chat-home").is_some(), "{at:?}: the new chat's page shows in the first frame");
         assert_eq!(draft(&mut w), "ad", "{at:?}: the keys are the new chat's draft");
