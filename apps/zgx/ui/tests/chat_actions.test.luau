@@ -313,6 +313,27 @@ test("a compact transcript folds each reply's work into one group, its reply sho
 	expect(app:has('role:button "Worked for 12s"')).to_be(false)
 end)
 
+test("a compact streaming reply with one tool group renders one row that toggles its calls directly", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(960, 640)
+	open(app, "s8")
+	for _, cmd in { "compact_live_work", "compact_live_work_nested" } do
+		app:command(cmd)
+		settle(app)
+		expect(app:count('role:button "Ran 2 commands"')).to_be(1)
+		expect(app:has('~"cargo test"')).to_be(true)
+		app:click('role:button "Ran 2 commands"')
+		app:frames(25)
+		expect(app:count('role:button "Ran 2 commands"')).to_be(1)
+		expect(app:has('~"cargo test"')).to_be(false)
+		app:click('role:button "Ran 2 commands"')
+		app:frames(25)
+		expect(app:has('~"cargo test"')).to_be(true)
+	end
+	app:set_state("settings_compact_transcript", false)
+	settle(app)
+end)
+
 local function chip(app: any): (number?, { [string]: number })
 	local tree = app:tree('role:button "Model"')
 	local w: number? = nil

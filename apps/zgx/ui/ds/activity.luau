@@ -46,6 +46,7 @@ export type Props = {
 	summary: (() -> string?)?,
 	key: string?,
 	body: (() -> Node)?,
+	has_body: (() -> boolean)?,
 	open_subagent: ((sub: any) -> ())?,
 	pictures: ReplyPicture.Pictures?,
 	thought: Writing?,
@@ -1305,9 +1306,25 @@ return ui.component(function(props: Props): Node
 			end,
 			if props.body
 				then ui.presence(function(): string?
-					return if mounted:get() then "body" else nil
-				end, function(): Node
-					return (props.body :: () -> Node)()
+					if not mounted:get() then
+						return nil
+					end
+					if props.has_body and not props.has_body() then
+						return "list"
+					end
+					return "body"
+				end, function(which: string): Node
+					if which == "body" then
+						return (props.body :: () -> Node)()
+					end
+					return ui.list {
+						w_full = true,
+						virtualize = "ancestor",
+						data = tools,
+						key = key_of,
+						heights = heights,
+						row = row_view,
+					}
 				end, { w_full = true })
 				else ui.show(
 				mounted,

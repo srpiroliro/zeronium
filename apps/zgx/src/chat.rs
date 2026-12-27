@@ -6550,19 +6550,59 @@ fn compact_blocks(entry: &Json) -> Option<Value> {
         .flatten()
         .filter(|ms| *ms > 0.)
         .map(|ms| ((ms / 1000.) as i64).max(1));
+    let cites = crate::citations::by_part(entry);
+    let inner = blocks_of(&work_parts, streaming, Some(&cites));
+    let single_tools = match &inner {
+        Value::List(blocks)
+            if blocks.len() == 1
+                && matches!(blocks[0].field("kind"), Some(Value::Str(k)) if k.as_ref() == "tools") =>
+        {
+            Some(&blocks[0])
+        }
+        _ => None,
+    };
     let line = match worked {
         Some(secs) => format!("Worked for {}", elapsed(secs)),
-        None => group_summary(&tools),
+        None => {
+            let summary = group_summary(&tools);
+            let duplicates_inner = single_tools.is_none()
+                && matches!(
+                    &inner,
+                    Value::List(blocks)
+                        if blocks.iter().any(|b| {
+                            matches!(b.field("kind"), Some(Value::Str(k)) if k.as_ref() == "tools")
+                                && matches!(b.field("summary"), Some(Value::Str(s)) if s.as_ref() == summary)
+                        })
+                );
+            if duplicates_inner {
+                if streaming { "Working".to_owned() } else { "Work".to_owned() }
+            } else {
+                summary
+            }
+        }
     };
-    let cites = crate::citations::by_part(entry);
-    let work = Value::record([
-        ("id", Value::from("work")),
-        ("kind", Value::from("work")),
-        ("summary", Value::from(line.as_str())),
-        ("live", Value::Bool(streaming)),
-        ("tools", Value::List(tools.iter().filter_map(|p| tool(p)).collect::<Vec<_>>().into())),
-        ("blocks", blocks_of(&work_parts, streaming, Some(&cites))),
-    ]);
+    let work = if let Some(only) = single_tools {
+        let flat_tools = only
+            .field("tools")
+            .cloned()
+            .unwrap_or_else(|| Value::List(tools.iter().filter_map(|p| tool(p)).collect::<Vec<_>>().into()));
+        Value::record([
+            ("id", Value::from("work")),
+            ("kind", Value::from("work")),
+            ("summary", Value::from(line.as_str())),
+            ("live", Value::Bool(streaming)),
+            ("tools", flat_tools),
+        ])
+    } else {
+        Value::record([
+            ("id", Value::from("work")),
+            ("kind", Value::from("work")),
+            ("summary", Value::from(line.as_str())),
+            ("live", Value::Bool(streaming)),
+            ("tools", Value::List(tools.iter().filter_map(|p| tool(p)).collect::<Vec<_>>().into())),
+            ("blocks", inner),
+        ])
+    };
     let mut out: Vec<Value> = Vec::new();
     let mut placed = false;
     let mut pictures: Vec<&Json> = Vec::new();
@@ -9836,6 +9876,65 @@ mod tests {
         assert_eq!(kinds(&live), vec![("work".into(), "work".into())]);
         let plain = json!({ "id": "b", "role": "assistant", "status": "complete", "parts": [text("t", "Hi.")] });
         assert!(compact_blocks(&plain).is_none());
+    }
+
+    #[test]
+    fn a_compact_reply_with_a_single_tool_group_never_nests_a_duplicate_row() {
+        let tool = |id: &str, command: &str, resolved: bool| {
+            json!({ "id": id, "kind": "tool", "isError": false, "resolved": resolved, "call": { "kind": "exec", "command": command } })
+        };
+        let thought = |id: &str, words: &str| json!({ "id": id, "kind": "reasoning", "text": words });
+        let text = |id: &str, words: &str| json!({ "id": id, "kind": "text", "text": words });
+
+        // Streaming turn with only thoughts and tools: flattened into a single work block with no nested blocks.
+        let streaming_only = json!({
+            "id": "a1", "role": "assistant", "status": "streaming",
+            "parts": [tool("k1", "ls", true), tool("k2", "cargo test", true), thought("r1", "Checking the build.")]
+        });
+        let live = compact_blocks(&streaming_only).expect("it did work");
+        let list = live.list();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].field("kind"), Some(&Value::from("work")));
+        assert_eq!(list[0].field("blocks"), None, "single tool group must not nest an identical inner tools accordion");
+        assert_eq!(list[0].field("live"), Some(&Value::Bool(true)));
+        let live_tools = list[0].field("tools").unwrap().list();
+        assert_eq!(live_tools.len(), 3);
+        assert_eq!(live_tools[2].field("live"), Some(&Value::Bool(true)));
+
+        // Completed turn with only thoughts and tools plus final reply: one click on "Worked for 12s" opens tools directly.
+        let done_only = json!({
+            "id": "a2", "role": "assistant", "status": "complete", "durationMs": 12_000,
+            "parts": [thought("r1", "Checking the build."), tool("k1", "ls", true), text("p1", "All green.")]
+        });
+        let done = compact_blocks(&done_only).expect("it did work");
+        let list = done.list();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].field("kind"), Some(&Value::from("work")));
+        assert_eq!(list[0].field("summary"), Some(&Value::from("Worked for 12s")));
+        assert_eq!(list[0].field("blocks"), None);
+        assert_eq!(list[0].field("tools").unwrap().list().len(), 2);
+        assert_eq!(list[1].field("kind"), Some(&Value::from("text")));
+
+        // Streaming turn with 1 tool group plus trailing text: outer summary never duplicates the inner tools summary.
+        let streaming_with_text = json!({
+            "id": "a3", "role": "assistant", "status": "streaming",
+            "parts": [tool("k1", "ls", true), tool("k2", "pwd", true), text("p1", "Checking the rest.")]
+        });
+        let mixed_live = compact_blocks(&streaming_with_text).expect("it did work");
+        let outer = &mixed_live.list()[0];
+        let inner = outer.field("blocks").expect("mixed prose and tools keeps inner blocks").list();
+        assert_eq!(inner.len(), 2);
+        assert_eq!(inner[0].field("summary"), Some(&Value::from("Ran 2 commands")));
+        assert_eq!(outer.field("summary"), Some(&Value::from("Working")));
+        assert_ne!(outer.field("summary"), inner[0].field("summary"));
+
+        // Completed turn with leading text + 1 tool group and no durationMs: distinct outer summary.
+        let done_no_duration = json!({
+            "id": "a4", "role": "assistant", "status": "complete",
+            "parts": [text("p0", "Looking."), tool("k1", "ls", true), tool("k2", "pwd", true), text("p1", "Done.")]
+        });
+        let no_dur = compact_blocks(&done_no_duration).expect("it did work");
+        assert_eq!(no_dur.list()[0].field("summary"), Some(&Value::from("Work")));
     }
 
     #[test]

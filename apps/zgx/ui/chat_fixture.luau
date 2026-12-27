@@ -1684,6 +1684,87 @@ ui.command {
 	end,
 }
 ui.command {
+	id = "compact_live_work",
+	title = "A streaming reply in compact mode with one tool group",
+	run = function()
+		require("@app/screens/settings/prefs").compact_transcript:set(true)
+		store.messages:set {
+			{ id = "cl-u1", role = "user", text = "Check why compact mode shows duplicate rows", at = "Sep 8, 1:44 PM", copy = "Check why compact mode shows duplicate rows" },
+			{
+				id = "cl-a1",
+				role = "assistant",
+				text = "",
+				model = "Opus",
+				streaming = true,
+				started = ui.now() / 1000 - 12,
+				blocks = {
+					{
+						id = "g:t1",
+						kind = "tools",
+						summary = "Ran 2 commands",
+						live = true,
+						tools = {
+							{ id = "t1", kind = "thought", verb = "Thought process", call = "Checking compact_blocks and transcript layout.", prose = true },
+							{ id = "t2", kind = "exec", verb = "Ran", target = "cargo test" },
+							{ id = "t3", kind = "exec", verb = "Ran", target = "git diff", live = true },
+						},
+					},
+				},
+				compact = {
+					{
+						id = "work",
+						kind = "work",
+						summary = "Ran 2 commands",
+						live = true,
+						tools = {
+							{ id = "t1", kind = "thought", verb = "Thought process", call = "Checking compact_blocks and transcript layout.", prose = true },
+							{ id = "t2", kind = "exec", verb = "Ran", target = "cargo test" },
+							{ id = "t3", kind = "exec", verb = "Ran", target = "git diff", live = true },
+						},
+					},
+				},
+			},
+		}
+	end,
+}
+ui.command {
+	id = "compact_live_work_nested",
+	title = "A streaming reply in compact mode whose work wraps a single tools block",
+	run = function()
+		require("@app/screens/settings/prefs").compact_transcript:set(true)
+		local list = {
+			{ id = "n1", kind = "exec", verb = "Ran", target = "cargo test" },
+			{ id = "n2", kind = "exec", verb = "Ran", target = "git status", live = true },
+		}
+		store.messages:set {
+			{ id = "cn-u1", role = "user", text = "Run checks", at = "Sep 8, 1:45 PM", copy = "Run checks" },
+			{
+				id = "cn-a1",
+				role = "assistant",
+				text = "",
+				model = "Opus",
+				streaming = true,
+				started = ui.now() / 1000 - 5,
+				blocks = {
+					{ id = "g:n1", kind = "tools", summary = "Ran 2 commands", live = true, tools = list },
+				},
+				compact = {
+					{
+						id = "work",
+						kind = "work",
+						summary = "Ran 2 commands",
+						live = true,
+						tools = list,
+						blocks = {
+							{ id = "g:n1", kind = "tools", summary = "Ran 2 commands", live = true, tools = list },
+						},
+					},
+				},
+			},
+		}
+	end,
+}
+ui.command {
 	id = "add_to_chat",
 	title = "Add two project files to the chat",
 	run = function()
