@@ -433,6 +433,8 @@ enum Pending {
 struct Watching {
     on_item: Option<Box<dyn FnMut(Value)>>,
     on_end: Option<Box<dyn FnOnce(String)>>,
+    /// Its handler's panic was raised: a handler that panics on every item says so once.
+    panicked: bool,
 }
 
 struct Inner {
@@ -566,6 +568,7 @@ impl Rpc {
             Pending::Watch(Watching {
                 on_item: Some(Box::new(on_item)),
                 on_end: Some(Box::new(on_end)),
+                panicked: false,
             }),
         );
         Watch { rpc: self.clone(), id }
@@ -587,7 +590,9 @@ impl Rpc {
                                     waker.wake();
                                 }
                             }
-                            Pending::Watch(Watching { on_end: Some(on_end), .. }) => on_end("closed".into()),
+                            Pending::Watch(Watching { on_end: Some(on_end), .. }) => {
+                                super::contain(|| on_end("closed".into()));
+                            }
                             Pending::Watch(_) => {}
                         }
                     }
@@ -631,7 +636,7 @@ impl Rpc {
                             Some(error) => error.as_str().unwrap_or("error").to_owned(),
                             None => "done".to_owned(),
                         };
-                        on_end(why);
+                        super::contain(|| on_end(why));
                     }
                     return;
                 }
@@ -642,9 +647,17 @@ impl Rpc {
                     return;
                 };
                 drop(pending);
-                on_item(item);
+                let panic = super::contained(|| on_item(item)).err();
+                let mut said = false;
                 if let Some(Pending::Watch(watching)) = self.0.pending.borrow_mut().get_mut(&id) {
                     watching.on_item = Some(on_item);
+                    said = watching.panicked;
+                    watching.panicked |= panic.is_some();
+                }
+                if let Some(panic) = panic
+                    && !said
+                {
+                    super::raise(panic);
                 }
             }
             None => {}
@@ -809,6 +822,42 @@ mod tests {
         let waker = std::task::Waker::noop();
         assert!(pump.as_mut().poll(&mut std::task::Context::from_waker(waker)).is_ready());
         assert_eq!(*ended.borrow(), vec!["no checkout".to_string(), "closed".to_string()]);
+    }
+
+    #[test]
+    fn a_panicking_watch_costs_neither_the_connection_nor_later_items() {
+        let (rpc, frames, _heard) = loopback();
+        let heard: Rc<RefCell<Vec<Value>>> = Rc::default();
+        let (bad, good) = (heard.clone(), heard.clone());
+        let bad = rpc.watch_ending(
+            "Bad",
+            json!({}),
+            move |item| {
+                assert_ne!(item, "poison", "a handler's bug");
+                bad.borrow_mut().push(item);
+            },
+            |_| panic!("an ending's bug"),
+        );
+        let good = rpc.watch("Good", json!({}), move |item| good.borrow_mut().push(item));
+        let mut call = rpc.call("Ask", json!({}));
+        let asked = rpc.0.next_id.get() - 1;
+        let mut batch = vec![
+            json!({ "id": bad.id, "item": "poison" }),
+            json!({ "id": good.id, "item": "good" }),
+            json!({ "id": bad.id, "item": "after" }),
+            json!({ "id": asked, "ok": "answer" }),
+        ];
+        frames.push_batch(&mut batch, None);
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let mut pump = std::pin::pin!(rpc.pump());
+        assert!(pump.as_mut().poll(&mut cx).is_pending(), "still connected");
+        assert_eq!(*heard.borrow(), ["good", "after"]);
+        assert_eq!(call.as_mut().poll(&mut cx), Poll::Ready(Ok("answer".into())));
+
+        let mut waiting = rpc.call("Ask", json!({}));
+        frames.push(None, Some("gone".into()));
+        assert_eq!(pump.as_mut().poll(&mut cx), Poll::Ready("gone".to_string()));
+        assert_eq!(waiting.as_mut().poll(&mut cx), Poll::Ready(Err("closed".into())));
     }
 
     #[test]
