@@ -287,6 +287,7 @@ pub mod methods {
     pub const REMOVE_PEER: &str = "RemovePeer";
     pub const RETRY_PEER: &str = "RetryPeer";
     pub const RENAME_PEER: &str = "RenamePeer";
+    pub const SET_PEER_ACCESS: &str = "SetPeerAccess";
     pub const WATCH_NEARBY_PEERS: &str = "WatchNearbyPeers";
     pub const SCAN_NEARBY_PEERS: &str = "ScanNearbyPeers";
     pub const START_LAN_PAIRING: &str = "StartLanPairing";
@@ -312,6 +313,7 @@ pub fn local_only(method: &str) -> bool {
             | methods::REMOVE_PEER
             | methods::RETRY_PEER
             | methods::RENAME_PEER
+            | methods::SET_PEER_ACCESS
             | methods::WATCH_NEARBY_PEERS
             | methods::SCAN_NEARBY_PEERS
             | methods::START_LAN_PAIRING

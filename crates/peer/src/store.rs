@@ -16,6 +16,30 @@ use crate::routes::{DEFAULT_PEER_PORT, PeerRoute};
 const PEERS_FILE: &str = "peers.json";
 pub const DEFAULT_PAIRING_TTL: Duration = Duration::from_secs(10 * 60);
 
+/// Direction of trust granted to a paired peer, enforced locally on this device
+/// by the peer's authenticated Ed25519 identity.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PeerAccess {
+    /// Bidirectional trust (default): both devices can manage and sync with each other.
+    #[default]
+    Full,
+    /// One-way / asymmetric trust: this device can manage and sync from the remote peer,
+    /// while the remote peer is denied all inbound access (RPC, docs, blobs, terminals,
+    /// previews, and local registry export) to this device.
+    OutboundOnly,
+}
+
+impl PeerAccess {
+    pub fn allows_inbound(self) -> bool {
+        matches!(self, Self::Full)
+    }
+
+    pub fn is_outbound_only(self) -> bool {
+        matches!(self, Self::OutboundOnly)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrustedPeer {
@@ -40,6 +64,9 @@ pub struct TrustedPeer {
     pub last_seen_ms: Option<i64>,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// Trust direction enforced by this device for the peer (`full` by default).
+    #[serde(default)]
+    pub access: PeerAccess,
 }
 
 fn default_true() -> bool {
@@ -61,6 +88,10 @@ impl TrustedPeer {
     pub fn shown_name(&self) -> &str {
         self.label.as_deref().unwrap_or(&self.name)
     }
+
+    pub fn allows_inbound(&self) -> bool {
+        self.access.allows_inbound()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,6 +111,7 @@ pub struct PairingGrant {
     pub id: String,
     pub secret: String,
     pub label: Option<String>,
+    pub access: PeerAccess,
     pub created_at_ms: i64,
     pub expires_at_ms: i64,
 }
@@ -412,6 +444,25 @@ impl PeerStore {
         Ok(Some(updated))
     }
 
+    /// Set the local trust direction for a paired device (`full` or `outboundOnly`).
+    pub fn set_access(&self, device_id: &str, access: PeerAccess) -> anyhow::Result<Option<TrustedPeer>> {
+        let (updated, persist) = {
+            let mut state = lock(&self.state);
+            let Some(peer) = state.peers.get_mut(device_id) else {
+                return Ok(None);
+            };
+            if peer.access == access {
+                return Ok(Some(peer.clone()));
+            }
+            peer.access = access;
+            let updated = peer.clone();
+            let snap = self.snapshot_locked(&state);
+            (updated, snap)
+        };
+        self.persist_snapshot(persist.0, persist.1)?;
+        Ok(Some(updated))
+    }
+
     pub fn clear_suppressed_routes(&self, device_id: &str) -> anyhow::Result<Option<TrustedPeer>> {
         let (updated, persist) = {
             let mut state = lock(&self.state);
@@ -556,6 +607,15 @@ impl PeerStore {
     }
 
     pub fn create_grant(&self, ttl: Duration, label: Option<String>) -> anyhow::Result<PairingGrant> {
+        self.create_grant_with_access(ttl, label, PeerAccess::Full)
+    }
+
+    pub fn create_grant_with_access(
+        &self,
+        ttl: Duration,
+        label: Option<String>,
+        access: PeerAccess,
+    ) -> anyhow::Result<PairingGrant> {
         let mut secret_bytes = [0u8; 24];
         SystemRandom::new()
             .fill(&mut secret_bytes)
@@ -566,6 +626,7 @@ impl PeerStore {
             id: uuid::Uuid::new_v4().to_string(),
             secret,
             label,
+            access,
             created_at_ms: created,
             expires_at_ms: created + ttl.as_millis() as i64,
         };
@@ -728,6 +789,7 @@ mod tests {
             paired_at_ms: 1,
             last_seen_ms: None,
             enabled: true,
+            access: PeerAccess::Full,
         }
     }
 
@@ -769,5 +831,33 @@ mod tests {
         let box_peer = store.get("box").unwrap();
         assert_eq!(box_peer.label, None);
         assert_eq!(box_peer.shown_name(), "box");
+        assert_eq!(box_peer.access, PeerAccess::Full);
+        assert!(box_peer.allows_inbound());
+    }
+
+    #[test]
+    fn access_mode_persists_across_restarts_and_survives_route_merges() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PeerStore::open(dir.path()).unwrap();
+        let mut worker = peer("work-1", "work-1", 9);
+        worker.access = PeerAccess::OutboundOnly;
+        store.upsert_peer(worker).unwrap();
+        assert!(store.set_access("missing", PeerAccess::Full).unwrap().is_none());
+
+        assert_eq!(store.get("work-1").unwrap().access, PeerAccess::OutboundOnly);
+        assert!(!store.get("work-1").unwrap().allows_inbound());
+
+        store
+            .merge_learned_routes("work-1", &[], Some("work-1-renamed"), Some("linux"))
+            .unwrap();
+        assert_eq!(store.get("work-1").unwrap().access, PeerAccess::OutboundOnly);
+
+        let reopened = PeerStore::open(dir.path()).unwrap();
+        assert_eq!(reopened.get("work-1").unwrap().access, PeerAccess::OutboundOnly);
+
+        let upgraded = reopened.set_access("work-1", PeerAccess::Full).unwrap().unwrap();
+        assert_eq!(upgraded.access, PeerAccess::Full);
+        let reopened2 = PeerStore::open(dir.path()).unwrap();
+        assert_eq!(reopened2.get("work-1").unwrap().access, PeerAccess::Full);
     }
 }

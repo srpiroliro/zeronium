@@ -133,6 +133,16 @@ impl RowOp {
     }
 }
 
+fn row_owned_by_device(kind: &str, id: &str, row: &RegistryRow, device_id: &str) -> bool {
+    match kind {
+        KIND_DEVICES => id == device_id,
+        KIND_SPACES | KIND_CHATS | KIND_SESSIONS => {
+            !row.deleted && row.fields.get("deviceId").and_then(Value::as_str) == Some(device_id)
+        }
+        _ => false,
+    }
+}
+
 pub fn apply_op(row: Option<&RegistryRow>, op: &RowOp) -> (Option<RegistryRow>, bool) {
     if op.op == OpKind::Delete {
         return match row {
@@ -509,6 +519,24 @@ impl RegistryDoc {
         out
     }
 
+    /// Filtered per-row HLC watermark map containing ONLY rows owned by `device_id`.
+    /// Used on receive-only (`OutboundOnly`) registry sync streams so a restricted peer
+    /// never sees the controller's (or any third device's) row IDs or HLC timestamps.
+    pub fn peer_clock_digest_for_device(&self, device_id: &str) -> HashMap<String, String> {
+        let mut out = HashMap::new();
+        for (kind, table) in &self.authoritative {
+            for (id, row) in table {
+                if !row_owned_by_device(kind, id, row, device_id) {
+                    continue;
+                }
+                let key = format!("{kind}\0{id}");
+                let clock = row.max_clock().unwrap_or("").to_string();
+                out.insert(key, clock);
+            }
+        }
+        out
+    }
+
     /// Monotonic sequence number incremented on every authoritative row mutation.
     pub fn peer_sync_seq(&self) -> u64 {
         self.peer_sync_seq
@@ -617,6 +645,59 @@ impl RegistryDoc {
             }
         }
         out
+    }
+
+    /// Apply incoming `RowOp`s from an `OutboundOnly` peer, strictly scoped so the peer
+    /// can only mutate its own `devices`, `spaces`, `chats`, and `sessions` rows and can
+    /// never forge, overwrite, or delete controller/third-party rows or global sidebar state.
+    pub fn apply_peer_ops_scoped(&mut self, source_device_id: &str, ops: &[RowOp]) -> bool {
+        let allowed: Vec<RowOp> = ops
+            .iter()
+            .filter(|op| self.op_allowed_from_device(source_device_id, op))
+            .cloned()
+            .collect();
+        if allowed.is_empty() {
+            return false;
+        }
+        self.apply_peer_ops(&allowed)
+    }
+
+    fn op_allowed_from_device(&self, source_device_id: &str, op: &RowOp) -> bool {
+        match op.kind.as_str() {
+            KIND_DEVICES => op.id == source_device_id,
+            KIND_SPACES | KIND_CHATS | KIND_SESSIONS => {
+                let existing = self
+                    .authoritative
+                    .get(&op.kind)
+                    .and_then(|t| t.get(&op.id));
+                if let Some(row) = existing
+                    && !row.deleted
+                    && row.fields.get("deviceId").and_then(Value::as_str) != Some(source_device_id)
+                {
+                    return false;
+                }
+                match op.op {
+                    OpKind::Delete => existing.is_some_and(|row| {
+                        !row.deleted
+                            && row.fields.get("deviceId").and_then(Value::as_str)
+                                == Some(source_device_id)
+                    }),
+                    OpKind::Upsert | OpKind::Update => match op
+                        .set
+                        .as_ref()
+                        .and_then(|set| set.get("deviceId"))
+                    {
+                        Some(val) => val.as_str() == Some(source_device_id),
+                        None => existing.is_some_and(|row| {
+                            !row.deleted
+                                && row.fields.get("deviceId").and_then(Value::as_str)
+                                    == Some(source_device_id)
+                        }),
+                    },
+                }
+            }
+            _ => false,
+        }
     }
 
     /// Apply incoming `RowOp`s from a trusted peer using field-level HLC LWW merge.

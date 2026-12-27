@@ -33,7 +33,7 @@ use crate::protocol::{CtrlMessage, LanPairMsg, PairRequest, PairResponse};
 use crate::routes::{
     DEFAULT_PEER_PORT, PeerRoute, RouteHealth, RouteKind, should_promote_route,
 };
-use crate::store::{DEFAULT_PAIRING_TTL, PairingBundle, PeerStore, TrustedPeer};
+use crate::store::{DEFAULT_PAIRING_TTL, PairingBundle, PeerAccess, PeerStore, TrustedPeer};
 use crate::stream::{
     FrameReader, PeerConnection, PeerStream, PeerTransport, StreamKind, read_frame, write_frame,
 };
@@ -241,6 +241,8 @@ pub struct PeerSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seen_ms: Option<i64>,
     pub enabled: bool,
+    #[serde(default)]
+    pub access: PeerAccess,
     pub status: PeerStatus,
 }
 
@@ -337,6 +339,7 @@ struct IncomingPairingEntry {
 enum OutgoingCmd {
     SubmitCode {
         code: String,
+        access: Option<PeerAccess>,
         reply: oneshot::Sender<anyhow::Result<SubmitCodeOutcome>>,
     },
     Cancel,
@@ -690,6 +693,7 @@ impl PeerNode {
                     paired_at_ms: peer.paired_at_ms,
                     last_seen_ms: peer.last_seen_ms,
                     enabled: peer.enabled,
+                    access: peer.access,
                     status,
                 }
             })
@@ -810,6 +814,9 @@ impl PeerNode {
     }
 
     pub fn send_wake_doc(&self, device_id: &str, chat_id: &str) {
+        if !self.allows_inbound_from(device_id) {
+            return;
+        }
         let node = self.clone();
         let device_id = device_id.to_string();
         let chat_id = chat_id.to_string();
@@ -818,13 +825,14 @@ impl PeerNode {
         });
     }
 
-    /// Broadcast updated local preview services to all currently connected peers.
+    /// Broadcast updated local preview services to all currently connected peers
+    /// that are permitted inbound access to this device.
     pub fn publish_local_previews(&self, services: Vec<PreviewService>) {
         *lock(&self.inner.local_previews) = services.clone();
         let senders: Vec<mpsc::Sender<CtrlMessage>> = lock(&self.inner.active)
-            .values()
-            .filter(|l| !l.conn.is_closed())
-            .map(|l| l.ctrl_tx.clone())
+            .iter()
+            .filter(|(peer_id, l)| !l.conn.is_closed() && self.allows_inbound_from(peer_id))
+            .map(|(_, l)| l.ctrl_tx.clone())
             .collect();
         self.inner.runtime.spawn(async move {
             for tx in senders {
@@ -850,9 +858,9 @@ impl PeerNode {
             mdns.update_announcement(ann);
         }
         let senders: Vec<mpsc::Sender<CtrlMessage>> = lock(&self.inner.active)
-            .values()
-            .filter(|l| !l.conn.is_closed())
-            .map(|l| l.ctrl_tx.clone())
+            .iter()
+            .filter(|(peer_id, l)| !l.conn.is_closed() && self.allows_inbound_from(peer_id))
+            .map(|(_, l)| l.ctrl_tx.clone())
             .collect();
         for tx in senders {
             let _ = tx
@@ -983,6 +991,28 @@ impl PeerNode {
         is_mobile_platform(&peer.platform) || lock(&self.inner.mobile_peers).contains(&peer.device_id)
     }
 
+    /// Access level configured on this device for `device_id` (`None` if unknown).
+    pub fn peer_access(&self, device_id: &str) -> Option<PeerAccess> {
+        self.inner.store.get(device_id).map(|p| p.access)
+    }
+
+    /// Whether `device_id` is paired, enabled, and permitted inbound access to this device.
+    /// Unknown, disabled, or `OutboundOnly` peers always return `false`.
+    pub fn allows_inbound_from(&self, device_id: &str) -> bool {
+        self.inner
+            .store
+            .get(device_id)
+            .is_some_and(|p| p.enabled && p.allows_inbound())
+    }
+
+    /// Whether `device_id` is paired in one-way (`OutboundOnly`) mode.
+    pub fn is_outbound_only(&self, device_id: &str) -> bool {
+        self.inner
+            .store
+            .get(device_id)
+            .is_some_and(|p| p.access.is_outbound_only())
+    }
+
     pub fn retry_peer(&self, device_id: &str) {
         if let Some(handle) = lock(&self.inner.supervisors).get(device_id) {
             for h in lock(&handle.health).values_mut() {
@@ -997,11 +1027,22 @@ impl PeerNode {
         ttl: Option<Duration>,
         label: Option<String>,
     ) -> anyhow::Result<PairingBundle> {
+        self.create_pairing_with_access(ttl, label, PeerAccess::Full)
+            .await
+    }
+
+    pub async fn create_pairing_with_access(
+        &self,
+        ttl: Option<Duration>,
+        label: Option<String>,
+        access: PeerAccess,
+    ) -> anyhow::Result<PairingBundle> {
         self.refresh_local_routes().await;
-        let grant = self
-            .inner
-            .store
-            .create_grant(ttl.unwrap_or(DEFAULT_PAIRING_TTL), label)?;
+        let grant = self.inner.store.create_grant_with_access(
+            ttl.unwrap_or(DEFAULT_PAIRING_TTL),
+            label,
+            access,
+        )?;
         let routes = lock(&self.inner.local_routes).clone();
         Ok(PairingBundle::build(
             self.inner.identity.device_id.clone(),
@@ -1022,11 +1063,24 @@ impl PeerNode {
     /// verifies the host's pinned Ed25519 public key inside TLS 1.3, exchanges trust,
     /// persists the peer locally, and immediately starts its multi-route supervisor.
     pub async fn redeem_pairing(&self, bundle: &PairingBundle) -> anyhow::Result<TrustedPeer> {
+        self.redeem_pairing_with_access(bundle, PeerAccess::Full)
+            .await
+    }
+
+    pub async fn redeem_pairing_with_access(
+        &self,
+        bundle: &PairingBundle,
+        access: PeerAccess,
+    ) -> anyhow::Result<TrustedPeer> {
         if bundle.device_id == self.inner.identity.device_id {
             anyhow::bail!("cannot pair a device with itself");
         }
         let expected_pubkey = decode_public_key(&bundle.public_key_b64)?;
-        let local_routes = lock(&self.inner.local_routes).clone();
+        let local_routes = if access.allows_inbound() {
+            lock(&self.inner.local_routes).clone()
+        } else {
+            Vec::new()
+        };
 
         let (conn, _won_route) = self
             .dial_routes_with_alpn(&bundle.routes, expected_pubkey, ALPN_PAIR)
@@ -1089,6 +1143,7 @@ impl PeerNode {
             paired_at_ms: now_ms(),
             last_seen_ms: Some(now_ms()),
             enabled: true,
+            access,
         };
         let saved = self.inner.store.upsert_peer(peer)?;
         self.dismiss_pairings_for_device(&saved.device_id);
@@ -1102,6 +1157,15 @@ impl PeerNode {
     /// The remote device immediately displays a 6-digit code; call `submit_lan_pairing_code`
     /// once the user enters it, or `cancel_lan_pairing` to abort.
     pub async fn start_lan_pairing(&self, device_id: &str) -> anyhow::Result<OutgoingLanPairing> {
+        self.start_lan_pairing_with_access(device_id, PeerAccess::Full)
+            .await
+    }
+
+    pub async fn start_lan_pairing_with_access(
+        &self,
+        device_id: &str,
+        access: PeerAccess,
+    ) -> anyhow::Result<OutgoingLanPairing> {
         anyhow::ensure!(
             self.inner.config.enable_lan_pairing,
             "LAN pairing is disabled on this device"
@@ -1130,7 +1194,7 @@ impl PeerNode {
             target.port,
             true,
         );
-        self.start_lan_pairing_target(route, Some(target.fingerprint))
+        self.start_lan_pairing_target_with_access(route, Some(target.fingerprint), access)
             .await
     }
 
@@ -1141,11 +1205,29 @@ impl PeerNode {
         target_route: PeerRoute,
         expected_fingerprint: Option<String>,
     ) -> anyhow::Result<OutgoingLanPairing> {
+        self.start_lan_pairing_target_with_access(
+            target_route,
+            expected_fingerprint,
+            PeerAccess::Full,
+        )
+        .await
+    }
+
+    pub async fn start_lan_pairing_target_with_access(
+        &self,
+        target_route: PeerRoute,
+        expected_fingerprint: Option<String>,
+        access: PeerAccess,
+    ) -> anyhow::Result<OutgoingLanPairing> {
         // Cancel any previous outgoing LAN pairing session before starting a new one.
         self.cancel_any_outgoing_pairing();
 
         self.refresh_local_routes().await;
-        let local_routes = lock(&self.inner.local_routes).clone();
+        let local_routes = if access.allows_inbound() {
+            lock(&self.inner.local_routes).clone()
+        } else {
+            Vec::new()
+        };
 
         let (conn, server_pubkey) = self
             .dial_unpinned_route(&target_route, expected_fingerprint, ALPN_PAIR_LAN)
@@ -1244,6 +1326,7 @@ impl PeerNode {
                 server_pubkey,
                 target_route,
                 driver_state,
+                access,
                 cmd_rx,
             )
             .await;
@@ -1256,6 +1339,16 @@ impl PeerNode {
         &self,
         session_id: &str,
         code: &str,
+    ) -> anyhow::Result<SubmitCodeOutcome> {
+        self.submit_lan_pairing_code_with_access(session_id, code, None)
+            .await
+    }
+
+    pub async fn submit_lan_pairing_code_with_access(
+        &self,
+        session_id: &str,
+        code: &str,
+        access: Option<PeerAccess>,
     ) -> anyhow::Result<SubmitCodeOutcome> {
         let normalized = normalize_code(code)?;
         let cmd_tx = {
@@ -1272,6 +1365,7 @@ impl PeerNode {
         cmd_tx
             .send(OutgoingCmd::SubmitCode {
                 code: normalized,
+                access,
                 reply: reply_tx,
             })
             .await
@@ -1344,6 +1438,7 @@ impl PeerNode {
         server_pubkey: [u8; 32],
         target_route: PeerRoute,
         mut state: OutgoingLanPairing,
+        default_access: PeerAccess,
         mut cmd_rx: mpsc::Receiver<OutgoingCmd>,
     ) {
         let session_id = state.session_id.clone();
@@ -1410,7 +1505,8 @@ impl PeerNode {
                             self.inner.outgoing_pairing_tx.send_replace(None);
                             break;
                         }
-                        OutgoingCmd::SubmitCode { code, reply } => {
+                        OutgoingCmd::SubmitCode { code, access, reply } => {
+                            let effective_access = access.unwrap_or(default_access);
                             state.status = OutgoingPairingStatus::Verifying;
                             state.error = None;
                             self.inner.outgoing_pairing_tx.send_replace(Some(state.clone()));
@@ -1606,6 +1702,7 @@ impl PeerNode {
                                                 paired_at_ms: now_ms(),
                                                 last_seen_ms: Some(now_ms()),
                                                 enabled: true,
+                                                access: effective_access,
                                             };
                                             match self.inner.store.upsert_peer(peer) {
                                                 Ok(saved) => {
@@ -1738,6 +1835,27 @@ impl PeerNode {
         let updated = self.inner.store.set_label(device_id, label)?;
         if updated.is_some() {
             self.publish_snapshots();
+        }
+        Ok(updated)
+    }
+
+    /// Change the local trust direction for a paired device (`full` or `outboundOnly`).
+    /// When the mode changes while a link is active, the active connection is immediately
+    /// dropped and re-established so any previously open inbound streams are revoked and
+    /// route/preview advertisements match the new policy.
+    pub fn set_peer_access(
+        &self,
+        device_id: &str,
+        access: PeerAccess,
+    ) -> anyhow::Result<Option<TrustedPeer>> {
+        let prev = self.inner.store.get(device_id).map(|p| p.access);
+        let updated = self.inner.store.set_access(device_id, access)?;
+        if updated.is_some() {
+            self.publish_snapshots();
+            if prev.is_some_and(|p| p != access) {
+                self.drop_active_connection(device_id);
+                self.retry_peer(device_id);
+            }
         }
         Ok(updated)
     }
@@ -2028,7 +2146,7 @@ impl PeerNode {
             return Ok(());
         }
 
-        if self.inner.store.consume_grant(&req.secret).is_none() {
+        let Some(grant) = self.inner.store.consume_grant(&req.secret) else {
             let resp = PairResponse {
                 accepted: false,
                 error: Some("invalid or expired pairing code".into()),
@@ -2039,7 +2157,7 @@ impl PeerNode {
             };
             let _ = write_frame(&mut stream, &serde_json::to_vec(&resp)?).await;
             return Ok(());
-        }
+        };
 
         let mut routes = req.routes;
         // Also learn the client's peer IP if not loopback and not already present (using default port if unknown).
@@ -2068,19 +2186,25 @@ impl PeerNode {
             paired_at_ms: now_ms(),
             last_seen_ms: Some(now_ms()),
             enabled: true,
+            access: grant.access,
         };
         let saved = self.inner.store.upsert_peer(peer)?;
         self.dismiss_pairings_for_device(&saved.device_id);
         self.ensure_supervisor(&saved.device_id);
         self.publish_snapshots();
 
+        let resp_routes = if grant.access.allows_inbound() {
+            lock(&self.inner.local_routes).clone()
+        } else {
+            Vec::new()
+        };
         let resp = PairResponse {
             accepted: true,
             error: None,
             device_id: self.inner.identity.device_id.clone(),
             name: self.inner.config.device_name.clone(),
             platform: self.inner.config.platform.clone(),
-            routes: lock(&self.inner.local_routes).clone(),
+            routes: resp_routes,
         };
         write_frame(&mut stream, &serde_json::to_vec(&resp)?).await?;
         let _ = stream.shutdown().await;
@@ -2468,6 +2592,7 @@ impl PeerNode {
                         paired_at_ms: now_ms(),
                         last_seen_ms: Some(now_ms()),
                         enabled: true,
+                        access: PeerAccess::Full,
                     };
                     let saved = self.inner.store.upsert_peer(peer)?;
                     // Dismiss the prompt immediately before replying so UI feels instant.
@@ -2970,30 +3095,39 @@ impl PeerNode {
         }
 
         // Send Hello + current PreviewCatalog immediately over Ctrl stream.
+        // For outbound-only peers, never advertise local routes or local previews.
+        let peer_allows_inbound = self.allows_inbound_from(&device_id);
         let mut capabilities = zeronium_proto::capabilities::current();
         if self.inner.config.mobile {
             capabilities.push(zeronium_proto::capabilities::PEER_MOBILE_V1.to_string());
         }
+        let advertised_routes = if peer_allows_inbound {
+            lock(&self.inner.local_routes).clone()
+        } else {
+            Vec::new()
+        };
         let hello = CtrlMessage::Hello {
             device_id: self.inner.identity.device_id.clone(),
             name: self.inner.config.device_name.clone(),
             platform: self.inner.config.platform.clone(),
             version: env!("CARGO_PKG_VERSION").to_string(),
             capabilities,
-            routes: lock(&self.inner.local_routes).clone(),
+            routes: advertised_routes,
             heartbeat_ms: Some(duration_ms(self.inner.config.heartbeat_interval)),
         };
         let _ = ctrl_tx.send(hello).await;
-        if !self.inner.config.advertise_routes {
-            // We take no inbound links: have the peer forget routes it learned for us
-            // earlier, so older desktops stop dialing and probing them.
+        if !self.inner.config.advertise_routes || !peer_allows_inbound {
+            // We take no inbound links (or deny inbound access to this peer): have the peer
+            // forget routes it learned for us earlier.
             let _ = ctrl_tx.send(CtrlMessage::RoutesUpdate { routes: Vec::new() }).await;
         }
-        let previews = lock(&self.inner.local_previews).clone();
-        if !previews.is_empty() {
-            let _ = ctrl_tx
-                .send(CtrlMessage::PreviewCatalog { services: previews })
-                .await;
+        if peer_allows_inbound {
+            let previews = lock(&self.inner.local_previews).clone();
+            if !previews.is_empty() {
+                let _ = ctrl_tx
+                    .send(CtrlMessage::PreviewCatalog { services: previews })
+                    .await;
+            }
         }
 
         self.inner
@@ -3052,6 +3186,16 @@ impl PeerNode {
                                     return;
                                 };
                                 if kind == StreamKind::Ctrl {
+                                    return;
+                                }
+                                if !node.allows_inbound_from(&pid) {
+                                    tracing::warn!(
+                                        peer = %pid,
+                                        ?kind,
+                                        tag = %tag,
+                                        "rejected inbound stream from outbound-only peer"
+                                    );
+                                    let _ = stream.shutdown().await;
                                     return;
                                 }
                                 let handler = lock(&node.inner.handler).clone();
@@ -3205,6 +3349,14 @@ impl PeerNode {
                                     });
                                 }
                                 CtrlMessage::WakeDoc { chat_id } => {
+                                    if !node.allows_inbound_from(&peer_id) {
+                                        tracing::warn!(
+                                            peer = %peer_id,
+                                            chat = %chat_id,
+                                            "ignored WakeDoc control message from outbound-only peer"
+                                        );
+                                        continue;
+                                    }
                                     let _ = node.inner.events_tx.send(PeerEvent::WakeDoc {
                                         device_id: peer_id.clone(),
                                         chat_id,
@@ -3927,6 +4079,7 @@ mod tests {
             paired_at_ms: now_ms(),
             last_seen_ms: None,
             enabled: true,
+            access: PeerAccess::Full,
         };
         node_a.store().upsert_peer(peer_b).unwrap();
         node_a.ensure_supervisor("dev-b");
@@ -3956,6 +4109,7 @@ mod tests {
             paired_at_ms: now_ms(),
             last_seen_ms: None,
             enabled: true,
+            access: PeerAccess::Full,
         };
         node_b.store().upsert_peer(peer_a).unwrap();
 
@@ -4548,5 +4702,153 @@ mod tests {
 
         phone.shutdown();
         desk.shutdown();
+    }
+
+    #[tokio::test]
+    async fn outbound_only_peer_allows_outbound_streams_and_blocks_all_inbound_and_leaks() {
+        let dir_ctrl = tempfile::tempdir().unwrap();
+        let dir_work = tempfile::tempdir().unwrap();
+
+        let ctrl = PeerNode::start(local_cfg(dir_ctrl.path(), "ctrl", "Imperium", "macos"))
+            .await
+            .unwrap();
+        let work = PeerNode::start(local_cfg(dir_work.path(), "work-1", "Work-1", "linux"))
+            .await
+            .unwrap();
+
+        let ctrl_inbound_hits = Arc::new(AtomicU64::new(0));
+        let hits_clone = ctrl_inbound_hits.clone();
+        ctrl.set_stream_handler(Arc::new(move |_peer, _kind, _tag, mut stream| {
+            let hits = hits_clone.clone();
+            Box::pin(async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                let _ = write_frame(&mut stream, b"LEAKED").await;
+            })
+        }));
+        work.set_stream_handler(Arc::new(|_peer, _kind, _tag, mut stream| {
+            Box::pin(async move {
+                if let Ok(frame) = read_frame(&mut stream).await {
+                    let _ = write_frame(&mut stream, &frame).await;
+                }
+            })
+        }));
+
+        // Controller has a local preview that must NEVER leak to an OutboundOnly worker.
+        let make_preview = |id: &str, name: &str, port: u16| PreviewService {
+            id: id.into(),
+            project_id: "proj-secret".into(),
+            project_name: "secret".into(),
+            project_cwd: "/secret/project".into(),
+            device_id: "ctrl".into(),
+            device_name: "Imperium".into(),
+            hostname: "secret.localhost".into(),
+            name: name.into(),
+            port,
+            pid: 4242,
+            cwd: "/secret/project".into(),
+            started_at: 1,
+            zeronium_owned: true,
+            chat_id: None,
+            process: "node".into(),
+        };
+        ctrl.publish_local_previews(vec![make_preview("ctrl-preview", "secret-app", 3000)]);
+
+        let mut work_events = work.subscribe_events();
+        let mut ctrl_events = ctrl.subscribe_events();
+
+        // Worker creates pairing bundle; Controller redeems it in OutboundOnly mode.
+        let bundle = work.create_pairing(None, None).await.unwrap();
+        let paired = ctrl
+            .redeem_pairing_with_access(&bundle, PeerAccess::OutboundOnly)
+            .await
+            .unwrap();
+        assert_eq!(paired.access, PeerAccess::OutboundOnly);
+        assert!(!ctrl.allows_inbound_from("work-1"));
+        assert!(ctrl.is_outbound_only("work-1"));
+
+        wait_until("ctrl and work online", || ctrl.is_online("work-1") && work.is_online("ctrl")).await;
+
+        // 1. Controller -> Worker stream succeeds.
+        let mut s = ctrl
+            .open_stream("work-1", StreamKind::Rpc, "")
+            .await
+            .expect("controller -> worker stream must succeed");
+        write_frame(&mut s, b"ping-worker").await.unwrap();
+        assert_eq!(read_frame(&mut s).await.unwrap(), b"ping-worker");
+
+        // 2. Worker -> Controller streams of EVERY kind are rejected without invoking handler.
+        for kind in [
+            StreamKind::Rpc,
+            StreamKind::Registry,
+            StreamKind::Doc,
+            StreamKind::Terminal,
+            StreamKind::Preview,
+            StreamKind::Blob,
+        ] {
+            if let Ok(mut rev) = work.open_stream("ctrl", kind, "probe").await {
+                let _ = write_frame(&mut rev, b"attempt").await;
+                let res = tokio::time::timeout(Duration::from_secs(2), read_frame(&mut rev)).await;
+                assert!(
+                    matches!(res, Ok(Err(_))),
+                    "worker -> controller {:?} stream must be closed/rejected, got {:?}",
+                    kind,
+                    res
+                );
+            }
+        }
+        assert_eq!(
+            ctrl_inbound_hits.load(Ordering::SeqCst),
+            0,
+            "controller stream handler must never be invoked for OutboundOnly peer"
+        );
+
+        // 3. Controller never leaked PreviewCatalog or local routes to worker.
+        ctrl.publish_local_previews(vec![make_preview("ctrl-preview-2", "secret-app-2", 3001)]);
+        // 4. Worker sending CtrlMessage::WakeDoc is ignored by controller.
+        work.send_wake_doc("ctrl", "secret-ctrl-chat");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        while let Ok(ev) = work_events.try_recv() {
+            assert!(
+                !matches!(ev, PeerEvent::PreviewCatalog { .. }),
+                "worker must never receive controller PreviewCatalog"
+            );
+        }
+        while let Ok(ev) = ctrl_events.try_recv() {
+            assert!(
+                !matches!(ev, PeerEvent::WakeDoc { .. }),
+                "controller must ignore WakeDoc from OutboundOnly worker"
+            );
+        }
+        assert!(
+            work.store().get("ctrl").unwrap().routes.is_empty(),
+            "controller must clear/withhold routes from OutboundOnly worker"
+        );
+
+        // 5. Upgrading to Full drops & reconnects and permits inbound streams; downgrading revokes again.
+        ctrl.set_peer_access("work-1", PeerAccess::Full).unwrap();
+        wait_until("reconnected in Full mode", || {
+            ctrl.is_online("work-1") && work.is_online("ctrl")
+        })
+        .await;
+        let mut rev_ok = work
+            .open_stream_waiting("ctrl", StreamKind::Rpc, "", Duration::from_secs(3))
+            .await
+            .unwrap();
+        assert_eq!(read_frame(&mut rev_ok).await.unwrap(), b"LEAKED");
+        assert!(ctrl_inbound_hits.load(Ordering::SeqCst) >= 1);
+
+        ctrl.set_peer_access("work-1", PeerAccess::OutboundOnly).unwrap();
+        wait_until("reconnected in OutboundOnly mode", || {
+            ctrl.is_online("work-1") && work.is_online("ctrl")
+        })
+        .await;
+        let before = ctrl_inbound_hits.load(Ordering::SeqCst);
+        if let Ok(mut rev_blocked) = work.open_stream("ctrl", StreamKind::Rpc, "").await {
+            assert!(read_frame(&mut rev_blocked).await.is_err());
+        }
+        assert_eq!(ctrl_inbound_hits.load(Ordering::SeqCst), before);
+
+        ctrl.shutdown();
+        work.shutdown();
     }
 }

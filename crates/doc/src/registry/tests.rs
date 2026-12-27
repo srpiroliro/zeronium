@@ -3730,3 +3730,67 @@ fn rows_the_peer_already_has_are_never_sent_back() {
     assert!(b.export_rows_ahead_of(&ops).is_empty());
     assert!(b.export_rows_ahead_of(&[]).is_empty());
 }
+
+#[test]
+fn scoped_digest_and_ops_isolate_outbound_only_peer_rows() {
+    let mut controller = RegistryDoc::new("ctrl");
+    controller.set_local_only(true);
+    controller.upsert_device(&device("ctrl", "Imperium")).unwrap();
+    controller.upsert_chat(&chat("ctrl-chat", "ctrl")).unwrap();
+    controller.upsert_device(&device("other", "Studio")).unwrap();
+    controller.upsert_chat(&chat("other-chat", "other")).unwrap();
+
+    // Before syncing anything from work-1, the scoped digest for work-1 must be completely empty
+    // so zero controller or third-party row IDs or HLCs leak.
+    assert!(controller.peer_clock_digest_for_device("work-1").is_empty());
+
+    // Build a malicious worker doc that contains both legitimate work-1 rows and forged
+    // ops attempting to overwrite/delete controller rows and inject sidebar profiles.
+    let mut worker = RegistryDoc::new("work-1");
+    worker.set_local_only(true);
+    worker.upsert_device(&device("work-1", "Worker-1")).unwrap();
+    worker.upsert_chat(&chat("work-chat", "work-1")).unwrap();
+    worker.upsert_device(&device("ctrl", "PWNED-CTRL")).unwrap();
+    worker.upsert_chat(&chat("forged-ctrl-chat", "ctrl")).unwrap();
+    let (_, mut ops) = worker.export_rows_all_with_seq(&HashMap::new());
+    ops.push(RowOp {
+        kind: KIND_CHATS.into(),
+        id: "ctrl-chat".into(),
+        op: OpKind::Delete,
+        set: None,
+        hlc: encode_hlc(9_999_999_999_999, 0, "work-1"),
+        clocks: None,
+    });
+    ops.push(RowOp {
+        kind: KIND_SIDEBAR_PROFILES.into(),
+        id: "pwn-profile".into(),
+        op: OpKind::Upsert,
+        set: Some(std::collections::BTreeMap::from([(
+            "name".into(),
+            serde_json::json!("Hijacked"),
+        )])),
+        hlc: encode_hlc(9_999_999_999_999, 0, "work-1"),
+        clocks: None,
+    });
+
+    assert!(controller.apply_peer_ops_scoped("work-1", &ops));
+
+    // Legitimate work-1 rows landed.
+    assert_eq!(device_named(&controller, "work-1").name, "Worker-1");
+    assert!(controller.chat("work-chat").unwrap().is_some());
+
+    // Forged/poisoned controller rows and sidebar profile ops were strictly rejected.
+    assert_eq!(device_named(&controller, "ctrl").name, "Imperium");
+    assert!(controller.chat("ctrl-chat").unwrap().is_some());
+    assert!(controller.chat("forged-ctrl-chat").unwrap().is_none());
+    assert!(controller.peer_clock_digest().keys().all(|k| !k.starts_with("sidebarProfiles\0")));
+
+    // Scoped digest for work-1 contains ONLY work-1's own rows, never ctrl or other.
+    let digest = controller.peer_clock_digest_for_device("work-1");
+    assert_eq!(digest.len(), 2);
+    assert!(digest.contains_key("devices\0work-1"));
+    assert!(digest.contains_key("chats\0work-chat"));
+    assert!(!digest.contains_key("devices\0ctrl"));
+    assert!(!digest.contains_key("chats\0ctrl-chat"));
+    assert!(!digest.contains_key("devices\0other"));
+}
