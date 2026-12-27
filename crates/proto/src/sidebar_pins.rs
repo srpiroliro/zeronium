@@ -235,19 +235,32 @@ impl SidebarSectionChange {
     }
 }
 
-/// An edit to the sidebar profiles ([`crate::SidebarProfile`]): named groups
-/// of projects. Membership is one change per project so concurrent edits on
-/// two devices merge instead of overwriting one list.
+/// An edit to sidebar project sections ([`crate::SidebarProfile`]): named,
+/// collapsible, reorderable groups of projects with customizable round icons.
+/// Membership is one row per project so concurrent edits on two devices merge
+/// instead of overwriting one list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
 pub enum SidebarProfileChange {
     Create {
         id: String,
         name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<crate::SidebarProfileIcon>,
     },
     Rename {
         id: String,
         name: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetIcon {
+        id: String,
+        #[serde(default)]
+        icon: Option<crate::SidebarProfileIcon>,
+    },
+    Collapse {
+        id: String,
+        collapsed: bool,
     },
     Delete {
         id: String,
@@ -262,6 +275,24 @@ pub enum SidebarProfileChange {
         id: String,
         space_id: String,
     },
+    #[serde(rename_all = "camelCase")]
+    Move {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Assign {
+        space_id: String,
+        #[serde(default)]
+        profile_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<String>,
+    },
 }
 
 impl SidebarProfileChange {
@@ -269,26 +300,43 @@ impl SidebarProfileChange {
         match self {
             Self::Create { id, .. }
             | Self::Rename { id, .. }
+            | Self::SetIcon { id, .. }
+            | Self::Collapse { id, .. }
             | Self::Delete { id }
             | Self::Add { id, .. }
-            | Self::Remove { id, .. } => id,
+            | Self::Remove { id, .. }
+            | Self::Move { id, .. } => id,
+            Self::Assign { profile_id, .. } => profile_id.as_deref().unwrap_or(""),
         }
     }
 
     pub fn project(&self, profiles: &mut Vec<crate::SidebarProfile>) {
         match self {
-            Self::Create { id, name } => {
+            Self::Create { id, name, icon } => {
                 if !profiles.iter().any(|p| &p.id == id) {
+                    let icon = icon.clone().and_then(|i| i.normalized().ok().flatten());
                     profiles.push(crate::SidebarProfile {
                         id: id.clone(),
                         name: name.clone(),
                         space_ids: vec![],
+                        collapsed: false,
+                        icon,
                     });
                 }
             }
             Self::Rename { id, name } => {
                 if let Some(p) = profiles.iter_mut().find(|p| &p.id == id) {
                     p.name = name.clone();
+                }
+            }
+            Self::SetIcon { id, icon } => {
+                if let Some(p) = profiles.iter_mut().find(|p| &p.id == id) {
+                    p.icon = icon.clone().and_then(|i| i.normalized().ok().flatten());
+                }
+            }
+            Self::Collapse { id, collapsed } => {
+                if let Some(p) = profiles.iter_mut().find(|p| &p.id == id) {
+                    p.collapsed = *collapsed;
                 }
             }
             Self::Delete { id } => profiles.retain(|p| &p.id != id),
@@ -302,6 +350,34 @@ impl SidebarProfileChange {
             Self::Remove { id, space_id } => {
                 if let Some(p) = profiles.iter_mut().find(|p| &p.id == id) {
                     p.space_ids.retain(|s| s != space_id);
+                }
+            }
+            Self::Move { id, after, before } => {
+                let Some(from) = profiles.iter().position(|p| &p.id == id) else {
+                    return;
+                };
+                let profile = profiles.remove(from);
+                let ids: Vec<String> = profiles.iter().map(|p| p.id.clone()).collect();
+                profiles.insert(section_insert_index(&ids, after, before), profile);
+            }
+            Self::Assign {
+                space_id,
+                profile_id,
+                after,
+                before,
+            } => {
+                if let Some(target) = profile_id
+                    && !profiles.iter().any(|p| &p.id == target)
+                {
+                    return;
+                }
+                for p in profiles {
+                    p.space_ids.retain(|s| s != space_id);
+                    if profile_id.as_ref() == Some(&p.id) {
+                        let index = section_insert_index(&p.space_ids, after, before);
+                        p.space_ids.insert(index, space_id.clone());
+                        p.collapsed = false;
+                    }
                 }
             }
         }
@@ -430,8 +506,21 @@ mod tests {
                 SidebarProfileChange::Create {
                     id: "p1".into(),
                     name: "Work".into(),
+                    icon: None,
                 },
                 json!({"action": "create", "id": "p1", "name": "Work"}),
+            ),
+            (
+                SidebarProfileChange::Create {
+                    id: "p2".into(),
+                    name: "Clients".into(),
+                    icon: Some(crate::SidebarProfileIcon {
+                        emoji: Some("🚀".into()),
+                        icon: None,
+                        hue: Some("blue".into()),
+                    }),
+                },
+                json!({"action": "create", "id": "p2", "name": "Clients", "icon": {"emoji": "🚀", "hue": "blue"}}),
             ),
             (
                 SidebarProfileChange::Rename {
@@ -439,6 +528,24 @@ mod tests {
                     name: "Play".into(),
                 },
                 json!({"action": "rename", "id": "p1", "name": "Play"}),
+            ),
+            (
+                SidebarProfileChange::SetIcon {
+                    id: "p1".into(),
+                    icon: Some(crate::SidebarProfileIcon {
+                        emoji: None,
+                        icon: Some("folder".into()),
+                        hue: Some("emerald".into()),
+                    }),
+                },
+                json!({"action": "setIcon", "id": "p1", "icon": {"icon": "folder", "hue": "emerald"}}),
+            ),
+            (
+                SidebarProfileChange::Collapse {
+                    id: "p1".into(),
+                    collapsed: true,
+                },
+                json!({"action": "collapse", "id": "p1", "collapsed": true}),
             ),
             (
                 SidebarProfileChange::Delete { id: "p1".into() },
@@ -457,6 +564,32 @@ mod tests {
                     space_id: "s1".into(),
                 },
                 json!({"action": "remove", "id": "p1", "spaceId": "s1"}),
+            ),
+            (
+                SidebarProfileChange::Move {
+                    id: "p1".into(),
+                    after: None,
+                    before: Some("p2".into()),
+                },
+                json!({"action": "move", "id": "p1", "before": "p2"}),
+            ),
+            (
+                SidebarProfileChange::Assign {
+                    space_id: "s1".into(),
+                    profile_id: Some("p1".into()),
+                    after: Some("s0".into()),
+                    before: None,
+                },
+                json!({"action": "assign", "spaceId": "s1", "profileId": "p1", "after": "s0"}),
+            ),
+            (
+                SidebarProfileChange::Assign {
+                    space_id: "s1".into(),
+                    profile_id: None,
+                    after: None,
+                    before: None,
+                },
+                json!({"action": "assign", "spaceId": "s1", "profileId": null}),
             ),
         ];
         for (change, wire) in cases {
@@ -502,6 +635,7 @@ mod tests {
             SidebarProfileChange::Create {
                 id: "p".into(),
                 name: "Work".into(),
+                icon: None,
             },
         );
         for space in ["s1", "s2", "s1"] {
@@ -526,6 +660,8 @@ mod tests {
                 id: "p".into(),
                 name: "Work".into(),
                 space_ids: vec!["s1".into(), "s2".into()],
+                collapsed: false,
+                icon: None,
             }]
         );
         apply(
@@ -533,6 +669,7 @@ mod tests {
             SidebarProfileChange::Create {
                 id: "p".into(),
                 name: "Again".into(),
+                icon: None,
             },
         );
         apply(
@@ -544,6 +681,24 @@ mod tests {
         );
         apply(
             &mut profiles,
+            SidebarProfileChange::SetIcon {
+                id: "p".into(),
+                icon: Some(crate::SidebarProfileIcon {
+                    emoji: Some("🏠".into()),
+                    icon: None,
+                    hue: Some("amber".into()),
+                }),
+            },
+        );
+        apply(
+            &mut profiles,
+            SidebarProfileChange::Collapse {
+                id: "p".into(),
+                collapsed: true,
+            },
+        );
+        apply(
+            &mut profiles,
             SidebarProfileChange::Remove {
                 id: "p".into(),
                 space_id: "s1".into(),
@@ -551,9 +706,59 @@ mod tests {
         );
         assert_eq!(profiles[0].name, "Home");
         assert_eq!(profiles[0].space_ids, ["s2"]);
+        assert!(profiles[0].collapsed);
+        assert_eq!(
+            profiles[0].icon.as_ref().and_then(|i| i.emoji.as_deref()),
+            Some("🏠")
+        );
+        apply(
+            &mut profiles,
+            SidebarProfileChange::Create {
+                id: "p2".into(),
+                name: "Clients".into(),
+                icon: None,
+            },
+        );
+        apply(
+            &mut profiles,
+            SidebarProfileChange::Move {
+                id: "p2".into(),
+                after: None,
+                before: Some("p".into()),
+            },
+        );
+        assert_eq!(
+            profiles.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["p2", "p"]
+        );
+        apply(
+            &mut profiles,
+            SidebarProfileChange::Assign {
+                space_id: "s2".into(),
+                profile_id: Some("p2".into()),
+                after: None,
+                before: None,
+            },
+        );
+        assert_eq!(profiles[0].space_ids, ["s2"]);
+        assert!(profiles[1].space_ids.is_empty());
+        apply(
+            &mut profiles,
+            SidebarProfileChange::Assign {
+                space_id: "s2".into(),
+                profile_id: None,
+                after: None,
+                before: None,
+            },
+        );
+        assert!(profiles[0].space_ids.is_empty());
         apply(
             &mut profiles,
             SidebarProfileChange::Delete { id: "p".into() },
+        );
+        apply(
+            &mut profiles,
+            SidebarProfileChange::Delete { id: "p2".into() },
         );
         assert!(profiles.is_empty());
         let state: crate::SidebarPreferencesState =
@@ -564,6 +769,8 @@ mod tests {
             id: "p".into(),
             name: "Work".into(),
             space_ids: vec!["s1".into()],
+            collapsed: false,
+            icon: None,
         };
         assert_eq!(
             serde_json::to_value(&profile).unwrap(),

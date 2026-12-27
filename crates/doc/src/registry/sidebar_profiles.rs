@@ -1,22 +1,27 @@
-//! Sidebar profiles: named groups of projects (spaces) the desktop sidebar can
-//! be filtered to.
+//! Sidebar project sections (`sidebarProfiles` / `sidebarProfileMembers`):
+//! named, collapsible, reorderable groups of projects (spaces) with customizable
+//! round icons, displayed above unsectioned Projects in the desktop sidebar.
 //!
-//! A profile is one `sidebarProfiles` row (`name`, `createdAt`). Membership is
-//! one `sidebarProfileMembers` row per (profile, project), id
-//! `{profileId}/{spaceId}`, so a profile can hold thousands of projects without
-//! one op outgrowing [`MAX_OP_BYTES`], and two devices adding different
-//! projects to the same profile both land. Removing a project or deleting a
-//! profile tombstones its rows; adding again revives the row with a newer clock.
+//! A section is one `sidebarProfiles` row (`name`, `createdAt`, optional
+//! `orderKey`, `collapsed`, `icon`). Membership is one `sidebarProfileMembers`
+//! row per (section, project), id `{profileId}/{spaceId}` (with optional
+//! `orderKey`), so a section can hold thousands of projects without one op
+//! outgrowing [`MAX_OP_BYTES`], and concurrent edits on two devices merge.
+//! Reusing the `sidebarProfiles` kinds migrates existing saved profiles into
+//! sidebar project sections with zero data loss.
 
 use super::*;
-use zeronium_proto::{SidebarProfile, SidebarProfileChange};
+use zeronium_proto::{
+    SidebarProfile, SidebarProfileChange, SidebarProfileIcon, pin_order_key_between,
+    section_insert_index, valid_pin_order_key,
+};
 
 const PROFILES: &str = KIND_SIDEBAR_PROFILES;
 const MEMBERS: &str = KIND_SIDEBAR_PROFILE_MEMBERS;
 const MAX_ROW_ID_BYTES: usize = 256;
 const MAX_NAME_CHARS: usize = 120;
 
-/// A profile or project ID. No `/`, so a member row ID splits one way.
+/// A section or project ID. No `/`, so a member row ID splits one way.
 fn valid_part(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= MAX_ROW_ID_BYTES
@@ -33,14 +38,49 @@ fn member_row_id(profile: &str, space: &str) -> String {
     format!("{profile}/{space}")
 }
 
+fn valid_order_key(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .filter(|key| valid_pin_order_key(key))
+        .map(str::to_owned)
+}
+
+fn parse_icon(value: Option<&Value>) -> Option<SidebarProfileIcon> {
+    let v = value.filter(|v| !v.is_null())?;
+    let icon: SidebarProfileIcon = serde_json::from_value(v.clone()).ok()?;
+    icon.normalized().ok().flatten()
+}
+
+fn normalize_icon(icon: &Option<SidebarProfileIcon>) -> Result<Option<SidebarProfileIcon>, DocError> {
+    match icon {
+        None => Ok(None),
+        Some(icon) => icon
+            .clone()
+            .normalized()
+            .map_err(|reason| DocError::Schema(format!("Invalid section icon: {reason}"))),
+    }
+}
+
 #[derive(serde::Deserialize)]
 struct RawMember {
     profile: String,
     space: String,
+    #[serde(rename = "orderKey", default)]
+    order_key: Option<String>,
 }
 
-fn member_of(raw: RawMember) -> (String, String) {
-    (raw.profile, raw.space)
+fn member_of(raw: RawMember) -> (String, String, Option<String>) {
+    let key = raw.order_key.filter(|k| valid_pin_order_key(k));
+    (raw.profile, raw.space, key)
+}
+
+fn sort_members(members: &mut [(String, Option<String>)]) {
+    members.sort_by(|a, b| match (&a.1, &b.1) {
+        (Some(x), Some(y)) => x.cmp(y).then_with(|| a.0.cmp(&b.0)),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => a.0.cmp(&b.0),
+    });
 }
 
 impl RegistryDoc {
@@ -68,48 +108,150 @@ impl RegistryDoc {
         self.overlay_row(PROFILES, id).is_some()
     }
 
-    /// Live profiles by `createdAt`, then ID, each with its projects by ID.
-    /// Members of a missing or deleted profile are ignored; projects are not
-    /// checked against the spaces (the UI does that).
-    pub(super) fn sidebar_profiles(&self) -> Vec<SidebarProfile> {
-        let mut profiles: Vec<(i64, SidebarProfile)> = self
+    fn ordered_sidebar_profiles(&self) -> Vec<(RegistryRow, Option<String>)> {
+        let mut rows: Vec<(RegistryRow, Option<String>, i64)> = self
             .overlay_rows(PROFILES)
             .into_iter()
             .filter_map(|row| {
-                let name = row.fields.get("name")?.as_str()?.to_owned();
+                let _ = row.fields.get("name")?.as_str()?;
+                let key = valid_order_key(row.fields.get("orderKey"));
                 let created = row
                     .fields
                     .get("createdAt")
                     .and_then(Value::as_i64)
                     .unwrap_or(i64::MAX);
-                Some((
-                    created,
-                    SidebarProfile {
-                        id: row.id,
-                        name,
-                        space_ids: Vec::new(),
-                    },
-                ))
+                Some((row, key, created))
             })
             .collect();
-        if profiles.is_empty() {
+        rows.sort_by(|(a, x, ca), (b, y, cb)| match (x, y) {
+            (Some(x), Some(y)) => x.cmp(y).then_with(|| a.id.cmp(&b.id)),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => ca.cmp(cb).then_with(|| a.id.cmp(&b.id)),
+        });
+        rows.into_iter().map(|(row, key, _)| (row, key)).collect()
+    }
+
+    /// Places `moving_key` among `items` (each `(row_id, logical_key, order_key)`),
+    /// backfilling `orderKey` on unordered siblings so `after`/`before` bounds
+    /// stay dense and total-ordered across concurrent peers.
+    fn place_profile_rows(
+        &mut self,
+        kind: &str,
+        mut items: Vec<(String, String, Option<String>)>,
+        moving_key: &str,
+        after: &Option<String>,
+        before: &Option<String>,
+    ) -> Result<(String, String), DocError> {
+        items.retain(|(_, logical, _)| logical != moving_key);
+        if items.iter().any(|(_, _, key)| key.is_none()) {
+            let last = items.iter().rev().find_map(|(_, _, key)| key.clone());
+            let fits = pin_order_key_between(last.as_deref(), None, "probe").is_ok();
+            let mut lower = if fits { last } else { None };
+            for (row_id, _, key) in &mut items {
+                if fits && key.is_some() {
+                    continue;
+                }
+                self.observe_row_clock(kind, row_id);
+                let hlc = self.next_hlc();
+                let next = pin_order_key_between(lower.as_deref(), None, &hlc)
+                    .map_err(|e| DocError::Schema(e.into()))?;
+                self.enqueue_ops(vec![RowOp {
+                    kind: kind.into(),
+                    id: row_id.clone(),
+                    op: OpKind::Update,
+                    set: Some(fields([("orderKey", json!(next))])),
+                    hlc,
+                    clocks: None,
+                }]);
+                *key = Some(next.clone());
+                lower = Some(next);
+            }
+        }
+        let ids: Vec<String> = items.iter().map(|(_, logical, _)| logical.clone()).collect();
+        let index = section_insert_index(&ids, after, before);
+        let lower = index
+            .checked_sub(1)
+            .and_then(|i| items.get(i))
+            .and_then(|(_, _, key)| key.as_deref());
+        let upper = items.get(index).and_then(|(_, _, key)| key.as_deref());
+        let hlc = self.next_hlc();
+        let key =
+            pin_order_key_between(lower, upper, &hlc).map_err(|e| DocError::Schema(e.into()))?;
+        Ok((key, hlc))
+    }
+
+    fn profile_members_ordered(&self, profile_id: &str) -> Vec<(String, String, Option<String>)> {
+        let mut list: Vec<(String, Option<String>)> = self
+            .overlay_rows(MEMBERS)
+            .into_iter()
+            .filter_map(|row| {
+                let p = row.fields.get("profile")?.as_str()?;
+                if p != profile_id {
+                    return None;
+                }
+                let space = row.fields.get("space")?.as_str()?.to_owned();
+                let key = valid_order_key(row.fields.get("orderKey"));
+                Some((space, key))
+            })
+            .collect();
+        sort_members(&mut list);
+        list.into_iter()
+            .map(|(space, key)| (member_row_id(profile_id, &space), space, key))
+            .collect()
+    }
+
+    /// Live project sections ordered by `orderKey` (then `createdAt`, then ID),
+    /// each with its projects ordered by member `orderKey` (then ID).
+    /// Members of a missing or deleted section are ignored; projects are not
+    /// checked against spaces (the UI does that).
+    pub(super) fn sidebar_profiles(&self) -> Vec<SidebarProfile> {
+        let ordered = self.ordered_sidebar_profiles();
+        if ordered.is_empty() {
             return Vec::new();
         }
-        profiles.sort_by(|(a, x), (b, y)| a.cmp(b).then_with(|| x.id.cmp(&y.id)));
+        let mut profiles: Vec<SidebarProfile> = ordered
+            .into_iter()
+            .filter_map(|(row, _)| {
+                let name = row.fields.get("name")?.as_str()?.to_owned();
+                let collapsed = row
+                    .fields
+                    .get("collapsed")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let icon = parse_icon(row.fields.get("icon"));
+                Some(SidebarProfile {
+                    id: row.id,
+                    name,
+                    space_ids: Vec::new(),
+                    collapsed,
+                    icon,
+                })
+            })
+            .collect();
         let at: HashMap<String, usize> = profiles
             .iter()
             .enumerate()
-            .map(|(i, (_, p))| (p.id.clone(), i))
+            .map(|(i, p)| (p.id.clone(), i))
             .collect();
-        let mut members = self.read_cached::<RawMember, (String, String)>(MEMBERS, member_of);
-        members.sort_unstable();
-        members.dedup();
-        for (profile, space) in members {
+        let mut by_profile: Vec<Vec<(String, Option<String>)>> = vec![Vec::new(); profiles.len()];
+        for (profile, space, key) in
+            self.read_cached::<RawMember, (String, String, Option<String>)>(MEMBERS, member_of)
+        {
             if let Some(&i) = at.get(&profile) {
-                profiles[i].1.space_ids.push(space);
+                by_profile[i].push((space, key));
             }
         }
-        profiles.into_iter().map(|(_, p)| p).collect()
+        for (profile, mut members) in profiles.iter_mut().zip(by_profile) {
+            sort_members(&mut members);
+            let mut seen = HashSet::new();
+            for (space, _) in members {
+                if seen.insert(space.clone()) {
+                    profile.space_ids.push(space);
+                }
+            }
+        }
+        profiles
     }
 
     pub(super) fn change_sidebar_profile(
@@ -118,10 +260,22 @@ impl RegistryDoc {
     ) -> Result<(), DocError> {
         use SidebarProfileChange::*;
         match change {
-            Create { id, name } | Rename { id, name } if !valid_part(id) || !valid_name(name) => {
+            Create { id, name, icon } => {
+                if !valid_part(id) || !valid_name(name) {
+                    return Err(DocError::Schema("Invalid profile name or ID".into()));
+                }
+                let _ = normalize_icon(icon)?;
+            }
+            Rename { id, name } if !valid_part(id) || !valid_name(name) => {
                 return Err(DocError::Schema("Invalid profile name or ID".into()));
             }
-            Delete { id } if !valid_part(id) => {
+            SetIcon { id, icon } => {
+                if !valid_part(id) {
+                    return Err(DocError::Schema("Invalid profile ID".into()));
+                }
+                let _ = normalize_icon(icon)?;
+            }
+            Collapse { id, .. } | Delete { id } if !valid_part(id) => {
                 return Err(DocError::Schema("Invalid profile ID".into()));
             }
             Add { id, space_id } | Remove { id, space_id }
@@ -131,23 +285,54 @@ impl RegistryDoc {
             {
                 return Err(DocError::Schema("Invalid profile membership".into()));
             }
+            Move { id, after, before }
+                if !valid_part(id)
+                    || [after, before]
+                        .into_iter()
+                        .flatten()
+                        .any(|anchor| !valid_part(anchor)) =>
+            {
+                return Err(DocError::Schema("Invalid profile move".into()));
+            }
+            Assign {
+                space_id,
+                profile_id,
+                after,
+                before,
+            } if !valid_part(space_id)
+                || profile_id.as_ref().is_some_and(|id| {
+                    !valid_part(id) || member_row_id(id, space_id).len() > MAX_ROW_ID_BYTES
+                })
+                || [after, before]
+                    .into_iter()
+                    .flatten()
+                    .any(|anchor| !valid_part(anchor)) =>
+            {
+                return Err(DocError::Schema("Invalid profile assignment".into()));
+            }
             _ => {}
         }
         self.initialize_sidebar_pins();
         match change {
-            Create { id, name } => {
+            Create { id, name, icon } => {
                 if !self.live_sidebar_profile(id) {
+                    let icon = normalize_icon(icon)?;
                     self.observe_row_clock(PROFILES, id);
                     let hlc = self.next_hlc();
                     let created = self.clock.last_ms;
+                    let mut set = fields([
+                        ("name", json!(name)),
+                        ("createdAt", json!(created)),
+                        ("collapsed", json!(false)),
+                    ]);
+                    if let Some(icon) = icon {
+                        set.insert("icon".into(), json!(icon));
+                    }
                     self.enqueue_ops(vec![RowOp {
                         kind: PROFILES.into(),
                         id: id.clone(),
                         op: OpKind::Upsert,
-                        set: Some(fields([
-                            ("name", json!(name)),
-                            ("createdAt", json!(created)),
-                        ])),
+                        set: Some(set),
                         hlc,
                         clocks: None,
                     }]);
@@ -161,6 +346,30 @@ impl RegistryDoc {
                         id,
                         OpKind::Update,
                         fields([("name", json!(name))]),
+                    );
+                }
+            }
+            SetIcon { id, icon } => {
+                if self.live_sidebar_profile(id) {
+                    let icon = normalize_icon(icon)?;
+                    self.observe_row_clock(PROFILES, id);
+                    // Store `{}` rather than `null` so `row_to_seed_op` exports the
+                    // cleared field with its newer HLC clock during peer sync.
+                    let value = match icon {
+                        Some(icon) => json!(icon),
+                        None => json!({}),
+                    };
+                    self.write(PROFILES, id, OpKind::Update, fields([("icon", value)]));
+                }
+            }
+            Collapse { id, collapsed } => {
+                if self.live_sidebar_profile(id) {
+                    self.observe_row_clock(PROFILES, id);
+                    self.write(
+                        PROFILES,
+                        id,
+                        OpKind::Update,
+                        fields([("collapsed", json!(collapsed))]),
                     );
                 }
             }
@@ -207,6 +416,87 @@ impl RegistryDoc {
                     self.delete_row_ops(&[(MEMBERS, &member)]);
                 }
             }
+            Move { id, after, before } => {
+                if self.live_sidebar_profile(id) {
+                    self.observe_row_clock(PROFILES, id);
+                    let rows = self
+                        .ordered_sidebar_profiles()
+                        .into_iter()
+                        .map(|(row, key)| (row.id.clone(), row.id, key))
+                        .collect();
+                    let (key, hlc) = self.place_profile_rows(PROFILES, rows, id, after, before)?;
+                    self.enqueue_ops(vec![RowOp {
+                        kind: PROFILES.into(),
+                        id: id.clone(),
+                        op: OpKind::Update,
+                        set: Some(fields([("orderKey", json!(key))])),
+                        hlc,
+                        clocks: None,
+                    }]);
+                }
+            }
+            Assign {
+                space_id,
+                profile_id,
+                after,
+                before,
+            } => {
+                if let Some(pid) = profile_id
+                    && !self.live_sidebar_profile(pid)
+                {
+                    return Err(DocError::Schema("Profile no longer exists".into()));
+                }
+                let remove_ids: Vec<String> = self
+                    .overlay_rows(MEMBERS)
+                    .into_iter()
+                    .filter(|row| {
+                        row.fields.get("space").and_then(Value::as_str) == Some(space_id.as_str())
+                            && row.fields.get("profile").and_then(Value::as_str)
+                                != profile_id.as_deref()
+                    })
+                    .map(|row| row.id)
+                    .collect();
+                for row_id in &remove_ids {
+                    self.observe_row_clock(MEMBERS, row_id);
+                }
+                if !remove_ids.is_empty() {
+                    let keys: Vec<(&str, &str)> =
+                        remove_ids.iter().map(|id| (MEMBERS, id.as_str())).collect();
+                    self.delete_row_ops(&keys);
+                }
+                if let Some(pid) = profile_id {
+                    let member = member_row_id(pid, space_id);
+                    self.observe_row_clock(MEMBERS, &member);
+                    let members = self.profile_members_ordered(pid);
+                    let (key, hlc) =
+                        self.place_profile_rows(MEMBERS, members, space_id, after, before)?;
+                    self.enqueue_ops(vec![RowOp {
+                        kind: MEMBERS.into(),
+                        id: member,
+                        op: OpKind::Upsert,
+                        set: Some(fields([
+                            ("profile", json!(pid)),
+                            ("space", json!(space_id)),
+                            ("orderKey", json!(key)),
+                        ])),
+                        hlc,
+                        clocks: None,
+                    }]);
+                    let is_collapsed = self
+                        .overlay_row(PROFILES, pid)
+                        .and_then(|r| r.fields.get("collapsed").and_then(Value::as_bool))
+                        .unwrap_or(false);
+                    if is_collapsed {
+                        self.observe_row_clock(PROFILES, pid);
+                        self.write(
+                            PROFILES,
+                            pid,
+                            OpKind::Update,
+                            fields([("collapsed", json!(false))]),
+                        );
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -227,6 +517,7 @@ mod tests {
             SidebarProfileChange::Create {
                 id: id.into(),
                 name: name.into(),
+                icon: None,
             },
         )
         .unwrap();
@@ -362,6 +653,138 @@ mod tests {
     }
 
     #[test]
+    fn sections_customize_icons_collapse_reorder_and_assign_projects_across_peers() {
+        let mut a = peer("dev-a");
+        let mut b = peer("dev-b");
+        let rocket = SidebarProfileIcon {
+            emoji: Some("🚀".into()),
+            icon: None,
+            hue: Some("blue".into()),
+        };
+        change(
+            &mut a,
+            SidebarProfileChange::Create {
+                id: "sec-1".into(),
+                name: "DevStudios".into(),
+                icon: Some(rocket.clone()),
+            },
+        )
+        .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        create(&mut a, "sec-2", "Infopros");
+        // Assign s1, s2 to sec-1 and reorder s2 before s1.
+        change(
+            &mut a,
+            SidebarProfileChange::Assign {
+                space_id: "s1".into(),
+                profile_id: Some("sec-1".into()),
+                after: None,
+                before: None,
+            },
+        )
+        .unwrap();
+        change(
+            &mut a,
+            SidebarProfileChange::Assign {
+                space_id: "s2".into(),
+                profile_id: Some("sec-1".into()),
+                after: None,
+                before: Some("s1".into()),
+            },
+        )
+        .unwrap();
+        // Collapse sec-2, then move sec-2 before sec-1.
+        change(
+            &mut a,
+            SidebarProfileChange::Collapse {
+                id: "sec-2".into(),
+                collapsed: true,
+            },
+        )
+        .unwrap();
+        change(
+            &mut a,
+            SidebarProfileChange::Move {
+                id: "sec-2".into(),
+                after: None,
+                before: Some("sec-1".into()),
+            },
+        )
+        .unwrap();
+        exchange(&mut a, &mut b);
+        let prefs_b = b.sidebar_preferences().unwrap();
+        assert_eq!(prefs_b.profiles.len(), 2);
+        assert_eq!(prefs_b.profiles[0].id, "sec-2");
+        assert!(prefs_b.profiles[0].collapsed);
+        assert_eq!(prefs_b.profiles[1].id, "sec-1");
+        assert_eq!(prefs_b.profiles[1].icon, Some(rocket));
+        assert_eq!(prefs_b.profiles[1].space_ids, ["s2", "s1"]);
+
+        // Dragging s2 from sec-1 into collapsed sec-2 moves it exclusively and opens sec-2.
+        change(
+            &mut b,
+            SidebarProfileChange::Assign {
+                space_id: "s2".into(),
+                profile_id: Some("sec-2".into()),
+                after: None,
+                before: None,
+            },
+        )
+        .unwrap();
+        // Set icon to built-in icon on sec-2 and clear icon on sec-1.
+        change(
+            &mut b,
+            SidebarProfileChange::SetIcon {
+                id: "sec-2".into(),
+                icon: Some(SidebarProfileIcon {
+                    emoji: None,
+                    icon: Some("folder".into()),
+                    hue: Some("emerald".into()),
+                }),
+            },
+        )
+        .unwrap();
+        change(
+            &mut b,
+            SidebarProfileChange::SetIcon {
+                id: "sec-1".into(),
+                icon: None,
+            },
+        )
+        .unwrap();
+        exchange(&mut a, &mut b);
+        let prefs_a = a.sidebar_preferences().unwrap();
+        assert_eq!(prefs_a.profiles[0].id, "sec-2");
+        assert!(!prefs_a.profiles[0].collapsed);
+        assert_eq!(prefs_a.profiles[0].space_ids, ["s2"]);
+        assert_eq!(
+            prefs_a.profiles[0].icon,
+            Some(SidebarProfileIcon {
+                emoji: None,
+                icon: Some("folder".into()),
+                hue: Some("emerald".into()),
+            })
+        );
+        assert_eq!(prefs_a.profiles[1].id, "sec-1");
+        assert_eq!(prefs_a.profiles[1].icon, None);
+        assert_eq!(prefs_a.profiles[1].space_ids, ["s1"]);
+
+        // Assigning to None moves s2 back to unsectioned Projects.
+        change(
+            &mut a,
+            SidebarProfileChange::Assign {
+                space_id: "s2".into(),
+                profile_id: None,
+                after: None,
+                before: None,
+            },
+        )
+        .unwrap();
+        exchange(&mut a, &mut b);
+        assert!(b.sidebar_preferences().unwrap().profiles[0].space_ids.is_empty());
+    }
+
+    #[test]
     fn invalid_ids_and_names_are_refused_before_writing() {
         let mut doc = RegistryDoc::new("dev-a");
         create(&mut doc, "p", "Work");
@@ -371,18 +794,39 @@ mod tests {
             SidebarProfileChange::Create {
                 id: "".into(),
                 name: "Work".into(),
+                icon: None,
             },
             SidebarProfileChange::Create {
                 id: "a/b".into(),
                 name: "Work".into(),
+                icon: None,
             },
             SidebarProfileChange::Create {
                 id: "a b".into(),
                 name: "Work".into(),
+                icon: None,
             },
             SidebarProfileChange::Create {
                 id: "q".into(),
                 name: "   ".into(),
+                icon: None,
+            },
+            SidebarProfileChange::Create {
+                id: "q2".into(),
+                name: "BadIcon".into(),
+                icon: Some(SidebarProfileIcon {
+                    emoji: Some("🚀".into()),
+                    icon: Some("folder".into()),
+                    hue: None,
+                }),
+            },
+            SidebarProfileChange::SetIcon {
+                id: "p".into(),
+                icon: Some(SidebarProfileIcon {
+                    emoji: None,
+                    icon: Some("BAD ICON!".into()),
+                    hue: None,
+                }),
             },
             SidebarProfileChange::Rename {
                 id: "p".into(),

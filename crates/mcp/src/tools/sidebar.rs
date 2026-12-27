@@ -7,7 +7,7 @@
 use serde_json::{Value, json};
 use zeronium_proto::{
     Chat, Device, SidebarPinChange, SidebarPreferencesState, SidebarProfile, SidebarProfileChange,
-    SidebarSection, SidebarSectionChange, Space,
+    SidebarProfileIcon, SidebarSection, SidebarSectionChange, Space,
 };
 use zeronium_rpc::methods;
 
@@ -20,7 +20,7 @@ const MAX_NAME_CHARS: usize = 120;
 pub(super) fn catalog() -> Vec<ToolDef> {
     vec![ToolDef {
         name: SIDEBAR,
-        description: "Sidebar profiles (groups of projects) and sections (groups of chats), shared by every device. Lists them; `make`, or a `profile`/`section` by id or name, picks one to make, change or delete.",
+        description: "Sidebar project sections (`profile`) and chat sections (`section`), synced across devices. Omit selectors to list; pass `make`, `profile`, or `section` to edit/delete.",
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -28,9 +28,10 @@ pub(super) fn catalog() -> Vec<ToolDef> {
                 "profile": { "type": "string" },
                 "section": { "type": "string" },
                 "name": { "type": "string" },
-                "add": { "type": "array", "items": { "type": "string" }, "description": "Projects (id, name or path; each device's unless `device`) or chats (id or title)." },
+                "add": { "type": "array", "items": { "type": "string" }, "description": "Projects (id/name/path) or chats (id/title)." },
                 "remove": { "type": "array", "items": { "type": "string" } },
-                "device": { "type": "string", "description": "Only its projects." },
+                "device": { "type": "string" },
+                "icon": { "type": ["object", "null"], "description": "{emoji?,icon?,hue?} or null." },
                 "collapsed": { "type": "boolean" },
                 "delete": { "type": "boolean" }
             }
@@ -74,6 +75,20 @@ fn clean_name(name: &str, what: &str) -> Result<String, String> {
         return Err(format!("a {what}'s name is {MAX_NAME_CHARS} characters at most"));
     }
     Ok(name)
+}
+
+fn icon_arg(args: &Value) -> Result<Option<SidebarProfileIcon>, String> {
+    let Some(raw) = args.get("icon") else {
+        return Ok(None);
+    };
+    if raw.is_null() {
+        return Ok(None);
+    }
+    let parsed: SidebarProfileIcon = serde_json::from_value(raw.clone())
+        .map_err(|_| "icon must be an object with emoji, icon and/or hue, or null".to_owned())?;
+    parsed
+        .normalized()
+        .map_err(|reason| format!("invalid icon ({reason})"))
 }
 
 fn new_id(prefix: &str) -> String {
@@ -155,7 +170,16 @@ fn profile_view(profile: &SidebarProfile, spaces: &[Space], devices: &[Device]) 
             })
         })
         .collect();
-    json!({ "id": profile.id, "name": profile.name, "projects": projects })
+    let mut out = json!({
+        "id": profile.id,
+        "name": profile.name,
+        "collapsed": profile.collapsed,
+        "projects": projects,
+    });
+    if let Some(icon) = &profile.icon {
+        out["icon"] = json!(icon);
+    }
+    out
 }
 
 fn section_view(section: &SidebarSection, chats: &[Chat]) -> Value {
@@ -289,7 +313,8 @@ impl Tools {
                     }
                 }
                 let id = new_id("profile");
-                let mut changes = vec![profile_change(SidebarProfileChange::Create { id: id.clone(), name })];
+                let icon = icon_arg(&args)?;
+                let mut changes = vec![profile_change(SidebarProfileChange::Create { id: id.clone(), name, icon })];
                 changes.extend(members.into_iter().map(|space_id| {
                     profile_change(SidebarProfileChange::Add { id: id.clone(), space_id })
                 }));
@@ -313,6 +338,13 @@ impl Tools {
                         return Err(format!("there's already a profile named {:?} (id {})", taken.name, taken.id));
                     }
                     changes.push(profile_change(SidebarProfileChange::Rename { id: profile.id.clone(), name }));
+                }
+                if args.get("icon").is_some() {
+                    let icon = icon_arg(&args)?;
+                    changes.push(profile_change(SidebarProfileChange::SetIcon { id: profile.id.clone(), icon }));
+                }
+                if let Some(collapsed) = args.get("collapsed").and_then(Value::as_bool) {
+                    changes.push(profile_change(SidebarProfileChange::Collapse { id: profile.id.clone(), collapsed }));
                 }
                 for key in strings(&args, "add_projects") {
                     for space in projects_named(&spaces, &key, device.as_deref())? {

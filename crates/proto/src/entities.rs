@@ -40,8 +40,60 @@ pub struct SidebarSection {
     pub collapsed: bool,
 }
 
-/// A named group of sidebar projects (spaces); the desktop sidebar can be
-/// filtered to one. Synced through the registry like sections.
+/// Customizable round icon for a sidebar project section (`SidebarProfile`).
+/// `emoji` and `icon` (a built-in vector icon name) are mutually exclusive;
+/// when neither is set, the section displays a round generated Truchet pattern
+/// in `hue` (or a deterministic hue derived from its ID).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidebarProfileIcon {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emoji: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hue: Option<String>,
+}
+
+impl SidebarProfileIcon {
+    pub const MAX_EMOJI_BYTES: usize = 64;
+    pub const MAX_ICON_BYTES: usize = 48;
+    pub const MAX_HUE_BYTES: usize = 24;
+
+    pub fn normalized(self) -> Result<Option<SidebarProfileIcon>, &'static str> {
+        let trim = |v: Option<String>| v.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        let (emoji, icon, hue) = (trim(self.emoji), trim(self.icon), trim(self.hue));
+        if let Some(e) = &emoji
+            && (e.len() > Self::MAX_EMOJI_BYTES || e.chars().any(char::is_control))
+        {
+            return Err("emoji");
+        }
+        if let Some(name) = &icon
+            && (name.len() > Self::MAX_ICON_BYTES
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
+        {
+            return Err("icon");
+        }
+        if let Some(h) = &hue
+            && (h.len() > Self::MAX_HUE_BYTES || !h.chars().all(|c| c.is_ascii_lowercase()))
+        {
+            return Err("hue");
+        }
+        if emoji.is_some() && icon.is_some() {
+            return Err("both");
+        }
+        if emoji.is_none() && icon.is_none() && hue.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(SidebarProfileIcon { emoji, icon, hue }))
+    }
+}
+
+/// A named, customizable sidebar section of projects (spaces), synced through
+/// the registry like chat sections. Kept under the `profiles` wire key so
+/// existing saved profiles migrate into sidebar project sections seamlessly.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SidebarProfile {
@@ -49,6 +101,10 @@ pub struct SidebarProfile {
     pub name: String,
     #[serde(default)]
     pub space_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub collapsed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<SidebarProfileIcon>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
