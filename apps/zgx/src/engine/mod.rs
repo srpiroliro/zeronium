@@ -3,7 +3,9 @@ pub mod manager;
 pub mod rpc;
 
 use std::{
+    any::Any,
     cell::{Cell, RefCell},
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -99,6 +101,25 @@ pub fn start_ahead() {
         && !zeronium_launch::data_dir_held(&config.data_dir)
     {
         engine.spawner.borrow_mut().start_if_due(config);
+    }
+}
+
+/// Runs a handler the connection's task calls. A panic in it would end that task: calls already
+/// made would never be answered, and later ones would find no engine until the app restarts.
+fn contained(handler: impl FnOnce()) -> Result<(), Box<dyn Any + Send>> {
+    catch_unwind(AssertUnwindSafe(handler))
+}
+
+/// Lets a contained panic go on from a task of its own, so the window still shows its banner.
+fn raise(panic: Box<dyn Any + Send>) {
+    get().spawn(async move {
+        resume_unwind(panic);
+    });
+}
+
+fn contain(handler: impl FnOnce()) {
+    if let Err(panic) = contained(handler) {
+        raise(panic);
     }
 }
 
@@ -211,7 +232,7 @@ impl Engine {
         }
         let listeners = self.taken_listeners.borrow().clone();
         for listener in listeners {
-            listener(taken.then_some(port));
+            contain(|| listener(taken.then_some(port)));
         }
     }
 
@@ -322,7 +343,7 @@ impl Engine {
                     *self.rpc.borrow_mut() = Some(rpc.clone());
                     let listeners = self.listeners.borrow().clone();
                     for listener in listeners {
-                        listener(&rpc);
+                        contain(|| listener(&rpc));
                     }
                     let reason = rpc.pump().await;
                     self.rpc.borrow_mut().take();
@@ -359,7 +380,7 @@ impl Engine {
                 said_unreachable = true;
                 let listeners = self.unreachable_listeners.borrow().clone();
                 for listener in listeners {
-                    listener();
+                    contain(|| listener());
                 }
             }
             let waited = Instant::now();

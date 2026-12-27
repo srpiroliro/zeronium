@@ -771,8 +771,8 @@ fn detect_page_near(source: &str, line_1based: u32) -> Option<u32> {
     let target = (line_1based as usize).saturating_sub(1);
     let lines: Vec<&str> = source.lines().collect();
     let scan_from = target.saturating_sub(40);
-    for idx in (scan_from..=target.min(lines.len().saturating_sub(1))).rev() {
-        let low = lines[idx].to_ascii_lowercase();
+    for line in lines.iter().take(target + 1).skip(scan_from).rev() {
+        let low = line.to_ascii_lowercase();
         for marker in ["page ", "p. ", "p."] {
             if let Some(at) = low.find(marker) {
                 let digits: String = low[at + marker.len()..]
@@ -794,8 +794,8 @@ fn detect_page_near(source: &str, line_1based: u32) -> Option<u32> {
 fn detect_heading_near(source: &str, line_1based: u32) -> Option<String> {
     let target = (line_1based as usize).saturating_sub(1);
     let lines: Vec<&str> = source.lines().collect();
-    for idx in (0..=target.min(lines.len().saturating_sub(1))).rev() {
-        let trimmed = lines[idx].trim();
+    for line in lines.iter().take(target + 1).rev() {
+        let trimmed = line.trim();
         if let Some(rest) = trimmed.strip_prefix('#') {
             let title = rest.trim_start_matches('#').trim();
             if !title.is_empty() {
@@ -1967,6 +1967,35 @@ mod tests {
             c.kind == CitationKind::Document
                 && matches!(&c.target, EvidenceTarget::Document { path, page: Some(12), .. } if path == "knowledge/msa-2026.pdf")
         }));
+    }
+
+    #[test]
+    fn cites_a_document_whose_read_kept_no_output() {
+        let call = ToolCall::ReadFile {
+            path: "docs/notes.md".into(),
+        };
+        for output in [None, Some(""), Some("\n")] {
+            let tools = [ToolEvidence {
+                id: "t-doc",
+                call: &call,
+                output,
+                diff: None,
+                additions: None,
+                deletions: None,
+                is_error: false,
+                exit_code: None,
+                duration_ms: None,
+            }];
+            let citations = ground_text_part("p0", "See docs/notes.md for details.", &tools);
+            assert_eq!(citations.len(), 1, "output {output:?}");
+            assert_eq!(citations[0].label, "Read notes.md");
+            assert!(matches!(
+                &citations[0].target,
+                EvidenceTarget::Document { page: None, heading: None, .. }
+            ));
+        }
+        assert_eq!(detect_page_near("", 1), None);
+        assert_eq!(detect_heading_near("", 1), None);
     }
 
     #[test]
