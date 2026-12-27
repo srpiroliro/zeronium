@@ -1325,7 +1325,13 @@ function M.view(): Node
 					placeholder = "000 000",
 					autofocus = true,
 					w_full = true,
-					on_commit = submit_lan_code,
+					on_key = function(e: any): boolean
+						if e.key == "Enter" then
+							submit_lan_code()
+							return true
+						end
+						return false
+					end,
 				},
 				one_way_toggle_row(lan_one_way),
 				ui.show(function(): boolean
@@ -1434,7 +1440,13 @@ function M.view(): Node
 					placeholder = "zeronium://pair?v=1&...",
 					autofocus = true,
 					w_full = true,
-					on_commit = connect_peer,
+					on_key = function(e: any): boolean
+						if e.key == "Enter" then
+							connect_peer()
+							return true
+						end
+						return false
+					end,
 				},
 				one_way_toggle_row(connect_one_way),
 			},
