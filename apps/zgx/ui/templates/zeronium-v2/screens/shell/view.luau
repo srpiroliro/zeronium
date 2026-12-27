@@ -11,6 +11,9 @@ local function owner(c: any): string?
 	if c.name == "plugin" and c.plugin and c.page then
 		return `page:{c.plugin}/{c.page}`
 	end
+	if c.name == "home" and c.draft then
+		return `draft:{c.draft}`
+	end
 	return if c.name == "session" then c.session else nil
 end
 local function session(): string?
@@ -31,6 +34,45 @@ function M.set_files(on: boolean)
 	if not on and M.expanded_panels:peek()[id] then
 		M.expanded_panels:set_key(id, nil)
 	end
+end
+function M.set_files_for(id: string, on: boolean)
+	local now = table.clone(M.panels:peek())
+	now[id] = if on then true else nil
+	M.panels:set(now)
+	if not on and M.expanded_panels:peek()[id] then
+		M.expanded_panels:set_key(id, nil)
+	end
+end
+function M.migrate_panel(from: string, to: string)
+	if from == to then
+		return
+	end
+	local panels = M.panels:peek()
+	local expanded = M.expanded_panels:peek()
+	ui.batch(function()
+		if panels[from] ~= nil then
+			local next_p = table.clone(panels)
+			next_p[to] = panels[from]
+			next_p[from] = nil
+			M.panels:set(next_p)
+		end
+		if expanded[from] ~= nil then
+			local next_e = table.clone(expanded)
+			next_e[to] = expanded[from]
+			next_e[from] = nil
+			M.expanded_panels:set(next_e)
+		end
+	end)
+end
+function M.clear_panel(id: string)
+	ui.batch(function()
+		if M.panels:peek()[id] ~= nil then
+			M.panels:set_key(id, nil)
+		end
+		if M.expanded_panels:peek()[id] ~= nil then
+			M.expanded_panels:set_key(id, nil)
+		end
+	end)
 end
 function M.toggle_files()
 	M.set_files(not M.files:peek())

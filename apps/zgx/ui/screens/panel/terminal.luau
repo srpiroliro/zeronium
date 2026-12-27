@@ -1,6 +1,8 @@
 -- A terminal tab: a shell on the session's device, in its folder, through the engine's terminal calls (src/terminal.rs), drawn by zgx's terminal.
 
 local ds = require("@ds")
+local control = require("@ds/control")
+local sessions = require("@account/sessions")
 local state = require("@app/screens/panel/state")
 local api = require("@app/screens/panel/terminal_api")
 local files_paths = require("@app/screens/files/paths")
@@ -51,7 +53,7 @@ function M.close(tab: Tab)
 	end
 end
 
-export type Props = { key: string, tab: string, project: any?, session: any?, [any]: any }
+export type Props = { key: string, tab: string, project: any?, session: any?, device: any?, [any]: any }
 
 M.Terminal = ui.component(function(props: Props): Node
 	local key, id = props.key, props.tab
@@ -66,6 +68,16 @@ M.Terminal = ui.component(function(props: Props): Node
 		local target = target_of(props.project, props.session)
 		if not target and (string.sub(key, 1, 5) == "page:" or state.is_no_project(key)) then
 			target = { chat = key, device = state.no_project_device(key) }
+		elseif not target and state.is_draft(key) then
+			local dev = control.value(props.device)
+			if dev == nil then
+				local did = state.draft_id(key)
+				local drafts = require("@app/screens/chat/drafts")
+				local d = if did then drafts.peek(did) else nil
+				dev = if d then d.device else nil
+			end
+			local no_proj = state.no_project_key(dev, sessions.here:peek())
+			target = { chat = no_proj, device = state.no_project_device(no_proj) }
 		end
 		if not target then
 			failed:set({ key = "panel.terminal.no_session" })

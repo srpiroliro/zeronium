@@ -251,6 +251,11 @@ M.chat = steady(function(): Current
 	return held:get()
 end)
 
+M.draft = ui.computed(function(): string?
+	local c = M.chat:get()
+	return if c.name == "home" then c.draft else nil
+end)
+
 M.page = steady(function(): { plugin: string, id: string }?
 	local c = M.chat:get()
 	if c.name ~= "plugin" or not c.plugin or not c.page then
@@ -261,6 +266,8 @@ end)
 
 M.new_chat_project = ui.state("shell_new_chat_project", nil :: string?)
 M.new_chat_device = ui.state("shell_new_chat_device", nil :: string?)
+M.new_chat_checkout = ui.state("shell_new_chat_checkout", nil :: string?)
+M.new_chat_branch = ui.state("shell_new_chat_branch", nil :: string?)
 M.project = steady(function(): Project?
 	local c = M.chat:get()
 	local p = project_of(if c.name == "home" then (M.new_chat_project:get() or c.project) else c.project)
@@ -291,7 +298,11 @@ M.device = steady(function(): string?
 end)
 
 M.needs_project = ui.computed(function(): boolean
-	return sessions.state:get() == "ready" and #sessions.projects:get() == 0 and M.chat:get().name == "home" and chosen:get() ~= "none"
+	return sessions.state:get() == "ready"
+		and #sessions.projects:get() == 0
+		and M.chat:get().name == "home"
+		and M.chat:get().draft == nil
+		and chosen:get() ~= "none"
 end)
 
 M.hue = look.hue

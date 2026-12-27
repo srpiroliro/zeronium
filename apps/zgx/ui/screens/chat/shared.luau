@@ -14,6 +14,7 @@ local ComposerAtoms = require("@ds/composer_atoms")
 local AttachmentMentions = require("@ds/attachment_mentions")
 local Carried = require("@app/screens/chat/carried")
 local Drafts = require("@app/screens/chat/drafts")
+local panel_state = require("@app/screens/panel/state")
 local M = {}
 
 M.text = ui.shared("chat.composer.text", "")
@@ -166,11 +167,14 @@ end
 
 M.showing_now = M.owner
 
+local last_rekey: string? = nil
+
 -- Moves live composer ownership in place (e.g. blank welcome "" <-> draft id) without touching the editor's text, selection, or focus.
 function M.rekey(from: string, to: string)
 	if here:peek() ~= from or from == to then
 		return
 	end
+	last_rekey = to
 	ui.batch(function()
 		local all = kept:peek()
 		if all[from] ~= nil or all[to] ~= nil then
@@ -181,6 +185,14 @@ function M.rekey(from: string, to: string)
 		end
 		here:set(to)
 	end)
+end
+
+function M.take_rekey(key: string): boolean
+	if last_rekey == key then
+		last_rekey = nil
+		return true
+	end
+	return false
 end
 
 -- Discards the live composer buffer and returns ownership to the blank welcome screen.
@@ -223,9 +235,12 @@ function M.show(key: string)
 		if was ~= "" then
 			if Drafts.is_draft(was) then
 				if Drafts.peek(was) ~= nil then
-					if Drafts.has_content(text, cargo) then
+					local has_terms = panel_state.peek_terminal_count(panel_state.draft_key(was)) > 0
+					if Drafts.has_content(text, cargo) or has_terms then
 						Drafts.patch(was, { text = text, atoms = atoms, cargo = cargo, quotes = quotes }, true)
-						all[was] = { text = text, atoms = atoms, cargo = cargo, quotes = quotes, chosen = chosen }
+						all[was] = if Drafts.has_content(text, cargo) or next(chosen) ~= nil
+							then { text = text, atoms = atoms, cargo = cargo, quotes = quotes, chosen = chosen }
+							else nil
 					else
 						Drafts.remove(was)
 						all[was] = nil

@@ -46,6 +46,7 @@ export type Session = {
 	device: string?,
 	branch: string?,
 	subagents: number?,
+	terminals: number?,
 	pr: PullRequest?,
 	created: (number | string)?,
 	shelf: string?,
@@ -213,6 +214,7 @@ local label = SessionRow.label
 local hint = SessionRow.hint
 local pr_badge = SessionRow.pr_badge
 local subagents_pill = SessionRow.subagents
+local terminals_badge = SessionRow.terminals
 local gutter = SessionRow.gutter
 
 type Index = {
@@ -1349,6 +1351,9 @@ return ui.component(function(props: Props): Node
 					if s.pr then ui.show(details.pr, pr_badge(s.pr)) else nil,
 					subagents_pill(function(): number
 						return cur().subagents or 0
+					end),
+					terminals_badge(function(): number
+						return cur().terminals or 0
 					end),
 					SessionRow.Corner {
 						cur = cur,
@@ -2697,7 +2702,7 @@ return ui.component(function(props: Props): Node
 				local within: { [string]: boolean } = {}
 				local past = 0
 				for i, sess in all do
-					if i <= GROUP_FIRST or sess.id == open_id or peeks(sess) or sess.draft == true then
+					if i <= GROUP_FIRST or sess.id == open_id or peeks(sess) or sess.draft == true or (sess.terminals or 0) > 0 then
 						within[sess.id] = true
 					else
 						past += 1

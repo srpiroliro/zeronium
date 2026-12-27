@@ -11,6 +11,7 @@ local tree_line = require("@self/tree_line")
 local icon_button = require("@self/icon_button")
 local motion = require("@self/motion")
 local ContextMenu = require("@self/context_menu")
+local Tooltip = require("@self/tooltip")
 local locale = require("@self/locale")
 
 local M = {}
@@ -29,6 +30,7 @@ export type Session = {
 	device: string?,
 	branch: string?,
 	subagents: number?,
+	terminals: number?,
 	pr: { number: number, state: string?, title: string? }?,
 }
 
@@ -283,6 +285,46 @@ function M.pr_badge(pr: { number: number, state: string?, title: string? }): Nod
 		},
 		ui.text { tostring(pr.number), text_size = "$font.size.xs", weight = "$font.weight.medium", color = hue, tabular = true, opacity = 0.85 },
 	}
+end
+
+function M.terminals(n: () -> number): Node
+	local function tip(): string
+		return locale.s("ds.sidebar.terminals_open", { n = n() })
+	end
+	return ui.show(
+		function(): boolean
+			return n() > 0
+		end,
+		ui.row {
+			class = "session-terminals",
+			shrink = 0,
+			relative = true,
+			h = 16,
+			px = "$space.1",
+			gap = "$zeronium.space.hair",
+			items = "center",
+			rounded = "$radius.sm",
+			tooltip = Tooltip { tip },
+			label = tip,
+			ui.div { absolute = true, left = 0, right = 0, top = 0, bottom = 0, rounded = "$radius.sm", bg = "$text.primary", opacity = 0.08 },
+			ui.div { color = "$text.secondary", opacity = 0.9, Icon { name = "terminal", size = 11 } },
+			ui.show(
+				function(): boolean
+					return n() > 1
+				end,
+				ui.text {
+					function(): string
+						local c = n()
+						return if c > 99 then "99+" else tostring(c)
+					end,
+					text_size = "$font.size.xs",
+					weight = "$font.weight.medium",
+					color = "$text.secondary",
+					tabular = true,
+				}
+			),
+		}
+	)
 end
 
 function M.subagents(n: () -> number): Node
@@ -792,6 +834,9 @@ function M.Row(props: RowProps): Node
 				},
 				M.subagents(function(): number
 					return cur().subagents or 0
+				end),
+				M.terminals(function(): number
+					return cur().terminals or 0
 				end),
 				M.Corner { cur = cur, hovered = hovered, jump = props.jump, action = props.action }
 			),

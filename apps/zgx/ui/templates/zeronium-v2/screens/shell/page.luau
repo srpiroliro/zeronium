@@ -280,7 +280,7 @@ return function(props: Props): Node
 	local drag_held = ui.use_state(nil :: { w: number, docked: boolean }?)
 	local edge_over = ui.use_state(false)
 	local shown = ui.computed(function(): boolean
-		return props.files:get() and (in_session() or on_plugin()) and fit.current:get().right
+		return props.files:get() and (in_session() or on_plugin() or route.draft:get() ~= nil) and fit.current:get().right
 	end)
 	local function sidebar_settled(): number
 		local f = fit.current:get()
@@ -379,6 +379,9 @@ return function(props: Props): Node
 		local c: any = if peek then route.chat:peek() else route.chat:get()
 		if c.name == "plugin" then
 			return `page:{c.plugin or ""}/{c.page or ""}`
+		end
+		if c.name == "home" and c.draft then
+			return `draft:{c.draft}`
 		end
 		return if c.name == "session" then `chat:{c.session or ""}` else c.name or ""
 	end
@@ -516,6 +519,8 @@ return function(props: Props): Node
 						project = route.project,
 						session = route.session,
 						page = route.page,
+						device = route.new_chat_device,
+						draft = route.draft,
 						left = function(): number
 							return props.width() - open_w:get()
 						end,

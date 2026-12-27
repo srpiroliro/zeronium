@@ -19,6 +19,7 @@ local ds_session_row = require("@ds/session_row")
 local activity = require("@app/screens/shell/activity")
 local drafts = require("@app/screens/chat/drafts")
 local chat_shared = require("@app/screens/chat/shared")
+local panel_state = require("@app/screens/panel/state")
 
 export type Props = {
 	collapsed: State<boolean>,
@@ -457,6 +458,7 @@ local prev_projects: { ds.SidebarProject }? = nil
 local projects = ui.computed(function(): { ds.SidebarProject }
 	local now = sessions.now:get()
 	local asked = asks:get()
+	local terms = panel_state.terminal_counts:get()
 	local only = narrow:get()
 	local just = only_project()
 	local dev = only_device()
@@ -558,6 +560,7 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			created = d.created,
 			device = (if dev_id then names[dev_id] else nil) or locale.s("shell.sidebar.unknown_device"),
 			branch = d.branch,
+			terminals = terms[panel_state.draft_key(d.id)] or 0,
 		}) :: any)
 	end
 	for _, c in now.chats do
@@ -589,6 +592,7 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			device = names[c.device] or locale.s("shell.sidebar.unknown_device"),
 			branch = c.branch,
 			subagents = (c.running_subagents or 0) + (c.working_side_chats or 0),
+			terminals = terms[`chat:{c.id}`] or 0,
 		}) :: any)
 	end
 	for _, g in all.list do
@@ -1146,7 +1150,19 @@ function M.archive(id: string)
 	sessions.archive(id)
 end
 
-function M.discard_draft(id: string)
+local discard_draft_open = ui.state("sidebar_discard_draft_open", false)
+local discard_draft_id = ui.state("sidebar_discard_draft_id", nil :: string?)
+
+local function finish_discard_draft(id: string)
+	local k = panel_state.draft_key(id)
+	local panel: any = boundary.load("@app/screens/panel")
+	if panel and panel.close_all then
+		panel.close_all(k)
+	else
+		panel_state.clear(k)
+	end
+	view.clear_panel(k)
+	fit.clear_panel(k)
 	local was_open = route.current:peek().draft == id
 	local removed = drafts.remove(id)
 	chat_shared.drop_draft(id)
@@ -1156,7 +1172,7 @@ function M.discard_draft(id: string)
 			route.replace_home()
 		end)
 	end
-	if removed then
+	if removed and drafts.has_content(removed.text, removed.cargo) then
 		ds.toast.show {
 			title = locale.s("shell.sidebar.draft_discarded"),
 			tone = "neutral",
@@ -1169,6 +1185,57 @@ function M.discard_draft(id: string)
 			},
 		}
 	end
+end
+
+function M.discard_draft(id: string)
+	if not drafts.peek(id) then
+		return
+	end
+	local k = panel_state.draft_key(id)
+	if panel_state.peek_terminal_count(k) > 0 then
+		local panel: any = boundary.load("@app/screens/panel")
+		if panel and panel.draft_busy then
+			panel.draft_busy(id, function(busy: boolean)
+				if not drafts.peek(id) then
+					return
+				end
+				if busy then
+					discard_draft_id:set(id)
+					discard_draft_open:set(true)
+				else
+					finish_discard_draft(id)
+				end
+			end)
+			return
+		end
+	end
+	finish_discard_draft(id)
+end
+
+local function discard_draft_dialog(): Node
+	local function body(): string
+		local id = discard_draft_id:get()
+		local d = if id then drafts.peek(id) else nil
+		local title = if d then drafts.preview(d) else locale.s("shell.sidebar.draft.title")
+		return locale.s("shell.sidebar.draft.discard_running_body", { title = title })
+	end
+	return ds.Dialog {
+		open = discard_draft_open,
+		title = ui.t("shell.sidebar.draft.discard_running_title") :: any,
+		tone = "danger",
+		size = "sm",
+		confirm = {
+			label = ui.t("shell.sidebar.draft.discard") :: any,
+			on_click = function()
+				local id = discard_draft_id:peek()
+				discard_draft_id:set(nil)
+				if id then
+					finish_discard_draft(id)
+				end
+			end,
+		},
+		ui.text { body, w_full = true, wrap = true, text_size = "$font.size.md", line_height = 20, color = "$text.secondary" },
+	}
 end
 
 local function copy(text: string?, what: string)
@@ -1619,6 +1686,19 @@ local function project_dialogs(): Node
 					if route.chat:peek().project == id or (shown and shown.project == id) then
 						route.new_chat()
 					end
+					local panel: any = boundary.load("@app/screens/panel")
+					for _, d in drafts.list() do
+						if d.project == id then
+							local dk = panel_state.draft_key(d.id)
+							if panel and panel.close_all then
+								panel.close_all(dk)
+							else
+								panel_state.clear(dk)
+							end
+							view.clear_panel(dk)
+							fit.clear_panel(dk)
+						end
+					end
 					drafts.remove_for_project(id)
 					project_calls.delete(id):after(function() end, function(err: any)
 						ds.toast.show { title = locale.s("shell.sidebar.project.couldnt_remove"), body = if type(err) == "string" then err else nil, tone = "danger" }
@@ -1878,6 +1958,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 	table.insert(holder, bar)
 	table.insert(holder, rename_dialog())
 	table.insert(holder, delete_dialog())
+	table.insert(holder, discard_draft_dialog())
 	table.insert(holder, sleep_dialog())
 	table.insert(holder, project_dialogs())
 	return ui.div(holder)

@@ -30,6 +30,7 @@ local EMPTY: Session = { tabs = {}, visited = {} }
 
 M.NO_PROJECT = "no-project"
 local LOOSE = `{M.NO_PROJECT}:`
+local DRAFT = "draft:"
 
 -- A new chat outside any project has a panel per device, as the sidebar groups such chats: this
 -- device's is `no-project`, another's `no-project:<device>`, so its tabs work on that device.
@@ -48,7 +49,22 @@ function M.is_no_project(key: string?): boolean
 	return key == M.NO_PROJECT or M.no_project_device(key) ~= nil
 end
 
-function M.key(session: any, project: any, page: any?): string?
+function M.draft_key(id: string): string
+	return `{DRAFT}{id}`
+end
+
+function M.is_draft(key: string?): boolean
+	return key ~= nil and #key > #DRAFT and string.sub(key, 1, #DRAFT) == DRAFT
+end
+
+function M.draft_id(key: string?): string?
+	if M.is_draft(key) then
+		return string.sub(key :: string, #DRAFT + 1)
+	end
+	return nil
+end
+
+function M.key(session: any, project: any, page: any?, draft: any?): string?
 	if type(page) == "table" and type(page.plugin) == "string" and type(page.id) == "string" then
 		return `page:{page.plugin}/{page.id}`
 	end
@@ -56,6 +72,8 @@ function M.key(session: any, project: any, page: any?): string?
 		return `chat:{session}`
 	elseif type(session) == "table" and session.id then
 		return `chat:{session.id}`
+	elseif type(draft) == "string" and draft ~= "" then
+		return M.draft_key(draft)
 	elseif type(project) == "string" then
 		return `project:{project}`
 	elseif type(project) == "table" and project.id then
@@ -284,6 +302,113 @@ function M.move(key: string, id: string, to: number)
 	table.remove(s.tabs, from)
 	table.insert(s.tabs, math.clamp(to, 1, #s.tabs + 1), tab)
 	write(key, s)
+end
+
+local function count_terminals(s: Session?): number
+	if not s then
+		return 0
+	end
+	local n = 0
+	for _, t in s.tabs do
+		if t.kind == "terminal" then
+			n += 1
+		end
+	end
+	return n
+end
+
+function M.terminal_count(key: string?): number
+	if not key then
+		return 0
+	end
+	return count_terminals(M.sessions:get()[key])
+end
+
+function M.peek_terminal_count(key: string?): number
+	if not key then
+		return 0
+	end
+	return count_terminals(M.sessions:peek()[key])
+end
+
+local prev_terminal_counts: { [string]: number } = {}
+M.terminal_counts = ui.computed(function(): { [string]: number }
+	local counts: { [string]: number } = {}
+	for k, s in M.sessions:get() do
+		local n = count_terminals(s)
+		if n > 0 then
+			counts[k] = n
+		end
+	end
+	local same = true
+	for k, v in counts do
+		if prev_terminal_counts[k] ~= v then
+			same = false
+			break
+		end
+	end
+	if same then
+		for k in prev_terminal_counts do
+			if counts[k] == nil then
+				same = false
+				break
+			end
+		end
+	end
+	if same then
+		return prev_terminal_counts
+	end
+	prev_terminal_counts = counts
+	return counts
+end)
+
+function M.migrate(from: string, to: string)
+	if from == to then
+		return
+	end
+	local src = M.sessions:peek()[from]
+	if not src then
+		return
+	end
+	local dst = M.sessions:peek()[to]
+	local merged: Session
+	if dst and #dst.tabs > 0 then
+		merged = copy(dst)
+		for _, t in src.tabs do
+			table.insert(merged.tabs, t)
+		end
+		for _, id in src.visited do
+			if not table.find(merged.visited, id) then
+				table.insert(merged.visited, id)
+			end
+		end
+		if not merged.active then
+			merged.active = src.active
+		end
+	else
+		merged = copy(src)
+	end
+	local moved_wanted: { [string]: number } = {}
+	local prefix = `{from}\0`
+	for k, v in wanted do
+		if string.sub(k, 1, #prefix) == prefix then
+			moved_wanted[`{to}\0{string.sub(k, #prefix + 1)}`] = v
+			wanted[k] = nil
+		end
+	end
+	for k, v in moved_wanted do
+		wanted[k] = v
+	end
+	ui.batch(function()
+		M.sessions:set_key(to, merged)
+		M.sessions:set_key(from, nil)
+	end)
+end
+
+function M.clear(key: string)
+	if M.sessions:peek()[key] ~= nil then
+		M.sessions:set_key(key, nil)
+	end
 end
 
 return M

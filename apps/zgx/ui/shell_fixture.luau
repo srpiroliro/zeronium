@@ -65,9 +65,18 @@ local function answered(value: any): any
 end
 local tapi = require("@app/screens/panel/terminal_api") :: any
 local terms = ui.state("fixture_terms", 0)
+local term_busy = ui.state("fixture_term_busy", false)
+local term_targets = ui.state("fixture_term_targets", "")
+local term_closed = ui.state("fixture_term_closed", "")
+local term_target_list: { string } = {}
+local term_closed_list: { string } = {}
 local term_sessions: { [string]: any } = {}
-tapi.start = function(_target: any): any
+tapi.start = function(target: any): any
 	terms:add(1)
+	if type(target) == "table" then
+		table.insert(term_target_list, `{target.chat or target.space or "?"}@{target.device or "here"}`)
+		term_targets:set(table.concat(term_target_list, ","))
+	end
 	return answered({ command = `bridge term-{terms:peek()}`, claim = `claim-{terms:peek()}` })
 end
 tapi.claimed = function(claim: string): any
@@ -77,9 +86,11 @@ tapi.command = function(id: string): any
 	return answered(`bridge {id}`)
 end
 tapi.status = function(): any
-	return answered({ busy = false, exited = false })
+	return answered({ busy = term_busy:peek(), exited = false })
 end
-tapi.close = function(): any
+tapi.close = function(id: string): any
+	table.insert(term_closed_list, tostring(id))
+	term_closed:set(table.concat(term_closed_list, ","))
 	return answered(nil)
 end
 tapi.write = function(): any
@@ -513,6 +524,67 @@ stub.rename_project = function(id: string, name: string)
 	publish()
 end
 local icons_refused: string? = nil
+ui.command {
+	id = "many_in_atlas",
+	title = "Fixture: add extra chats to Atlas",
+	menu = "Fixture",
+	run = function()
+		for i = 1, 5 do
+			table.insert(model.chats, 1, {
+				id = `extra-{i}`,
+				title = `Recent task {i}`,
+				project = "atlas",
+				device = "mac",
+				updated = NOW - i * 10,
+				created = NOW - i * 10,
+				agent = "claude",
+			})
+		end
+		publish()
+	end,
+}
+ui.command {
+	id = "fixture.terminal_states",
+	title = "Fixture: chats with open terminals and draft entries",
+	menu = "Fixture",
+	run = function()
+		local pstate = require("@app/screens/panel/state")
+		local drafts = require("@app/screens/chat/drafts")
+		local route = require("@app/screens/shell/route")
+		local view = require("@app/screens/shell/view")
+		pstate.open("chat:a1", "terminal")
+		pstate.open("chat:a2", "terminal")
+		pstate.open("chat:a2", "terminal")
+		local d1 = drafts.upsert({
+			id = "draft-term-1",
+			project = "atlas",
+			device = "mac",
+			checkout = "worktree",
+			text = "Investigate terminal sync",
+			atoms = {},
+			cargo = {},
+			quotes = {},
+			created = NOW - 60,
+			updated = NOW - 60,
+		}, false)
+		pstate.open(pstate.draft_key(d1.id), "terminal")
+		local d2 = drafts.upsert({
+			id = "draft-term-2",
+			project = nil,
+			device = "mac",
+			checkout = "worktree",
+			text = "",
+			atoms = {},
+			cargo = {},
+			quotes = {},
+			created = NOW - 30,
+			updated = NOW - 30,
+		}, false)
+		pstate.open(pstate.draft_key(d2.id), "terminal")
+		view.set_files_for(pstate.draft_key(d1.id), true)
+		route.replace_draft(d1.id)
+	end,
+}
 ui.command {
 	id = "fixture.sessions_loading",
 	title = "Fixture: an engine that hasn't answered, no chats heard",

@@ -725,6 +725,13 @@ local function aside_blocks(id: string): { Block }
 	return if ok and type(list) == "table" then list else {}
 end
 
+local function single_tools_block(blocks: { Block }?): Block?
+	if type(blocks) == "table" and #blocks == 1 and blocks[1].kind == "tools" then
+		return blocks[1]
+	end
+	return nil
+end
+
 local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, draft: State<Draft>?, view: View?, aside: boolean?): Node
 	local function block(b: Block, brow: State<Block>): Node
 		if b.kind == "tools" or b.kind == "work" then
@@ -737,7 +744,12 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 					else nil,
 				thought = thought_of(m, now, draft),
 				tools = function()
-					return brow:get().tools or {}
+					local cur = brow:get()
+					local only = if cur.kind == "work" then single_tools_block(cur.blocks) else nil
+					if only and type(only.tools) == "table" then
+						return only.tools
+					end
+					return cur.tools or {}
 				end,
 				live = function()
 					return brow:get().live == true
@@ -745,6 +757,13 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 				summary = function()
 					return brow:get().summary
 				end,
+				has_body = if b.kind == "work"
+					then function(): boolean
+						local cur = brow:get()
+						local inner = cur.blocks
+						return type(inner) == "table" and #inner > 0 and single_tools_block(inner) == nil
+					end
+					else nil,
 				body = if b.kind == "work"
 					then function(): Node
 						return ui.column {

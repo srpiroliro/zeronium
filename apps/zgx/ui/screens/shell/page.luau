@@ -595,6 +595,9 @@ return function(props: Props): Node
 		if c.name == "plugin" then
 			return `page:{c.plugin or ""}/{c.page or ""}`
 		end
+		if c.name == "home" and c.draft then
+			return `draft:{c.draft}`
+		end
 		return if c.name == "session" then `chat:{c.session or ""}` else c.name or ""
 	end
 	local split = { on = shown:peek(), open = props.files:peek(), owner = owner(true) }
@@ -676,6 +679,9 @@ return function(props: Props): Node
 		local c: any = if peek then route.chat:peek() else route.chat:get()
 		if c.name == "plugin" then
 			return `page:{c.plugin or ""}/{c.page or ""}`
+		end
+		if c.name == "home" and c.draft then
+			return `draft:{c.draft}`
 		end
 		return if c.name == "session" then `chat:{c.session or ""}` else c.name or ""
 	end
@@ -864,6 +870,7 @@ return function(props: Props): Node
 						session = route.session,
 						page = route.page,
 						device = route.new_chat_device,
+						draft = route.draft,
 						no_project = true,
 						content = {
 							id = "shell-files-content",

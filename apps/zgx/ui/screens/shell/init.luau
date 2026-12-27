@@ -522,6 +522,10 @@ return function(): Node
 								local c = chat()
 								return if c then c.branch else nil
 							end,
+							terminals = function(): number
+								local pstate: any = boundary.load("@app/screens/panel/state")
+								return if pstate and pstate.terminal_counts then (pstate.terminal_counts:get()[`chat:{id}`] or 0) else 0
+							end,
 						},
 					},
 				}

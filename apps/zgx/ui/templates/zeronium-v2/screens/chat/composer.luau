@@ -8,6 +8,9 @@ local prefs = require("@app/screens/settings/prefs")
 local store = require("@app/screens/chat/store")
 local lanes = require("@app/screens/chat/lanes")
 local route = require("@app/screens/shell/route")
+local shell_view = require("@app/screens/shell/view")
+local shell_fit = require("@app/screens/shell/fit")
+local panel_state = require("@app/screens/panel/state")
 local art = require("@app/screens/shell/art")
 local shared = require("@app/screens/chat/shared")
 local drafts = require("@app/screens/chat/drafts")
@@ -150,7 +153,8 @@ local function Composer(): Node
 		local did = draft_id:get()
 		local key = id or did or ""
 		local s = open()
-		if rekeying ~= nil and rekeying == key then
+		local taken_rekey = shared.take_rekey(key)
+		if (rekeying ~= nil and rekeying == key) or taken_rekey then
 			rekeying = nil
 			if was:peek() ~= key then
 				was:set(key)
@@ -527,6 +531,22 @@ local function Composer(): Node
 			end
 		end
 	end)
+	ui.effect(function()
+		if new_chat() then
+			local co = checkout:get()
+			if route.new_chat_checkout:peek() ~= co then
+				route.new_chat_checkout:set(co)
+			end
+		end
+	end)
+	ui.effect(function()
+		if new_chat() then
+			local br = branch:get()
+			if route.new_chat_branch:peek() ~= br then
+				route.new_chat_branch:set(br)
+			end
+		end
+	end)
 
 	local running = ui.computed(function(): boolean
 		local s = open()
@@ -821,6 +841,16 @@ local function Composer(): Node
 				draft_sync_cancel()
 				draft_sync_cancel = nil
 			end
+			if panel_state.peek_terminal_count(panel_state.draft_key(did)) > 0 then
+				drafts.patch(did, {
+					text = "",
+					atoms = {},
+					cargo = {},
+					quotes = {},
+					updated = os.time(),
+				}, false)
+				return
+			end
 			rekeying = ""
 			suppress_focus_once = true
 			ui.batch(function()
@@ -1016,13 +1046,20 @@ local function Composer(): Node
 				req.cwd = plan.cwd
 				req.worktree = plan.worktree
 				own_notice:set(nil)
-				if sending_draft then
-					shared.drop_draft(sending_draft)
-				end
-				store.open(id)
-				slide_to = id
-				route.open_session(id, sending_draft ~= nil)
-				drafts.end_send(sending_draft)
+				ui.batch(function()
+					if sending_draft then
+						local from_panel = panel_state.draft_key(sending_draft)
+						local to_panel = `chat:{id}`
+						panel_state.migrate(from_panel, to_panel)
+						shell_view.migrate_panel(from_panel, to_panel)
+						shell_fit.migrate_panel(from_panel, to_panel)
+						shared.drop_draft(sending_draft)
+					end
+					store.open(id)
+					slide_to = id
+					route.open_session(id, sending_draft ~= nil)
+					drafts.end_send(sending_draft)
+				end)
 				store.send(req):after(function() end, function(_e: any)
 					-- The new chat is open now: give the draft back there, as a send in an
 					-- existing chat does, so the words are never only in a failed row. The notice is

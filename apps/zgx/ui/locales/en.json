@@ -451,6 +451,7 @@
         "label": "Pull request {n}, {state, select, open {open} merged {merged} closed {closed} other {draft}}"
       },
       "subagents_running": "{n, plural, one {# subagent running} other {# subagents running}}",
+      "terminals_open": "{n, plural, one {Terminal open} other {# terminals open}}",
       "session_name": "Session name",
       "archive": "Archive",
       "unarchive": "Unarchive",
@@ -2895,6 +2896,12 @@
             "unavailable": "Image icons aren't available for your account yet. Choose an emoji or a color instead."
           }
         }
+      },
+      "draft": {
+        "title": "New chat",
+        "discard": "Discard draft",
+        "discard_running_title": "Discard draft?",
+        "discard_running_body": "A terminal in “{title}” is still running a command. Discarding this draft closes it."
       },
       "session": {
         "new_session": "New session",

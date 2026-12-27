@@ -451,6 +451,7 @@
         "label": "拉取请求 {n}，{state, select, open {打开} merged {已合并} closed {已关闭} other {草稿}}"
       },
       "subagents_running": "{n, plural, other {# 个子智能体运行中}}",
+      "terminals_open": "{n, plural, other {已打开 # 个终端}}",
       "session_name": "会话名称",
       "archive": "归档",
       "unarchive": "取消归档",
@@ -2895,6 +2896,12 @@
             "unavailable": "你的账户暂时还不能使用图片图标。请先选择表情符号或颜色。"
           }
         }
+      },
+      "draft": {
+        "title": "新建对话",
+        "discard": "放弃草稿",
+        "discard_running_title": "放弃草稿？",
+        "discard_running_body": "“{title}”中的终端仍在运行命令。放弃此草稿将会关闭它。"
       },
       "session": {
         "new_session": "新建会话",

@@ -337,7 +337,7 @@ function M.preview(d: DraftChat): string
 		end
 		return locale.s("shell.sidebar.draft_attachments", { n = #cargo })
 	end
-	return locale.s("ds.sidebar.draft")
+	return locale.s("shell.sidebar.draft.title")
 end
 
 return M
