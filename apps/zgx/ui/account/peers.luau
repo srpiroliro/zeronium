@@ -35,6 +35,7 @@ export type PeerSnapshot = {
 	pairedAtMs: number,
 	lastSeenMs: number?,
 	enabled: boolean,
+	access: string?,
 	status: PeerStatus,
 }
 
@@ -133,12 +134,12 @@ function M.refresh_info()
 	return ui.call("peers.refresh_info")
 end
 
-function M.create_pairing(ttl_secs: number?, label: string?)
-	return ui.call("peers.create_pairing", { ttl_secs = ttl_secs, label = label })
+function M.create_pairing(ttl_secs: number?, label: string?, access: string?)
+	return ui.call("peers.create_pairing", { ttl_secs = ttl_secs, label = label, access = access })
 end
 
-function M.redeem_pairing(uri: string)
-	return ui.call("peers.redeem_pairing", { uri = uri })
+function M.redeem_pairing(uri: string, access: string?)
+	return ui.call("peers.redeem_pairing", { uri = uri, access = access })
 end
 
 function M.add_route(device_id: string, addr: string, port: number?)
@@ -183,6 +184,10 @@ local function safe_call(name: string, args: any?, fallback: (() -> any)?): any
 	return rejected_promise("Restart Zeronium after rebuilding to use this feature.")
 end
 
+function M.set_access(device_id: string, access: string)
+	return safe_call("peers.set_access", { device_id = device_id, access = access })
+end
+
 function M.reset_routes(device_id: string)
 	return safe_call("peers.reset_routes", { device_id = device_id })
 end
@@ -193,12 +198,12 @@ function M.scan_nearby()
 	end)
 end
 
-function M.start_lan_pairing(device_id: string)
-	return safe_call("peers.start_lan_pairing", { device_id = device_id })
+function M.start_lan_pairing(device_id: string, access: string?)
+	return safe_call("peers.start_lan_pairing", { device_id = device_id, access = access })
 end
 
-function M.submit_lan_code(session_id: string, code: string)
-	return safe_call("peers.submit_lan_code", { session_id = session_id, code = code })
+function M.submit_lan_code(session_id: string, code: string, access: string?)
+	return safe_call("peers.submit_lan_code", { session_id = session_id, code = code, access = access })
 end
 
 function M.cancel_lan_pairing(session_id: string)

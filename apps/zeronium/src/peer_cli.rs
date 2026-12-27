@@ -16,6 +16,7 @@ async fn connect(ipc_port: u16, data_dir: &Path) -> anyhow::Result<zeronium_rpc:
 pub async fn pair(
     ttl_secs: Option<u64>,
     label: Option<String>,
+    one_way: bool,
     json: bool,
     ipc_port: u16,
     data_dir: &Path,
@@ -27,6 +28,9 @@ pub async fn pair(
     }
     if let Some(label) = label {
         params.insert("label".into(), serde_json::json!(label));
+    }
+    if one_way {
+        params.insert("access".into(), serde_json::json!("outboundOnly"));
     }
     let reply = client
         .call(methods::CREATE_PAIRING, serde_json::Value::Object(params))
@@ -157,6 +161,9 @@ pub async fn run(
                 };
                 println!("{name}  [{id}]  fp:{fp}");
                 println!("  Status: {summary}");
+                if peer["access"].as_str() == Some("outboundOnly") {
+                    println!("  Access: One-way (outbound only)");
+                }
                 if let Some(routes) = peer["routes"].as_array() {
                     let parts: Vec<String> = routes
                         .iter()
@@ -180,9 +187,13 @@ pub async fn run(
             }
             Ok(())
         }
-        PeerCommand::Add { uri, json } => {
+        PeerCommand::Add { uri, one_way, json } => {
+            let mut params = serde_json::json!({ "uri": uri });
+            if one_way {
+                params["access"] = serde_json::json!("outboundOnly");
+            }
             let reply = client
-                .call(methods::REDEEM_PAIRING, serde_json::json!({ "uri": uri }))
+                .call(methods::REDEEM_PAIRING, params)
                 .await
                 .map_err(|e| anyhow::anyhow!("pairing failed: {e}"))?;
             if json {
@@ -190,11 +201,39 @@ pub async fn run(
                 return Ok(());
             }
             let peer = &reply["peer"];
+            let mode_note = if peer["access"].as_str() == Some("outboundOnly") {
+                " (one-way, outbound only)"
+            } else {
+                ""
+            };
             println!(
-                "Paired with {} ({})",
+                "Paired with {} ({}){mode_note}",
                 peer["name"].as_str().unwrap_or("?"),
                 peer["deviceId"].as_str().unwrap_or("?"),
             );
+            Ok(())
+        }
+        PeerCommand::Access { device_id, mode } => {
+            let access = match mode.trim().to_ascii_lowercase().as_str() {
+                "full" | "two-way" | "twoway" | "bidirectional" => "full",
+                "one-way" | "oneway" | "outbound-only" | "outboundonly" => "outboundOnly",
+                other => anyhow::bail!(
+                    "unknown access mode {other:?}; expected `full` or `one-way`"
+                ),
+            };
+            let reply = client
+                .call(
+                    methods::SET_PEER_ACCESS,
+                    serde_json::json!({ "deviceId": device_id, "access": access }),
+                )
+                .await
+                .map_err(|e| anyhow::anyhow!("SetPeerAccess failed: {e}"))?;
+            let name = reply["peer"]["name"].as_str().unwrap_or(&device_id);
+            if access == "outboundOnly" {
+                println!("{name} ({device_id}) is now one-way (outbound only).");
+            } else {
+                println!("{name} ({device_id}) now has full two-way access.");
+            }
             Ok(())
         }
         PeerCommand::Remove { device_id } => {
@@ -286,7 +325,7 @@ pub async fn run(
             }
             Ok(())
         }
-        PeerCommand::Pair { device } => pair_on_lan(&client, &device).await,
+        PeerCommand::Pair { device, one_way } => pair_on_lan(&client, &device, one_way).await,
         PeerCommand::Listen => listen(&client).await,
     }
 }
@@ -367,13 +406,17 @@ fn read_code(name: &str) -> anyhow::Result<Option<String>> {
     Ok(Some(line.trim().to_owned()))
 }
 
-async fn pair_on_lan(client: &zeronium_rpc::RpcClient, key: &str) -> anyhow::Result<()> {
+async fn pair_on_lan(client: &zeronium_rpc::RpcClient, key: &str, one_way: bool) -> anyhow::Result<()> {
     let nearby = nearby(client).await?;
     let target = pick_nearby(&nearby, key)?;
     let device_id = target["deviceId"].as_str().unwrap_or_default().to_owned();
     let name = target["name"].as_str().unwrap_or("the other device").to_owned();
+    let mut start_params = serde_json::json!({ "deviceId": device_id });
+    if one_way {
+        start_params["access"] = serde_json::json!("outboundOnly");
+    }
     let session = client
-        .call(methods::START_LAN_PAIRING, serde_json::json!({ "deviceId": device_id }))
+        .call(methods::START_LAN_PAIRING, start_params)
         .await
         .map_err(|e| anyhow::anyhow!("Couldn't ask {name} to pair: {e}"))?;
     let session_id = session["sessionId"].as_str().unwrap_or_default().to_owned();

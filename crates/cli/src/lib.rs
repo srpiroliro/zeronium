@@ -43,6 +43,12 @@ enum Command {
         ttl_secs: Option<u64>,
         #[arg(long, help = "Optional label for this pairing grant.")]
         label: Option<String>,
+        #[arg(
+            long,
+            alias = "outbound-only",
+            help = "One-way access: this device can manage the paired device, while it cannot access this device."
+        )]
+        one_way: bool,
         #[arg(long, help = "Output raw JSON.")]
         json: bool,
     },
@@ -523,8 +529,21 @@ pub enum PeerCommand {
     Add {
         #[arg(help = "Pairing URI produced by `zeronium pair` on the remote device.")]
         uri: String,
+        #[arg(
+            long,
+            alias = "outbound-only",
+            help = "One-way access: this device can manage the paired device, while it cannot access this device."
+        )]
+        one_way: bool,
         #[arg(long, help = "Output raw JSON.")]
         json: bool,
+    },
+    #[command(about = "Set access mode for a paired device (`full` or `one-way`).")]
+    Access {
+        #[arg(help = "Remote device ID.")]
+        device_id: String,
+        #[arg(help = "Access mode: `full` (two-way) or `one-way` (outbound-only).")]
+        mode: String,
     },
     #[command(about = "Unpair and disconnect a remote device.")]
     Remove {
@@ -563,6 +582,12 @@ pub enum PeerCommand {
     Pair {
         #[arg(help = "The device, by id or name (`zeronium peer nearby`).")]
         device: String,
+        #[arg(
+            long,
+            alias = "outbound-only",
+            help = "One-way access: this device can manage the paired device, while it cannot access this device."
+        )]
+        one_way: bool,
     },
     #[command(
         about = "Let devices on this network pair with this one: shows each request's 6-digit code to type on the other device (for a device with no window open). Ctrl-C stops."
@@ -576,6 +601,7 @@ pub enum EngineCommand {
     Pair {
         ttl_secs: Option<u64>,
         label: Option<String>,
+        one_way: bool,
         json: bool,
     },
     Peer(PeerCommand),
@@ -664,8 +690,8 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
     match cli.command {
         Some(Command::Headless) => engine(EngineCommand::Headless),
         Some(Command::Engine) => engine(EngineCommand::Engine),
-        Some(Command::Pair { ttl_secs, label, json }) => {
-            engine(EngineCommand::Pair { ttl_secs, label, json })
+        Some(Command::Pair { ttl_secs, label, one_way, json }) => {
+            engine(EngineCommand::Pair { ttl_secs, label, one_way, json })
         }
         Some(Command::Peer { command }) => engine(EngineCommand::Peer(command)),
         Some(Command::Project { command }) => engine(EngineCommand::Project(command)),
@@ -902,8 +928,24 @@ mod tests {
             _ => panic!("not project bot"),
         }
         match parse(&["peer", "pair", "imperium"]).unwrap() {
-            Some(Command::Peer { command: PeerCommand::Pair { device } }) => assert_eq!(device, "imperium"),
+            Some(Command::Peer { command: PeerCommand::Pair { device, one_way } }) => {
+                assert_eq!(device, "imperium");
+                assert!(!one_way);
+            }
             _ => panic!("not peer pair"),
+        }
+        match parse(&["peer", "pair", "work-1", "--one-way"]).unwrap() {
+            Some(Command::Peer { command: PeerCommand::Pair { device, one_way } }) => {
+                assert_eq!(device, "work-1");
+                assert!(one_way);
+            }
+            _ => panic!("not one-way peer pair"),
+        }
+        match parse(&["peer", "access", "work-1", "one-way"]).unwrap() {
+            Some(Command::Peer { command: PeerCommand::Access { device_id, mode } }) => {
+                assert_eq!((device_id.as_str(), mode.as_str()), ("work-1", "one-way"));
+            }
+            _ => panic!("not peer access"),
         }
         assert!(parse(&["profile", "add", "Work"]).is_err(), "add names a project");
         assert!(parse(&["section", "remove", "Today"]).is_err(), "remove names a chat");

@@ -87,16 +87,19 @@ local route_draft = ui.state("settings_peer_route_draft", "")
 local route_busy = ui.state("settings_peer_route_busy", false)
 
 local qr_open = ui.state("settings_peer_qr_open", false)
+local qr_one_way = ui.state("settings_peer_qr_one_way", false)
 local pairing_uri = ui.state("settings_peer_pairing_uri", "")
 local pairing_qr_svg = ui.state("settings_peer_pairing_qr_svg", "")
 local pairing_busy = ui.state("settings_peer_pairing_busy", false)
 
 local link_open = ui.state("settings_peer_link_open", false)
+local connect_one_way = ui.state("settings_peer_connect_one_way", false)
 local connect_uri = ui.state("settings_peer_connect_uri", "")
 local connect_busy = ui.state("settings_peer_connect_busy", false)
 
 local lan_starting_id = ui.state("settings_peer_lan_starting_id", "")
 local lan_code_open = ui.state("settings_peer_lan_code_open", false)
+local lan_one_way = ui.state("settings_peer_lan_one_way", false)
 local lan_session_id = ui.state("settings_peer_lan_session_id", "")
 local lan_target_name = ui.state("settings_peer_lan_target_name", "")
 local lan_code_input = ui.state("settings_peer_lan_code_input", "")
@@ -122,12 +125,56 @@ local function err_message(err: any): string
 	return "Operation failed"
 end
 
-local function open_qr_dialog()
+local function access_value(one_way: boolean): string
+	return if one_way then "outboundOnly" else "full"
+end
+
+local function one_way_toggle_row(value: State<boolean>, on_change: ((boolean) -> ())?): Node
+	return ui.row {
+		w_full = true,
+		px = "$space.3",
+		py = "$space.2",
+		gap = "$space.3",
+		items = "center",
+		rounded = "$radius.md",
+		bg = "$zeronium.field.bg",
+		border = 1,
+		border_color = "$border.subtle",
+		ui.column {
+			grow = 1,
+			min_w = 0,
+			gap = "$space.1",
+			ui.text {
+				"One-way access",
+				literal = true,
+				text_size = "$font.size.sm",
+				line_height = "$font.line.sm",
+				weight = "$font.weight.medium",
+				color = "$text.primary",
+			},
+			ui.text {
+				"Manage this device without giving it access here.",
+				literal = true,
+				text_size = "$font.size.xs",
+				line_height = "$font.line.sm",
+				color = "$text.secondary",
+				wrap = true,
+			},
+		},
+		ds.Switch {
+			value = value,
+			label = "One-way access",
+			on_change = on_change,
+		},
+	}
+end
+
+local function create_qr_link(one_way: boolean)
 	if pairing_busy:peek() then
 		return
 	end
 	pairing_busy:set(true)
-	peers.create_pairing(600, nil):after(function(bundle: any)
+	peers.create_pairing(600, nil, access_value(one_way)):after(function(bundle: any)
 		ui.batch(function()
 			pairing_busy:set(false)
 			if bundle and bundle.uri then
@@ -142,20 +189,30 @@ local function open_qr_dialog()
 	end)
 end
 
+local function open_qr_dialog()
+	qr_one_way:set(false)
+	create_qr_link(false)
+end
+
 local function connect_peer()
 	local uri = trimmed(connect_uri:peek())
 	if uri == "" or connect_busy:peek() then
 		return
 	end
 	connect_busy:set(true)
-	peers.redeem_pairing(uri):after(function(reply: any)
+	local one_way = connect_one_way:peek()
+	peers.redeem_pairing(uri, access_value(one_way)):after(function(reply: any)
 		ui.batch(function()
 			connect_busy:set(false)
 			connect_uri:set("")
+			connect_one_way:set(false)
 			link_open:set(false)
 		end)
 		local name = if reply and reply.peer and reply.peer.name then tostring(reply.peer.name) else "Remote device"
-		toast.show { title = `Paired with {name}`, body = "Direct connection established.", tone = "success" }
+		local body = if one_way
+			then "One-way access enabled. It cannot access this device."
+			else "Direct connection established."
+		toast.show { title = `Paired with {name}`, body = body, tone = "success" }
 	end, function(err: any)
 		connect_busy:set(false)
 		toast.show { title = "Pairing failed", body = err_message(err), tone = "danger" }
@@ -175,6 +232,7 @@ local function start_lan_pair(n: peers.NearbyPeer)
 				lan_target_name:set(tostring(session.name or n.name))
 				lan_code_input:set("")
 				lan_code_error:set("")
+				lan_one_way:set(false)
 				lan_code_busy:set(false)
 				lan_code_open:set(true)
 			end
@@ -193,7 +251,8 @@ local function submit_lan_code()
 	end
 	lan_code_busy:set(true)
 	lan_code_error:set("")
-	peers.submit_lan_code(sid, digits):after(function(reply: any)
+	local one_way = lan_one_way:peek()
+	peers.submit_lan_code(sid, digits, access_value(one_way)):after(function(reply: any)
 		if reply and reply.outcome == "wrongCode" then
 			local left = tonumber(reply.attemptsRemaining) or 0
 			ui.batch(function()
@@ -214,8 +273,12 @@ local function submit_lan_code()
 			lan_session_id:set("")
 			lan_code_input:set("")
 			lan_code_error:set("")
+			lan_one_way:set(false)
 		end)
-		toast.show { title = `Paired with {name}`, body = "Direct connection established.", tone = "success" }
+		local body = if one_way
+			then "One-way access enabled. It cannot access this device."
+			else "Direct connection established."
+		toast.show { title = `Paired with {name}`, body = body, tone = "success" }
 	end, function(err: any)
 		local msg = err_message(err)
 		ui.batch(function()
@@ -223,6 +286,7 @@ local function submit_lan_code()
 			lan_code_open:set(false)
 			lan_session_id:set("")
 			lan_code_error:set("")
+			lan_one_way:set(false)
 		end)
 		toast.show { title = "Pairing failed", body = msg, tone = "danger" }
 	end)
@@ -494,6 +558,31 @@ local function peer_row(_p: peers.PeerSnapshot, _i: number, p: State<peers.PeerS
 		new_name:set(peer_name(p:peek()))
 		renaming:set(id)
 	end
+	local function one_way(): boolean
+		return p:get().access == "outboundOnly"
+	end
+	local function toggle_access()
+		menu_open:set(false)
+		local next_one_way = p:peek().access ~= "outboundOnly"
+		local name = peer_name(p:peek())
+		peers.set_access(id, access_value(next_one_way)):after(function()
+			if next_one_way then
+				toast.show {
+					title = `{name} set to one-way`,
+					body = "This device can manage it; it cannot access this device.",
+					tone = "neutral",
+				}
+			else
+				toast.show {
+					title = `{name} set to two-way`,
+					body = "Both devices can now access and sync with each other.",
+					tone = "neutral",
+				}
+			end
+		end, function(err: any)
+			toast.show { title = "Could not update access", body = err_message(err), tone = "danger" }
+		end)
+	end
 	local more = ds.IconButton {
 		icon = "more-horizontal",
 		label = function(): string
@@ -512,7 +601,7 @@ local function peer_row(_p: peers.PeerSnapshot, _i: number, p: State<peers.PeerS
 		open = menu_open,
 		anchor = more,
 		placement = { side = "bottom", align = "end", offset = 4 },
-		w = 220,
+		w = 240,
 		Menu.Group {
 			ui.show(
 				synced,
@@ -558,6 +647,28 @@ local function peer_row(_p: peers.PeerSnapshot, _i: number, p: State<peers.PeerS
 					end)
 				end,
 			},
+			ui.show(
+				function(): boolean
+					return not one_way()
+				end,
+				Menu.Row {
+					icon = "shield-check",
+					label = "Switch to one-way",
+					description = "Block inbound access from this device",
+					role = "menuitem",
+					on_click = toggle_access,
+				}
+			),
+			ui.show(
+				one_way,
+				Menu.Row {
+					icon = "lock-keyhole-unlocked",
+					label = "Allow two-way access",
+					description = "Let this device access chats and tools here",
+					role = "menuitem",
+					on_click = toggle_access,
+				}
+			),
 		},
 		Menu.Rule {},
 		Menu.Group {
@@ -585,15 +696,29 @@ local function peer_row(_p: peers.PeerSnapshot, _i: number, p: State<peers.PeerS
 				return describe_peer(p:get(), clock:get())
 			end,
 			lead = rename.lead(icon),
-			badge = ui.presence(function(): string
-				return (p:get().status and p:get().status.state) or "offline"
-			end, function(st: string): Node
-				return ds.Badge {
-					peer_status_label(st),
-					size = "sm",
-					tone = peer_status_tone(st),
-				}
-			end),
+			badge = ui.row {
+				gap = "$space.1",
+				items = "center",
+				shrink = 0,
+				ui.presence(function(): string
+					return (p:get().status and p:get().status.state) or "offline"
+				end, function(st: string): Node
+					return ds.Badge {
+						peer_status_label(st),
+						size = "sm",
+						tone = peer_status_tone(st),
+					}
+				end),
+				ui.show(one_way, function(): Node
+					return ds.Badge {
+						"One-way",
+						icon = "shield-check",
+						size = "sm",
+						tone = "info",
+						tooltip = "This device can manage it; it cannot access this device.",
+					}
+				end),
+			},
 			truncate = true,
 			control = ui.div { ref = trigger, menu },
 		},
@@ -980,6 +1105,7 @@ function M.view(): Node
 								tone = "ghost",
 								on_click = function()
 									connect_uri:set("")
+									connect_one_way:set(false)
 									link_open:set(true)
 								end,
 							},
@@ -1201,6 +1327,7 @@ function M.view(): Node
 					w_full = true,
 					on_commit = submit_lan_code,
 				},
+				one_way_toggle_row(lan_one_way),
 				ui.show(function(): boolean
 					return lan_code_error:get() ~= ""
 				end, function()
@@ -1276,6 +1403,9 @@ function M.view(): Node
 						wrap = true,
 					},
 				},
+				one_way_toggle_row(qr_one_way, function(on: boolean)
+					create_qr_link(on)
+				end),
 			},
 		},
 		-- 6. Connect with a pairing link dialog (remote / Tailscale / CLI fallback)
@@ -1295,13 +1425,18 @@ function M.view(): Node
 				end,
 				on_click = connect_peer,
 			},
-			ds.TextField {
-				value = connect_uri,
-				name = "Pairing URI",
-				placeholder = "zeronium://pair?v=1&...",
-				autofocus = true,
+			ui.column {
 				w_full = true,
-				on_commit = connect_peer,
+				gap = "$space.3",
+				ds.TextField {
+					value = connect_uri,
+					name = "Pairing URI",
+					placeholder = "zeronium://pair?v=1&...",
+					autofocus = true,
+					w_full = true,
+					on_commit = connect_peer,
+				},
+				one_way_toggle_row(connect_one_way),
 			},
 		},
 	}

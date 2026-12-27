@@ -12,10 +12,17 @@ pub fn run_engine_command(command: EngineCommand) -> anyhow::Result<()> {
                 engine.run().await
             })
         }
-        EngineCommand::Pair { ttl_secs, label, json } => {
+        EngineCommand::Pair { ttl_secs, label, one_way, json } => {
             let runtime = tokio::runtime::Runtime::new()?;
             let config = engine_config_from_env();
-            runtime.block_on(peer_cli::pair(ttl_secs, label, json, config.ipc_port, &config.data_dir))
+            runtime.block_on(peer_cli::pair(
+                ttl_secs,
+                label,
+                one_way,
+                json,
+                config.ipc_port,
+                &config.data_dir,
+            ))
         }
         EngineCommand::Peer(command) => {
             let runtime = tokio::runtime::Runtime::new()?;

@@ -137,6 +137,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             .filter(|n| *n > 0.0)
             .map(|n| n as u64);
         let label = args.field("label").map(text).filter(|s| !s.is_empty());
+        let access = args.field("access").map(text).filter(|s| !s.is_empty());
         async move {
             let mut params = serde_json::Map::new();
             if let Some(ttl) = ttl {
@@ -144,6 +145,9 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             }
             if let Some(label) = label {
                 params.insert("label".into(), json!(label));
+            }
+            if let Some(access) = access {
+                params.insert("access".into(), json!(access));
             }
             let mut reply = call("CreatePairing", Json::Object(params)).await?;
             if let Some(uri) = reply.get("uri").and_then(Json::as_str).map(str::to_owned)
@@ -163,11 +167,16 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         } else {
             args.field("uri").map(text).unwrap_or_default().trim().to_string()
         };
+        let access = args.field("access").map(text).filter(|s| !s.is_empty());
         async move {
             if uri.is_empty() {
                 return Err("Pairing URI is required".into());
             }
-            let reply = call("RedeemPairing", json!({ "uri": uri })).await?;
+            let mut params = json!({ "uri": uri });
+            if let Some(access) = access {
+                params["access"] = json!(access);
+            }
+            let reply = call("RedeemPairing", params).await?;
             Ok(json_to_value(&reply))
         }
     });
@@ -257,6 +266,22 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         }
     });
 
+    host.async_action("peers.set_access", move |args| {
+        let device_id = args.field("device_id").map(text).unwrap_or_default();
+        let access = args.field("access").map(text).unwrap_or_default();
+        async move {
+            if device_id.is_empty() || access.trim().is_empty() {
+                return Err("Device ID and access mode are required".into());
+            }
+            let reply = call(
+                "SetPeerAccess",
+                json!({ "deviceId": device_id, "access": access.trim() }),
+            )
+            .await?;
+            Ok(json_to_value(&reply))
+        }
+    });
+
     host.async_action("peers.reset_routes", move |args| {
         let direct = text(&args);
         let device_id = if !direct.trim().is_empty() {
@@ -285,11 +310,16 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         } else {
             args.field("device_id").map(text).unwrap_or_default()
         };
+        let access = args.field("access").map(text).filter(|s| !s.is_empty());
         async move {
             if device_id.is_empty() {
                 return Err("Device ID is required".into());
             }
-            let reply = call("StartLanPairing", json!({ "deviceId": device_id })).await?;
+            let mut params = json!({ "deviceId": device_id });
+            if let Some(access) = access {
+                params["access"] = json!(access);
+            }
+            let reply = call("StartLanPairing", params).await?;
             Ok(json_to_value(&reply))
         }
     });
@@ -297,15 +327,16 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     host.async_action("peers.submit_lan_code", move |args| {
         let session_id = args.field("session_id").map(text).unwrap_or_default();
         let code = args.field("code").map(text).unwrap_or_default();
+        let access = args.field("access").map(text).filter(|s| !s.is_empty());
         async move {
             if session_id.is_empty() || code.trim().is_empty() {
                 return Err("Session ID and 6-digit code are required".into());
             }
-            let reply = call(
-                "SubmitLanPairingCode",
-                json!({ "sessionId": session_id, "code": code.trim() }),
-            )
-            .await?;
+            let mut params = json!({ "sessionId": session_id, "code": code.trim() });
+            if let Some(access) = access {
+                params["access"] = json!(access);
+            }
+            let reply = call("SubmitLanPairingCode", params).await?;
             Ok(json_to_value(&reply))
         }
     });

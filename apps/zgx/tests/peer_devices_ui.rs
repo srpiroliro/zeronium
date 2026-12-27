@@ -282,6 +282,16 @@ fn settings_devices_lan_pairing_routes_menu_and_clean_ui() {
         }
         {
             let log = Rc::clone(&calls_ref);
+            let shared = peers_shared.clone();
+            host.async_action("peers.set_access", move |arg| {
+                let raw = arg.to_json();
+                log.borrow_mut().push(("peers.set_access".into(), raw));
+                shared.set(Value::from_json(&paired_online_json(false, false)).unwrap());
+                async { Ok(Value::from_json(r#"{"ok":true}"#).unwrap()) }
+            });
+        }
+        {
+            let log = Rc::clone(&calls_ref);
             host.async_action("peers.retry", move |arg| {
                 log.borrow_mut().push(("peers.retry".into(), arg.to_json()));
                 async { Ok(Value::from_json(r#"{"ok":true}"#).unwrap()) }
@@ -343,8 +353,16 @@ fn settings_devices_lan_pairing_routes_menu_and_clean_ui() {
     app.click(r#"role:button "Show QR & Link""#);
     app.frames(30);
     assert_eq!(app.error(), None, "Show QR & Link dialog errored");
-    let tree = app.tree();
+    let qr_dialog = app.find(r#"role:dialog"#);
+    let (qr_lines, qr_hidden) = zgx_script::driver::tree_lines(
+        &app.ui,
+        &app.handle,
+        qr_dialog,
+        &zgx_script::driver::TreeOptions { budget: 100_000, ..Default::default() },
+    );
+    let tree = zgx_script::driver::tree_lines_text(&qr_lines, qr_hidden);
     assert!(tree.contains("Pairing QR code"), "missing QR SVG in modal:\n{tree}");
+    assert!(tree.contains("One-way access"), "missing One-way access toggle in modal:\n{tree}");
     assert!(tree.contains("Copy Link"), "missing Copy Link action:\n{tree}");
     app.click(r#"role:button "Done""#);
     app.frames(20);
@@ -359,8 +377,16 @@ fn settings_devices_lan_pairing_routes_menu_and_clean_ui() {
     app.frames(10);
     app.click(r#"role:dialog >> role:button "Pair""#);
     app.frames(25);
-    let tree = app.tree();
+    let lan_dialog = app.find(r#"role:dialog"#);
+    let (lan_lines, lan_hidden) = zgx_script::driver::tree_lines(
+        &app.ui,
+        &app.handle,
+        lan_dialog,
+        &zgx_script::driver::TreeOptions { budget: 100_000, ..Default::default() },
+    );
+    let tree = zgx_script::driver::tree_lines_text(&lan_lines, lan_hidden);
     assert!(tree.contains("Incorrect code"), "missing inline wrong-code message:\n{tree}");
+    assert!(tree.contains("One-way access"), "missing One-way access toggle in LAN dialog:\n{tree}");
     app.type_text(r#"role:textbox "6-digit pairing code""#, "482 917");
     app.frames(10);
     app.click(r#"role:dialog >> role:button "Pair""#);
@@ -381,6 +407,7 @@ fn settings_devices_lan_pairing_routes_menu_and_clean_ui() {
     app.frames(20);
     let tree = app.tree();
     assert!(tree.contains("Retry"), "three-dot menu missing Retry:\n{tree}");
+    assert!(tree.contains("Switch to one-way"), "three-dot menu missing Switch to one-way:\n{tree}");
     assert!(tree.contains("Routes…"), "three-dot menu missing Routes…:\n{tree}");
     assert!(tree.contains("Unpair"), "three-dot menu missing Unpair:\n{tree}");
 
@@ -443,12 +470,30 @@ fn settings_devices_lan_pairing_routes_menu_and_clean_ui() {
         calls.borrow()
     );
 
+    // 5b. Three-dot menu -> Switch to one-way.
+    app.click(r#"role:button "More actions for Linux-Workstation""#);
+    app.frames(20);
+    app.click(r#"role:menuitem "Switch to one-way""#);
+    app.frames(25);
+    assert!(
+        calls.borrow().iter().any(|(n, a)| n == "peers.set_access" && a.contains("outboundOnly")),
+        "expected peers.set_access(outboundOnly) call: {:?}",
+        calls.borrow()
+    );
+
     // 6. Three-dot menu -> red Unpair -> Confirmation dialog -> Confirm Unpair.
     app.click(r#"role:button "More actions for Linux-Workstation""#);
     app.frames(20);
     app.click(r#"role:menuitem "Unpair""#);
     app.frames(25);
-    let tree = app.tree();
+    let unpair_dialog = app.find(r#"role:dialog"#);
+    let (unpair_lines, unpair_hidden) = zgx_script::driver::tree_lines(
+        &app.ui,
+        &app.handle,
+        unpair_dialog,
+        &zgx_script::driver::TreeOptions { budget: 100_000, ..Default::default() },
+    );
+    let tree = zgx_script::driver::tree_lines_text(&unpair_lines, unpair_hidden);
     assert!(tree.contains("Unpair Linux-Workstation?"), "Unpair confirmation dialog missing:\n{tree}");
     app.click(r#"role:dialog >> role:button "Unpair""#);
     app.frames(30);

@@ -101,6 +101,27 @@ local PAIRED_PEERS: { peers.PeerSnapshot } = {
 		},
 	},
 	{
+		deviceId = "dev-worker",
+		name = "work-1",
+		platform = "linux",
+		fingerprint = "AA11-BB22-CC33-DD44",
+		routes = {
+			{ id = "192.168.122.10:27655", kind = "lanIp", addr = "192.168.122.10", port = 27655, learned = false, lastRttMs = 2 },
+		},
+		pairedAtMs = 1700000000000,
+		lastSeenMs = 1700000005000,
+		enabled = true,
+		access = "outboundOnly",
+		status = {
+			state = "online",
+			routeId = "192.168.122.10:27655",
+			routeKind = "lanIp",
+			transport = "quic",
+			addr = "192.168.122.10:27655",
+			rttMs = 2,
+		},
+	},
+	{
 		deviceId = "dev-phone",
 		name = "iPhone",
 		platform = "ios",
@@ -153,6 +174,7 @@ local EXTRA_DEVICE: sessions.Device = {
 local PAIRED_DEVICES: { sessions.Device } = {
 	{ id = "dev-studio", name = "empire", platform = "linux", here = false, online = true, version = "0.3.29" },
 	{ id = "dev-build", name = "build-box", platform = "linux", here = false, online = false, version = "0.3.29" },
+	{ id = "dev-worker", name = "work-1", platform = "linux", here = false, online = true, version = "0.3.29" },
 }
 
 local calls = ui.state("devices_fixture_calls", {} :: { string })
@@ -193,18 +215,21 @@ do
 	p.scan_nearby = function()
 		return ok_promise({ ok = true })
 	end
-	p.create_pairing = function()
+	p.create_pairing = function(_ttl: number?, _label: string?, access: string?)
+		log(`peers.create_pairing:{access or "full"}`)
 		return ok_promise({
 			uri = SAMPLE_PAIRING_URI,
 			qrSvg = SAMPLE_QR_SVG,
 			expiresAtMs = 1800000000000,
 		})
 	end
-	p.redeem_pairing = function()
+	p.redeem_pairing = function(_uri: string, access: string?)
+		log(`peers.redeem_pairing:{access or "full"}`)
 		set_peers(PAIRED_PEERS, NEARBY_PEERS, {})
-		return ok_promise({ peer = { deviceId = "dev-studio", name = "empire" } })
+		return ok_promise({ peer = { deviceId = "dev-studio", name = "empire", access = access or "full" } })
 	end
-	p.start_lan_pairing = function(device_id: string)
+	p.start_lan_pairing = function(device_id: string, access: string?)
+		log(`peers.start_lan_pairing:{device_id}:{access or "full"}`)
 		return ok_promise({
 			sessionId = "out-sess-1",
 			deviceId = device_id,
@@ -215,9 +240,10 @@ do
 			status = "waitingForCode",
 		})
 	end
-	p.submit_lan_code = function()
+	p.submit_lan_code = function(_sid: string, _code: string, access: string?)
+		log(`peers.submit_lan_code:{access or "full"}`)
 		set_peers(PAIRED_PEERS, {}, {})
-		return ok_promise({ outcome = "paired", peer = { deviceId = "dev-mini", name = "Mac-Mini-LAN" } })
+		return ok_promise({ outcome = "paired", peer = { deviceId = "dev-mini", name = "Mac-Mini-LAN", access = access or "full" } })
 	end
 	p.cancel_lan_pairing = function()
 		return ok_promise({ cancelled = true })
@@ -240,6 +266,21 @@ do
 		return ok_promise({ ok = true })
 	end
 	p.retry = function()
+		return ok_promise({ ok = true })
+	end
+	p.set_access = function(device_id: string, access: string)
+		log(`peers.set_access:{device_id}:{access}`)
+		local shared = table.clone(peers.shared:peek() :: any)
+		local list = {}
+		for _, peer in shared.list or {} do
+			local copy = table.clone(peer)
+			if copy.deviceId == device_id then
+				copy.access = access
+			end
+			table.insert(list, copy)
+		end
+		shared.list = list
+		peers.shared:set(shared)
 		return ok_promise({ ok = true })
 	end
 	p.rename = function(device_id: string, name: string?)
@@ -305,7 +346,7 @@ ui.command {
 	id = "state_paired",
 	title = "Paired online and reconnecting computers, a paired phone, and a nearby LAN peer",
 	run = function()
-		set_sessions({ LOCAL_DEVICE, PAIRED_DEVICES[1], PAIRED_DEVICES[2] })
+		set_sessions({ LOCAL_DEVICE, PAIRED_DEVICES[1], PAIRED_DEVICES[2], PAIRED_DEVICES[3] })
 		set_peers(PAIRED_PEERS, NEARBY_PEERS, {})
 	end,
 }
