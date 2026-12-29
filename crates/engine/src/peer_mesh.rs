@@ -9,7 +9,7 @@
 //! - `StreamKind::Preview`  -> direct companion HTTP/WS preview tunnels (`PreviewService`)
 //! - `StreamKind::Blob`     -> direct large tool-output sidecar fetches (`DocHost`)
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -151,6 +151,10 @@ struct PeerMeshInner {
     doc_streams: Mutex<HashMap<(String, String), ActiveDocStream>>,
     doc_supervisors: Mutex<HashMap<String, DocSupervisor>>,
     doc_phases: Mutex<HashMap<(String, String), DocSyncPhase>>,
+    /// (peer, chat) pairs whose local doc can't take that peer's updates (its shallow history
+    /// lacks what they depend on). Their next stream announces an empty version, which makes
+    /// the peer send a whole snapshot to rebase onto.
+    doc_needs_snapshot: Mutex<HashSet<(String, String)>>,
     prewarm_wake: Arc<Notify>,
     prewarm_sem: Arc<Semaphore>,
     prewarm_watermarks: Mutex<HashMap<String, Option<i64>>>,
@@ -219,6 +223,7 @@ impl PeerMesh {
                 doc_streams: Mutex::new(HashMap::new()),
                 doc_supervisors: Mutex::new(HashMap::new()),
                 doc_phases: Mutex::new(HashMap::new()),
+                doc_needs_snapshot: Mutex::new(HashSet::new()),
                 prewarm_wake: Arc::new(Notify::new()),
                 prewarm_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_PREWARM)),
                 prewarm_watermarks: Mutex::new(HashMap::new()),
@@ -445,6 +450,32 @@ impl PeerMesh {
         }
     }
 
+    /// The version this side opens a doc stream with: its own, or an empty one when it needs
+    /// the peer's whole snapshot.
+    fn doc_announce_vv(
+        &self,
+        peer_id: &str,
+        chat_id: &str,
+        handle: &crate::doc_host::ChatDocHandle,
+    ) -> loro::VersionVector {
+        let key = (peer_id.to_owned(), chat_id.to_owned());
+        if lock(&self.inner.doc_needs_snapshot).contains(&key) {
+            loro::VersionVector::default()
+        } else {
+            handle.doc().doc().oplog_vv()
+        }
+    }
+
+    fn set_doc_needs_snapshot(&self, peer_id: &str, chat_id: &str, needs: bool) {
+        let key = (peer_id.to_owned(), chat_id.to_owned());
+        let mut set = lock(&self.inner.doc_needs_snapshot);
+        if needs {
+            set.insert(key);
+        } else {
+            set.remove(&key);
+        }
+    }
+
     fn clear_doc_phase_if_no_stream(&self, peer_id: &str, chat_id: &str) {
         if self.has_live_doc_stream(peer_id, chat_id) {
             return;
@@ -562,12 +593,14 @@ impl PeerMesh {
 
             // Open local handle and encode our initial VV before opening the stream so the
             // stream header and DOC_FRAME_VV travel together in the very first packet.
-            let doc_host_pre = self.inner.doc_host.clone();
+            let mesh_pre = self.clone();
+            let peer_pre = peer_id.clone();
             let chat_pre = chat_id.clone();
             let preopened = match tokio::task::spawn_blocking(move || {
-                let handle = doc_host_pre.open_for_peer_sync(&chat_pre)?;
-                let vv_bytes = handle.doc().doc().oplog_vv().encode();
-                Ok::<_, crate::EngineError>((handle, encode_doc_vv_frame(&vv_bytes)))
+                let handle = mesh_pre.inner.doc_host.open_for_peer_sync(&chat_pre)?;
+                let announced = mesh_pre.doc_announce_vv(&peer_pre, &chat_pre, &handle);
+                let frame = encode_doc_vv_frame(&announced.encode());
+                Ok::<_, crate::EngineError>(((handle, announced), frame))
             })
             .await
             {
@@ -1319,18 +1352,20 @@ async fn run_doc_sync_stream(
     replaced_by_inbound: Arc<AtomicBool>,
     last_activity_ms: Arc<AtomicI64>,
     min_push_gap: Option<Duration>,
-    preopened: Option<Arc<crate::doc_host::ChatDocHandle>>,
+    preopened: Option<(Arc<crate::doc_host::ChatDocHandle>, loro::VersionVector)>,
 ) -> DocStreamOutcome {
     let (mut rx, mut tx) = tokio::io::split(stream);
-    let handle = match preopened {
-        Some(h) => h,
+    let (handle, announced) = match preopened {
+        Some(pair) => pair,
         None => {
-            let doc_host_open = doc_host.clone();
+            let mesh_open = mesh.clone();
+            let peer_open = peer_id.clone();
             let chat_open = chat_id.clone();
             let (h, vv_frame) = match tokio::task::spawn_blocking(move || {
-                let h = doc_host_open.open_for_peer_sync(&chat_open)?;
-                let vv_bytes = h.doc().doc().oplog_vv().encode();
-                Ok::<_, crate::EngineError>((h, encode_doc_vv_frame(&vv_bytes)))
+                let h = mesh_open.inner.doc_host.open_for_peer_sync(&chat_open)?;
+                let announced = mesh_open.doc_announce_vv(&peer_open, &chat_open, &h);
+                let frame = encode_doc_vv_frame(&announced.encode());
+                Ok::<_, crate::EngineError>(((h, announced), frame))
             })
             .await
             {
@@ -1357,6 +1392,12 @@ async fn run_doc_sync_stream(
     let mut peer_vv: Option<loro::VersionVector> = None;
     let mut settled = false;
     let is_remote_viewer = !doc_host.is_host(&chat_id);
+    // A viewer that learns the host is ahead of what it announced waits for the host's
+    // catch-up before sending its own ops. That catch-up may be a snapshot this side has to
+    // rebase onto, and a rebase drops this side's old ops: any already sent would be stranded
+    // on the host, where they depend on history this side no longer has. Only viewers wait,
+    // so the two ends never wait on each other.
+    let mut catch_up_pending = false;
     // Toward phones, local changes (an agent streaming tokens) go out at most once per
     // `min_push_gap`: the first change after a quiet spell is sent at once, the rest of a
     // burst rides along in one merged update when the gap ends. Replies to the phone's own
@@ -1451,7 +1492,11 @@ async fn run_doc_sync_stream(
                                         handshake_done.store(true, Ordering::Release);
                                         match peer_vv.as_mut() {
                                             Some(existing) => existing.merge(&vv),
-                                            None => peer_vv = Some(vv),
+                                            None => {
+                                                catch_up_pending =
+                                                    is_remote_viewer && !announced.includes_vv(&vv);
+                                                peer_vv = Some(vv);
+                                            }
                                         }
                                         let doc_check = handle.doc();
                                         let local_vv = tokio::task::spawn_blocking(move || doc_check.doc().oplog_vv())
@@ -1464,6 +1509,9 @@ async fn run_doc_sync_stream(
                                             mesh.set_doc_phase(&peer_id, &chat_id, DocSyncPhase::Synced);
                                         } else if !settled {
                                             mesh.set_doc_phase(&peer_id, &chat_id, DocSyncPhase::Connecting);
+                                        }
+                                        if catch_up_pending {
+                                            continue;
                                         }
                                         match push_if_ahead(&handle, &mut peer_vv, &mut tx, allow_deflate()).await {
                                             Ok(true) => {
@@ -1490,18 +1538,22 @@ async fn run_doc_sync_stream(
                                 let doc_host_swap = doc_host.clone();
                                 let chat_swap = chat_id.clone();
                                 let peer_log = peer_id.clone();
+                                // Errors carry whether the local doc's shallow history is what
+                                // refused the delta, which only a fresh snapshot can fix.
                                 let apply_res = tokio::task::spawn_blocking(move || {
                                     let (vv_bytes, delta_bytes) = decode_doc_delta_frame(&bytes)
-                                        .map_err(|e| format!("invalid delta frame: {e}"))?;
+                                        .map_err(|e| (format!("invalid delta frame: {e}"), false))?;
                                     let sender_vv = loro::VersionVector::decode(vv_bytes)
-                                        .map_err(|e| format!("invalid delta VV: {e:?}"))?;
+                                        .map_err(|e| (format!("invalid delta VV: {e:?}"), false))?;
                                     let mut rebased_doc = false;
                                     if !delta_bytes.is_empty() {
                                         let doc = handle_apply.doc();
-                                        match doc
-                                            .import_peer_bytes(&delta_bytes)
-                                            .map_err(|e| format!("loro import failed: {e:?}"))?
-                                        {
+                                        match doc.import_peer_bytes(&delta_bytes).map_err(|e| {
+                                            (
+                                                format!("loro import failed: {e:?}"),
+                                                zeronium_doc::is_stale_shallow_base(&e),
+                                            )
+                                        })? {
                                             zeronium_doc::ImportPeerOutcome::Applied(_) => {
                                                 handle_apply.touch_access();
                                                 // Publish synchronously before DocSyncPhase flips to Synced
@@ -1511,7 +1563,7 @@ async fn run_doc_sync_stream(
                                             zeronium_doc::ImportPeerOutcome::Rebased(rebased) => {
                                                 doc_host_swap
                                                     .replace_rebased_doc(&chat_swap, rebased)
-                                                    .map_err(|e| format!("rebased doc swap failed: {e}"))?;
+                                                    .map_err(|e| (format!("rebased doc swap failed: {e}"), false))?;
                                                 handle_apply.touch_access();
                                                 rebased_doc = true;
                                             }
@@ -1519,13 +1571,19 @@ async fn run_doc_sync_stream(
                                     }
                                     let local_vv = handle_apply.doc().doc().oplog_vv();
                                     let local_vv_bytes = local_vv.encode();
-                                    Ok::<_, String>((sender_vv, local_vv, local_vv_bytes, rebased_doc))
+                                    Ok::<_, (String, bool)>((sender_vv, local_vv, local_vv_bytes, rebased_doc))
                                 })
                                 .await;
                                 let (sender_vv, local_vv, local_vv_bytes, rebased_doc) = match apply_res {
                                     Ok(Ok(tuple)) => tuple,
-                                    Ok(Err(err)) => {
-                                        tracing::warn!(peer = %peer_log, chat = %chat_id, error = %err, "doc sync: delta apply failed");
+                                    Ok(Err((err, stale_base))) => {
+                                        if stale_base && is_remote_viewer {
+                                            tracing::warn!(peer = %peer_log, chat = %chat_id, error = %err,
+                                                "doc sync: local history can't take the host's updates; asking for a fresh snapshot");
+                                            mesh.set_doc_needs_snapshot(&peer_log, &chat_id, true);
+                                        } else {
+                                            tracing::warn!(peer = %peer_log, chat = %chat_id, error = %err, "doc sync: delta apply failed");
+                                        }
                                         outcome = DocStreamOutcome::Ended { settled };
                                         break;
                                     }
@@ -1537,6 +1595,10 @@ async fn run_doc_sync_stream(
                                 };
                                 if rebased_doc {
                                     let _ = *changes.borrow_and_update();
+                                }
+                                catch_up_pending = false;
+                                if announced.is_empty() {
+                                    mesh.set_doc_needs_snapshot(&peer_id, &chat_id, false);
                                 }
                                 // Only advance peer_vv AFTER import succeeds so failed deltas
                                 // are never falsely marked applied.
@@ -1597,6 +1659,10 @@ async fn run_doc_sync_stream(
                 }
                 let _ = *changes.borrow_and_update();
                 last_activity_ms.store(now_ms(), Ordering::Relaxed);
+                if catch_up_pending {
+                    // Goes out right after the host's catch-up lands.
+                    continue;
+                }
                 let now = tokio::time::Instant::now();
                 if let (Some(gap), Some(at)) = (min_push_gap, last_push)
                     && now < at + gap
@@ -1616,7 +1682,7 @@ async fn run_doc_sync_stream(
                     }
                 }
             }
-            _ = sleep_until_or_never(deferred_push), if deferred_push.is_some() => {
+            _ = sleep_until_or_never(deferred_push), if deferred_push.is_some() && !catch_up_pending => {
                 deferred_push = None;
                 match push_if_ahead(&handle, &mut peer_vv, &mut tx, allow_deflate()).await {
                     Ok(true) => {
