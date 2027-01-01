@@ -1907,6 +1907,314 @@ async fn e2e_shallow_compacted_remote_chat_loads_and_keeps_watch_stream_alive() 
     rt_b.shutdown().await;
 }
 
+fn count_message_ids(doc: &zeronium_doc::SessionDoc, id: &str) -> usize {
+    let messages = doc.doc().get_list("messages");
+    (0..messages.len())
+        .filter(|&i| {
+            let Some(loro::ValueOrContainer::Container(loro::Container::Map(map))) =
+                messages.get(i)
+            else {
+                return false;
+            };
+            matches!(
+                map.get("id"),
+                Some(loro::ValueOrContainer::Value(loro::LoroValue::String(s))) if s.as_str() == id
+            )
+        })
+        .count()
+}
+
+/// 9b. A viewer stranded by an earlier rebase heals on its own. Its doc is shallow at the
+///     host's seed, while the host also holds ops that hang off history from before that seed
+///     (the viewer wrote them into an empty placeholder and pushed them before its first
+///     snapshot made it rebase). Every update from the host then fails with Loro's
+///     ImportUpdatesThatDependsOnOutdatedVersion. The viewer must ask for a fresh snapshot,
+///     rebase onto it, and deliver its own unsent message to the host exactly once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_viewer_stranded_by_rebase_resyncs_from_fresh_host_snapshot() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let work_b = tempfile::tempdir().unwrap();
+
+    let (rt_a, rpc_a) = start_peer_engine(dir_a.path(), "Viewer-A", 0, false, "A").await;
+    let (rt_b, rpc_b) = start_peer_engine(dir_b.path(), "Host-B", 0, false, "HOST-B").await;
+    let (_id_a, id_b) = pair_engines(&rpc_a, &rpc_b).await;
+
+    let space_id = "space-stranded-e2e";
+    rpc_b
+        .call(
+            methods::MUTATE,
+            json!({
+                "op": "createSpace",
+                "spaceId": space_id,
+                "deviceId": id_b,
+                "path": work_b.path().to_string_lossy(),
+                "name": "Stranded Workspace",
+                "gitDetected": false,
+            }),
+        )
+        .await
+        .expect("createSpace on B");
+    let chat_id = "chat-stranded-e2e";
+
+    // Host B: the seed, then ops from a viewer placeholder that started from nothing
+    // (empty deps), then the host's own reply on top.
+    let host = zeronium_doc::SessionDoc::init(chat_id).expect("init host doc");
+    let seed = host.export_compacted_snapshot().expect("export seed");
+    let stray = zeronium_doc::SessionDoc::from_doc(loro::LoroDoc::new());
+    stray.doc().set_peer_id(3003).unwrap();
+    stray
+        .push_message(&make_text_entry(
+            "m-stray",
+            zeronium_doc::MessageRole::User,
+            "stray op from the empty placeholder",
+            1_700_000_000_001,
+        ))
+        .unwrap();
+    host.import(&stray.export(loro::ExportMode::all_updates()).unwrap())
+        .expect("host imports stray ops");
+    host.push_message(&make_text_entry(
+        "m-host-reply",
+        zeronium_doc::MessageRole::Assistant,
+        "host reply after the stranded ops",
+        1_700_000_000_002,
+    ))
+    .unwrap();
+    host.commit();
+
+    // Viewer A: shallow at the seed, plus a message of its own the host has never seen.
+    let viewer = zeronium_doc::SessionDoc::from_doc(loro::LoroDoc::new());
+    viewer.import(&seed).expect("viewer imports seed");
+    assert!(viewer.doc().is_shallow(), "viewer doc must be shallow");
+    viewer.doc().set_peer_id(4004).unwrap();
+    viewer
+        .push_message(&make_text_entry(
+            "m-viewer-local",
+            zeronium_doc::MessageRole::User,
+            "viewer-only message",
+            1_700_000_000_003,
+        ))
+        .unwrap();
+    viewer.commit();
+
+    // The stuck state itself: the host's updates can never land on this viewer.
+    let probe = zeronium_doc::SessionDoc::from_doc(loro::LoroDoc::new());
+    probe.import(&viewer.export_snapshot().unwrap()).unwrap();
+    let updates = host
+        .export_for_peer(&probe.doc().oplog_vv())
+        .expect("host exports updates");
+    assert!(
+        probe.import_peer_bytes(&updates).is_err(),
+        "fixture must reproduce ImportUpdatesThatDependsOnOutdatedVersion"
+    );
+
+    rt_b.core()
+        .doc_host
+        .store()
+        .save_snapshot(chat_id, &host.export_snapshot().unwrap())
+        .expect("save host doc on B");
+    rt_a.core()
+        .doc_host
+        .store()
+        .save_snapshot(chat_id, &viewer.export_snapshot().unwrap())
+        .expect("save stranded viewer doc on A");
+
+    rpc_b
+        .call(
+            methods::MUTATE,
+            json!({
+                "op": "createChat",
+                "chatId": chat_id,
+                "spaceId": space_id,
+                "config": { "harness": "mock", "sandbox": "workspace-write" },
+            }),
+        )
+        .await
+        .expect("createChat on B");
+    wait_for("Viewer A sees the chat row", || async {
+        rt_a.core().workspace.chat(chat_id).ok().flatten().is_some()
+    })
+    .await;
+
+    let mut sub = rpc_a
+        .subscribe(methods::WATCH_DOC_MESSAGES, json!({ "chatId": chat_id }))
+        .await
+        .expect("WatchDocMessages on A");
+    let frames = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let frames_bg = frames.clone();
+    let reader = tokio::spawn(async move {
+        while let Some(frame) = sub.recv().await {
+            frames_bg.lock().unwrap().push(frame.to_string());
+        }
+    });
+
+    wait_for("Viewer A heals and shows the host's transcript", || async {
+        frames.lock().unwrap().iter().any(|f| {
+            f.contains("host reply after the stranded ops")
+                && f.contains("stray op from the empty placeholder")
+                && f.contains("viewer-only message")
+        })
+    })
+    .await;
+    wait_for("Viewer A reports ChatSyncState::Synced", || async {
+        rt_a.core().doc_host.chat_sync_state(chat_id) == zeronium_proto::ChatSyncState::Synced
+    })
+    .await;
+    let host_handle = rt_b.core().doc_host.open(chat_id).expect("open chat on B");
+    wait_for("Host B receives the viewer's own message", || async {
+        count_message_ids(&host_handle.doc_ref(), "m-viewer-local") > 0
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        count_message_ids(&host_handle.doc_ref(), "m-viewer-local"),
+        1,
+        "the viewer's message must reach the host exactly once"
+    );
+
+    // Live updates keep flowing after the heal.
+    host_handle
+        .doc_ref()
+        .push_message(&make_text_entry(
+            "m-host-after-heal",
+            zeronium_doc::MessageRole::Assistant,
+            "live message after the heal",
+            1_700_000_000_004,
+        ))
+        .unwrap();
+    wait_for("Viewer A receives a live message after healing", || async {
+        frames
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|f| f.contains("live message after the heal"))
+    })
+    .await;
+
+    reader.abort();
+    rt_a.shutdown().await;
+    rt_b.shutdown().await;
+}
+
+/// 9c. The flow that strands a viewer: create a chat on a remote host, open it (doc sync starts
+///     from an empty doc) and send the first message at once. Whatever order the frames take,
+///     the viewer must end up able to take the host's updates, and the host must hold the
+///     command once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn e2e_first_message_into_new_remote_chat_never_strands_the_viewer() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let work_b = tempfile::tempdir().unwrap();
+
+    let (rt_a, rpc_a) = start_peer_engine(dir_a.path(), "Viewer-A", 0, false, "A").await;
+    let (rt_b, rpc_b) = start_peer_engine(dir_b.path(), "Host-B", 0, false, "HOST-B").await;
+    let (_id_a, id_b) = pair_engines(&rpc_a, &rpc_b).await;
+
+    let space_id = "space-first-message";
+    rpc_b
+        .call(
+            methods::MUTATE,
+            json!({
+                "op": "createSpace",
+                "spaceId": space_id,
+                "deviceId": id_b,
+                "path": work_b.path().to_string_lossy(),
+                "name": "First Message Workspace",
+                "gitDetected": false,
+            }),
+        )
+        .await
+        .expect("createSpace on B");
+    wait_for("Space synced to A", || async {
+        rt_a.core().workspace.space(space_id).ok().flatten().is_some()
+    })
+    .await;
+
+    for round in 0..4 {
+        let chat_id = format!("chat-first-message-{round}");
+        rpc_a
+            .call(
+                methods::MUTATE,
+                json!({
+                    "op": "createChat",
+                    "chatId": chat_id,
+                    "spaceId": space_id,
+                    "config": { "harness": "mock", "sandbox": "workspace-write" },
+                }),
+            )
+            .await
+            .expect("createChat on A");
+        let mut sub = rpc_a
+            .subscribe(methods::WATCH_DOC_MESSAGES, json!({ "chatId": chat_id }))
+            .await
+            .expect("WatchDocMessages on A");
+        let reader = tokio::spawn(async move { while sub.recv().await.is_some() {} });
+        let message_id = format!("msg-first-{round}");
+        let run = SessionCommandPayload::Run {
+            message_id: message_id.clone(),
+            request: make_run_request("first message", work_b.path(), Vec::new()),
+        };
+        let queued = rpc_a
+            .call(
+                methods::QUEUE_COMMAND,
+                json!({ "chatId": chat_id, "command": run }),
+            )
+            .await
+            .expect("QueueCommand on A");
+        let command_id = queued
+            .get("id")
+            .or_else(|| queued.get("commandId"))
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+
+        wait_for("Host reply synced back to A", || async {
+            let Ok(handle) = rt_a.core().doc_host.open(&chat_id) else {
+                return false;
+            };
+            handle
+                .doc_ref()
+                .read_entries_shared()
+                .unwrap_or_default()
+                .iter()
+                .any(|e| {
+                    e.role == zeronium_doc::MessageRole::Assistant
+                        && e.parts.iter().any(|p| matches!(
+                            p,
+                            zeronium_doc::MessagePart::Text { text, .. } if text.contains("HOST-B: direct-p2p-ok")
+                        ))
+                })
+        })
+        .await;
+        wait_for("Viewer A reports ChatSyncState::Synced", || async {
+            rt_a.core().doc_host.chat_sync_state(&chat_id) == zeronium_proto::ChatSyncState::Synced
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        let a_doc = rt_a.core().doc_host.open(&chat_id).unwrap().doc_ref();
+        let b_doc = rt_b.core().doc_host.open(&chat_id).unwrap().doc_ref();
+        let probe = zeronium_doc::SessionDoc::from_doc(loro::LoroDoc::new());
+        probe.import(&a_doc.export_snapshot().unwrap()).unwrap();
+        let updates = b_doc
+            .export(loro::ExportMode::updates(&probe.doc().oplog_vv()))
+            .unwrap();
+        assert!(
+            probe.import(&updates).is_ok(),
+            "round {round}: the viewer can no longer take the host's updates"
+        );
+        let commands = b_doc.read_commands().unwrap();
+        let copies = match &command_id {
+            Some(id) => commands.iter().filter(|c| &c.id == id).count(),
+            None => commands.len(),
+        };
+        assert_eq!(copies, 1, "round {round}: the host holds the first command {copies} times");
+        reader.abort();
+    }
+
+    rt_a.shutdown().await;
+    rt_b.shutdown().await;
+}
+
 /// 10. Simultaneous dual-open of the same chat doc from both peers converges cleanly without
 ///     self-cancelling both streams.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -6,7 +6,7 @@
 //! - `StreamKind::Doc`      -> bidirectional Loro `SessionDoc` VV delta sync
 //! - `StreamKind::Terminal` -> `zeronium_term_link::remote::Direct` over direct QUIC/TLS
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -169,6 +169,10 @@ pub(crate) struct ClientPeerMesh {
     doc_supervisors: Mutex<HashMap<String, DocSupervisor>>,
     doc_retry_at: Mutex<HashMap<String, i64>>,
     registered_docs: Mutex<HashMap<String, RegisteredDoc>>,
+    /// (peer, chat) pairs whose local doc can't take that peer's updates (its shallow history
+    /// lacks what they depend on). Their next stream announces an empty version, which makes
+    /// the host send a whole snapshot to rebase onto.
+    doc_needs_snapshot: Mutex<HashSet<(String, String)>>,
 }
 
 impl ClientPeerMesh {
@@ -208,6 +212,7 @@ impl ClientPeerMesh {
             doc_supervisors: Mutex::new(HashMap::new()),
             doc_retry_at: Mutex::new(HashMap::new()),
             registered_docs: Mutex::new(HashMap::new()),
+            doc_needs_snapshot: Mutex::new(HashSet::new()),
         });
 
         // Dispatch incoming streams (Registry / Doc) from remote peers.
@@ -600,6 +605,27 @@ impl ClientPeerMesh {
             .is_some_and(|slot| !slot.token.is_cancelled())
     }
 
+    /// The version this side opens a doc stream with: its own, or an empty one when it needs
+    /// the host's whole snapshot.
+    fn doc_announce_vv(&self, peer_id: &str, chat_id: &str, doc: &SessionDoc) -> loro::VersionVector {
+        let key = (peer_id.to_owned(), chat_id.to_owned());
+        if lock(&self.doc_needs_snapshot).contains(&key) {
+            loro::VersionVector::default()
+        } else {
+            doc.doc().oplog_vv()
+        }
+    }
+
+    fn set_doc_needs_snapshot(&self, peer_id: &str, chat_id: &str, needs: bool) {
+        let key = (peer_id.to_owned(), chat_id.to_owned());
+        let mut set = lock(&self.doc_needs_snapshot);
+        if needs {
+            set.insert(key);
+        } else {
+            set.remove(&key);
+        }
+    }
+
     fn notify_doc_status(&self, chat_id: &str) {
         let cb = lock(&self.registered_docs)
             .get(chat_id)
@@ -655,18 +681,27 @@ impl ClientPeerMesh {
             }
 
             lock(&self.doc_retry_at).remove(&chat_id);
-            let pre_vv_frame = {
+            let pre_announce = {
                 let doc = lock(&self.registered_docs).get(&chat_id).map(|e| e.doc.clone());
                 match doc {
-                    Some(doc) => tokio::task::spawn_blocking(move || {
-                        encode_doc_vv_frame(&doc.doc().oplog_vv().encode())
-                    })
-                    .await
-                    .ok(),
+                    Some(doc) => {
+                        let mesh = self.clone();
+                        let (peer, chat) = (peer_id.clone(), chat_id.clone());
+                        tokio::task::spawn_blocking(move || {
+                            let announced = mesh.doc_announce_vv(&peer, &chat, &doc);
+                            let frame = encode_doc_vv_frame(&announced.encode());
+                            (announced, frame)
+                        })
+                        .await
+                        .ok()
+                    }
                     None => None,
                 }
             };
-            let initial_vv_sent = pre_vv_frame.is_some();
+            let (announced, pre_vv_frame) = match pre_announce {
+                Some((announced, frame)) => (Some(announced), Some(frame)),
+                None => (None, None),
+            };
             let open_res = tokio::select! {
                 _ = stop.cancelled() => break,
                 res = tokio::time::timeout(
@@ -726,7 +761,7 @@ impl ClientPeerMesh {
                             stream_tok,
                             handshake_done,
                             replaced_by_inbound,
-                            initial_vv_sent,
+                            announced,
                         )
                         .await;
                     {
@@ -869,7 +904,7 @@ impl ClientPeerMesh {
                             token,
                             handshake_done,
                             replaced_by_inbound,
-                            false,
+                            None,
                         )
                         .await;
                     let mut map = lock(&mesh.doc_streams);
@@ -1197,7 +1232,8 @@ impl ClientPeerMesh {
         stop: CancellationToken,
         handshake_done: Arc<AtomicBool>,
         replaced_by_inbound: Arc<AtomicBool>,
-        initial_vv_sent: bool,
+        // The version already sent with the stream header, if any.
+        announced: Option<loro::VersionVector>,
     ) -> DocStreamOutcome {
         let reg = {
             let map = lock(&self.registered_docs);
@@ -1244,13 +1280,27 @@ impl ClientPeerMesh {
             write_frame(tx, &vv_frame).await
         }
 
-        if !initial_vv_sent && send_vv(&doc, &mut tx).await.is_err() {
-            return DocStreamOutcome::Ended { settled: false };
-        }
+        let announced = match announced {
+            Some(vv) => vv,
+            None => {
+                let vv = self.doc_announce_vv(&peer_id, &chat_id, &doc);
+                let mut vv_frame = vec![DOC_FRAME_VV];
+                vv_frame.extend_from_slice(&vv.encode());
+                if write_frame(&mut tx, &vv_frame).await.is_err() {
+                    return DocStreamOutcome::Ended { settled: false };
+                }
+                vv
+            }
+        };
         on_status();
 
         let mut peer_vv: Option<loro::VersionVector> = None;
         let mut settled = false;
+        // When the host is ahead of what this side announced, wait for its catch-up before
+        // sending local ops. That catch-up may be a snapshot to rebase onto, and a rebase drops
+        // this side's old ops: any already sent would be stranded on the host, where they
+        // depend on history this side no longer has. The phone is always the viewer.
+        let mut catch_up_pending = false;
 
         async fn push_if_ahead<W: tokio::io::AsyncWrite + Unpin>(
             doc: &Arc<SessionDoc>,
@@ -1336,7 +1386,10 @@ impl ClientPeerMesh {
                             sync.confirm(&vv);
                             match peer_vv.as_mut() {
                                 Some(existing) => existing.merge(&vv),
-                                None => peer_vv = Some(vv),
+                                None => {
+                                    catch_up_pending = !announced.includes_vv(&vv);
+                                    peer_vv = Some(vv);
+                                }
                             }
                             on_status();
                             let doc_check = doc.clone();
@@ -1349,7 +1402,9 @@ impl ClientPeerMesh {
                                 settled = true;
                                 on_synced();
                             }
-                            if push_if_ahead(&doc, &mut peer_vv, &mut tx, allow_deflate()).await.is_err() {
+                            if !catch_up_pending
+                                && push_if_ahead(&doc, &mut peer_vv, &mut tx, allow_deflate()).await.is_err()
+                            {
                                 outcome = DocStreamOutcome::Ended { settled };
                                 break;
                             }
@@ -1357,27 +1412,36 @@ impl ClientPeerMesh {
                         DOC_FRAME_DELTA | DOC_FRAME_DELTA_DEFLATE => {
                             handshake_done.store(true, Ordering::Release);
                             let doc_clone = doc.clone();
+                            // Errors carry whether the local doc's shallow history is what
+                            // refused the delta, which only a fresh snapshot can fix.
                             let apply_res = tokio::task::spawn_blocking(move || {
                                 let (vv_bytes, delta_bytes) = decode_doc_delta_frame(&bytes)
-                                    .map_err(|e| format!("invalid delta frame: {e}"))?;
+                                    .map_err(|e| (format!("invalid delta frame: {e}"), false))?;
                                 let sender_vv = loro::VersionVector::decode(vv_bytes)
-                                    .map_err(|e| format!("invalid delta VV: {e:?}"))?;
+                                    .map_err(|e| (format!("invalid delta VV: {e:?}"), false))?;
                                 let outcome = if delta_bytes.is_empty() {
                                     None
                                 } else {
-                                    Some(
-                                        doc_clone
-                                            .import_peer_bytes(&delta_bytes)
-                                            .map_err(|e| format!("import failed: {e}"))?,
-                                    )
+                                    Some(doc_clone.import_peer_bytes(&delta_bytes).map_err(|e| {
+                                        (
+                                            format!("import failed: {e}"),
+                                            zeronium_doc::is_stale_shallow_base(&e),
+                                        )
+                                    })?)
                                 };
-                                Ok::<_, String>((sender_vv, outcome))
+                                Ok::<_, (String, bool)>((sender_vv, outcome))
                             })
                             .await;
                             let (sender_vv, import_outcome) = match apply_res {
                                 Ok(Ok(pair)) => pair,
-                                Ok(Err(err)) => {
-                                    tracing::warn!(peer = %peer_id, chat = %chat_id, error = %err, "client doc sync import failed");
+                                Ok(Err((err, stale_base))) => {
+                                    if stale_base {
+                                        tracing::warn!(peer = %peer_id, chat = %chat_id, error = %err,
+                                            "client doc sync: local history can't take the host's updates; asking for a fresh snapshot");
+                                        self.set_doc_needs_snapshot(&peer_id, &chat_id, true);
+                                    } else {
+                                        tracing::warn!(peer = %peer_id, chat = %chat_id, error = %err, "client doc sync import failed");
+                                    }
                                     outcome = DocStreamOutcome::Ended { settled };
                                     break;
                                 }
@@ -1405,6 +1469,10 @@ impl ClientPeerMesh {
                                     on_applied();
                                 }
                                 None => {}
+                            }
+                            catch_up_pending = false;
+                            if announced.is_empty() {
+                                self.set_doc_needs_snapshot(&peer_id, &chat_id, false);
                             }
                             // Only advance peer_vv and confirm delivery AFTER import succeeds.
                             sync.confirm(&sender_vv);
@@ -1459,7 +1527,10 @@ impl ClientPeerMesh {
                         break;
                     }
                     let _ = *changes_rx.borrow_and_update();
-                    if push_if_ahead(&doc, &mut peer_vv, &mut tx, allow_deflate()).await.is_err() {
+                    // While waiting on the host's catch-up, local ops go out right after it.
+                    if !catch_up_pending
+                        && push_if_ahead(&doc, &mut peer_vv, &mut tx, allow_deflate()).await.is_err()
+                    {
                         outcome = DocStreamOutcome::Ended { settled };
                         break;
                     }

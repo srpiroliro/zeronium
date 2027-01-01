@@ -1893,14 +1893,34 @@ impl SessionDoc {
         if self.needs_shallow_rebase(bytes) {
             return Ok(ImportPeerOutcome::Rebased(self.rebase_onto_shallow(bytes)?));
         }
-        let status = self.import(bytes)?;
-        Ok(ImportPeerOutcome::Applied(status))
+        match self.import(bytes) {
+            Ok(status) => Ok(ImportPeerOutcome::Applied(status)),
+            // A whole snapshot this doc's own shallow history can't take (it holds ops that
+            // depend on what this doc trimmed away): start over from it instead.
+            Err(LoroError::ImportUpdatesThatDependsOnOutdatedVersion) if is_snapshot_blob(bytes) => {
+                Ok(ImportPeerOutcome::Rebased(self.rebase_onto_shallow(bytes)?))
+            }
+            Err(err) => Err(err.into()),
+        }
     }
 
     pub fn export(&self, mode: ExportMode<'_>) -> Result<Vec<u8>, loro::LoroEncodeError> {
         let _change = self.change.lock();
         self.doc.export(mode)
     }
+}
+
+fn is_snapshot_blob(bytes: &[u8]) -> bool {
+    LoroDoc::decode_import_blob_meta(bytes, false).is_ok_and(|meta| meta.mode.is_snapshot())
+}
+
+/// The error a doc gives when a peer's ops depend on history it trimmed away (it is shallow).
+/// Updates can never fix that; only a fresh snapshot from the peer can.
+pub fn is_stale_shallow_base(err: &DocError) -> bool {
+    matches!(
+        err,
+        DocError::Loro(LoroError::ImportUpdatesThatDependsOnOutdatedVersion)
+    )
 }
 
 fn is_spawn_part(part: &LoroMap) -> bool {
@@ -4961,6 +4981,67 @@ mod context_usage_tests {
         assert_eq!(peer_a.read_entries().unwrap(), peer_c.read_entries().unwrap());
         assert!(peer_c.read_entries().unwrap().iter().any(|e| e.id == "m-offline-b"));
         assert!(peer_b.read_entries().unwrap().iter().any(|e| e.id == "m-from-c"));
+    }
+
+    /// A viewer shallow at the host's seed, while the host also holds ops that hang off
+    /// history from before that seed (pushed by an empty placeholder the viewer later dropped
+    /// in a rebase). Updates can never land; a whole snapshot, shallow or not, must rebase.
+    #[test]
+    fn stranded_shallow_viewer_rebases_onto_any_whole_host_snapshot() {
+        let entry = |id: &str, text: &str, at: i64| SessionMessageEntry {
+            id: id.into(),
+            role: MessageRole::User,
+            parts: vec![MessagePart::Text { id: format!("{id}-p0"), text: text.into() }],
+            created_at: at,
+            device_id: "d".into(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+            citations: Vec::new(),
+        };
+        let host = SessionDoc::init("stranded-chat").unwrap();
+        let seed = host.export_compacted_snapshot().unwrap();
+        let placeholder = SessionDoc::from_doc(LoroDoc::new());
+        placeholder.doc().set_peer_id(3).unwrap();
+        placeholder.push_message(&entry("stray", "stray", 1)).unwrap();
+        host.import(&placeholder.export(ExportMode::all_updates()).unwrap())
+            .unwrap();
+        host.push_message(&entry("reply", "reply", 2)).unwrap();
+
+        let stranded = || {
+            let viewer = SessionDoc::from_doc(LoroDoc::new());
+            viewer.import(&seed).unwrap();
+            viewer.doc().set_peer_id(4).unwrap();
+            viewer.push_message(&entry("local", "local", 3)).unwrap();
+            viewer
+        };
+
+        let viewer = stranded();
+        let updates = host.export_for_peer(&viewer.doc().oplog_vv()).unwrap();
+        let err = viewer.import_peer_bytes(&updates).err().expect("updates must fail");
+        assert!(is_stale_shallow_base(&err), "unexpected error: {err:?}");
+
+        let ids = |doc: &SessionDoc| {
+            let mut ids: Vec<String> = doc.read_entries().unwrap().into_iter().map(|e| e.id).collect();
+            ids.sort();
+            ids
+        };
+        for (label, snapshot) in [
+            ("shallow", host.export_for_peer(&loro::VersionVector::default()).unwrap()),
+            ("full", host.export_snapshot().unwrap()),
+        ] {
+            let viewer = stranded();
+            match viewer.import_peer_bytes(&snapshot) {
+                Ok(ImportPeerOutcome::Rebased(rebased)) => {
+                    assert_eq!(ids(&rebased), ["local", "reply", "stray"], "{label}");
+                    host.commit();
+                    let more = host.export_for_peer(&rebased.doc().oplog_vv()).unwrap();
+                    assert!(rebased.import_peer_bytes(&more).is_ok(), "{label}: still stranded");
+                }
+                Ok(ImportPeerOutcome::Applied(_)) => panic!("{label}: expected a rebase"),
+                Err(err) => panic!("{label}: snapshot import failed: {err:?}"),
+            }
+        }
     }
 
     #[test]
